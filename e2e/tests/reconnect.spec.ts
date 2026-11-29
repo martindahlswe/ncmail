@@ -11,7 +11,8 @@ const ERROR = "The connection to the mail server was lost. It is tried again aut
 async function withFolderError(page: Page) {
   const state = { broken: true, syncs: 0 };
   await page.route("**/api/accounts/*/folders", async (route) => {
-    const res = await route.fetch();
+    // uncompressed: Firefox asks for zstd, which route.fetch() hands over still compressed
+    const res = await route.fetch({ headers: { ...route.request().headers(), "accept-encoding": "identity" } });
     const folders = await res.json() as any[];
     if (state.broken) for (const f of folders) if (f.specialUse === "\\Inbox") f.syncError = ERROR;
     await route.fulfill({ response: res, json: folders });
