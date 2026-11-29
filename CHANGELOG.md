@@ -6,6 +6,13 @@ All notable changes to NCMail are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+- Leaving the tab alone for a while no longer greets you with "Sync error: Connection not available". A connection to
+  the mail server that was dropped meanwhile (by the server, a firewall, or the computer sleeping) is tried again a little
+  later before it counts as an error. Coming back to the tab, or getting the network back, reopens live updates and
+  checks the account and the open folder again quietly. Only a problem that is still there afterwards is shown: as a
+  warning with **Try again**, not as a red error.
+
 ## [0.1.0] - 2026-11-28
 
 The first release: a webmail client for IMAP and SMTP that runs as an app inside Nextcloud. It has two parts, a mail
