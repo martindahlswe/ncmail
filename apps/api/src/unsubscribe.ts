@@ -1,3 +1,4 @@
+import { loadBody } from "./bodies.ts";
 import type { FastifyInstance } from "fastify";
 import { pool } from "./db.ts";
 import { loadAccount } from "./accounts.ts";
@@ -15,8 +16,8 @@ const httpError = (statusCode: number, message: string) => Object.assign(new Err
 
 /** The parsed headers of a message: from the body cache when it is current, else from the mail server. */
 export async function headersOf(m: any): Promise<any> {
-  const { rows: [b] } = await pool.query("select headers from message_bodies where message_id = $1", [m.id]);
-  if (b?.headers?.v >= HEADERS_VERSION) return b.headers;
+  const b = await loadBody(m.id);
+  if (b && Number((b.headers as any)?.v ?? 0) >= HEADERS_VERSION) return b.headers;
   const cfg = await loadAccount(m.account_id);
   const raw = await withImap(cfg.imap, async (c) => {
     const lock = await c.getMailboxLock(m.folder_path);

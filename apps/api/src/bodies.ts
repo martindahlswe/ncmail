@@ -2,13 +2,28 @@ import { pool } from "./db.ts";
 import { loadAccount } from "./accounts.ts";
 import { withImap } from "./mail.ts";
 import { parseSource } from "./content.ts";
+import { isSealed, seal, unseal } from "./crypto.ts";
 
-/** Cache a parsed message body (what the reader shows), so opening the message later is a database read. */
-export async function storeBody(messageId: string, cache: Awaited<ReturnType<typeof parseSource>>["cache"]) {
+type Body = Awaited<ReturnType<typeof parseSource>>["cache"];
+
+/**
+ * Cache a parsed message body (what the reader shows), so opening the message later is a database read.
+ * The body is stored encrypted, bound to its message (see crypto.ts); only the parser version stays readable, so outdated
+ * caches can be dropped in SQL.
+ */
+export async function storeBody(messageId: string, cache: Body) {
+  const sealed = seal("body", JSON.stringify(cache), String(messageId));
   await pool.query(
-    `insert into message_bodies (message_id, html, text, attachments, headers) values ($1,$2,$3,$4,$5)
-     on conflict (message_id) do nothing`,
-    [messageId, cache.html, cache.text, JSON.stringify(cache.attachments), JSON.stringify(cache.headers)]);
+    `insert into message_bodies (message_id, headers, sealed) values ($1, $2, $3) on conflict (message_id) do nothing`,
+    [messageId, JSON.stringify({ v: (cache.headers as any).v }), sealed]);
+}
+
+/** A cached body, or undefined when there is none (or it cannot be read, for example after SECRET_KEY was lost). */
+export async function loadBody(messageId: string | number): Promise<Body | undefined> {
+  const { rows: [r] } = await pool.query("select sealed from message_bodies where message_id = $1", [messageId]);
+  if (!isSealed(r?.sealed)) return undefined;
+  try { return JSON.parse(unseal("body", r.sealed, String(messageId)).toString("utf8")); }
+  catch { await pool.query("delete from message_bodies where message_id = $1", [messageId]).catch(() => {}); return undefined; }
 }
 
 const MAX_BYTES = 3 * 1024 * 1024;

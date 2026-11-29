@@ -863,6 +863,40 @@ describe("heavy-sync gate fairness", async () => {
   });
 });
 
+describe("sealed mail data", async () => {
+  const { seal, unseal, unsealWith, isSealed, sealText, unsealText, isSealedText } = await import("../src/crypto.ts");
+
+  it("reads back what it sealed, only for the same purpose and place", () => {
+    const b = seal("body", "Dear Ada", "42");
+    expect(isSealed(b)).toBe(true);
+    expect(b.includes(Buffer.from("Dear Ada"))).toBe(false);
+    expect(unseal("body", b, "42").toString()).toBe("Dear Ada");
+    expect(() => unseal("body", b, "43")).toThrow(); // moved to another message
+    expect(() => unseal("outbox", b, "42")).toThrow(); // read as something else
+    const changed = Buffer.from(b); changed[changed.length - 1]! ^= 1;
+    expect(() => unseal("body", changed, "42")).toThrow();
+    expect(isSealed(Buffer.from("From: someone"))).toBe(false);
+    const t = sealText("x", "hello", "c");
+    expect(isSealedText(t)).toBe(true);
+    expect(unsealText("x", t, "c")).toBe("hello");
+  });
+
+  it("reads values sealed under a previous key, and says so", () => {
+    const current = process.env.SECRET_KEY;
+    const oldKey = Buffer.alloc(32, 7).toString("base64");
+    process.env.SECRET_KEY = oldKey;
+    const b = seal("outbox", Buffer.from("raw mail"), "acc");
+    process.env.SECRET_KEY = current;
+    expect(() => unseal("outbox", b, "acc")).toThrow();
+    process.env.SECRET_KEY_OLD = oldKey;
+    try {
+      const r = unsealWith("outbox", b, "acc");
+      expect(r.plain.toString()).toBe("raw mail");
+      expect(r.current).toBe(false);
+    } finally { delete process.env.SECRET_KEY_OLD; }
+  });
+});
+
 describe("key rotation script", async () => {
   const { rotateSecrets } = await import("../scripts/rotate-key.ts");
   const { encrypt } = await import("../src/crypto.ts");

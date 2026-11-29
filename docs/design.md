@@ -70,7 +70,7 @@ the admin Mail page to the service, and forwards Nextcloud events (sign-out, use
 - **Mail content** is sanitised on the server and shown in a sandboxed frame; phishing cues come from the receiving server's sender
   checks, look-alike domains and deceptive links. OpenPGP and S/MIME are verified on the server.
 
-The full threat review is in [security-review.md](security-review.md).
+The full threat review is in [security-review.md](security-review.md); what is encrypted, and how, is in [encryption.md](encryption.md).
 
 ## 5. Where data lives
 

@@ -105,7 +105,7 @@ The metrics are counts only: no addresses, subjects, user ids or server names.
 
 ## Backups
 
-Back up PostgreSQL (`pg_dump`) and `SECRET_KEY`. The database holds accounts, encrypted secrets, labels, scheduled messages and a rebuildable copy of message headers: if only the mirror is lost, sync rebuilds it from the mail servers. Encrypt the database volume: the mirror holds message headers (sender, subject, date) unencrypted.
+Back up PostgreSQL (`pg_dump`) and `SECRET_KEY`. The database holds accounts, encrypted secrets, labels, scheduled messages and a rebuildable copy of message headers: if only the mirror is lost, sync rebuilds it from the mail servers. Cached bodies, queued mail and secrets are encrypted with keys from `SECRET_KEY`, but message headers (sender, subject, date) and the search index are not: encrypt the database volume and the backups ([encryption.md](encryption.md)).
 
 ## Rotating the secret key
 

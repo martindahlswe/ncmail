@@ -3,7 +3,8 @@ import multipart from "@fastify/multipart";
 import { chmodSync, createReadStream, createWriteStream, existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { randomUUID } from "node:crypto";
+import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from "node:crypto";
+import { pipeline, type Readable } from "node:stream";
 import { once } from "node:events";
 import { finished } from "node:stream/promises";
 import { z } from "zod";
@@ -15,7 +16,8 @@ import { downloadRaw, withImap } from "./mail.ts";
 /**
  * Attachments are uploaded once, as they are added (with progress), and referenced by id when a draft is saved or a
  * message is sent. That keeps big files out of JSON bodies, and means autosaving a draft never re-uploads them.
- * Files live in the OS temp folder and are removed after a day.
+ * Files live in the OS temp folder and are removed after a day. Each is encrypted with its own random key, which is kept
+ * only in this process's memory (like the list of uploads itself): what is on disk cannot be read, even after a restart.
  */
 
 const DIR = join(process.env.NCMAIL_UPLOAD_DIR || join(tmpdir(), "ncmail-uploads"));
@@ -27,7 +29,14 @@ const MAX_MESSAGE_BYTES = Math.min(MAX_STAGED_BYTES, MAX_BYTES);
 export const MAX_ATTACHMENTS = 100;
 const TTL_MS = 24 * 60 * 60 * 1000;
 
-export interface Upload { id: string; owner: string; filename: string; contentType: string; size: number; path: string; created: number }
+export interface Upload { id: string; owner: string; filename: string; contentType: string; size: number; path: string; created: number; key: Buffer; iv: Buffer; tag: Buffer }
+const newCipher = () => { const key = randomBytes(32), iv = randomBytes(12); return { key, iv, cipher: createCipheriv("aes-256-gcm", key, iv) }; };
+/** The upload's content, decrypted as it is read (the stream fails if the file was changed). */
+export function openUpload(u: Upload): Readable {
+  const d = createDecipheriv("aes-256-gcm", u.key, u.iv, { authTagLength: 16 });
+  d.setAuthTag(u.tag);
+  return pipeline(createReadStream(u.path), d, () => { /* errors reach whoever reads the stream */ });
+}
 const uploads = new Map<string, Upload>();
 
 mkdirSync(DIR, { recursive: true, mode: 0o700 });
@@ -48,8 +57,9 @@ export function stageBuffer(owner: string, filename: string, contentType: string
   if (staged(owner) + content.length > MAX_STAGED_BYTES) throw quota();
   const id = randomUUID();
   const path = join(DIR, id);
-  writeFileSync(path, content, { mode: 0o600 });
-  const u: Upload = { id, owner, filename, contentType: contentType || "application/octet-stream", size: content.length, path, created: Date.now() };
+  const { key, iv, cipher } = newCipher();
+  writeFileSync(path, Buffer.concat([cipher.update(content), cipher.final()]), { mode: 0o600 });
+  const u: Upload = { id, owner, filename, contentType: contentType || "application/octet-stream", size: content.length, path, created: Date.now(), key, iv, tag: cipher.getAuthTag() };
   uploads.set(id, u);
   return u;
 }
@@ -119,7 +129,7 @@ export async function resolveAttachments(list: AttachmentInput[], owner: string,
       const u = getUpload(a.uploadId, owner);
       if (!u) throw Object.assign(new Error("An attachment is no longer available. Please add it again."), { statusCode: 400 });
       total += u.size;
-      return { filename: a.filename ?? u.filename, contentType: u.contentType, path: u.path };
+      return { filename: a.filename ?? u.filename, contentType: u.contentType, content: openUpload(u) };
     }
     const content = Buffer.from(a.contentBase64, "base64");
     total += content.length;
@@ -137,6 +147,7 @@ export async function uploadRoutes(app: FastifyInstance) {
     const id = randomUUID();
     const path = join(DIR, id);
     const out = createWriteStream(path, { mode: 0o600 });
+    const { key, iv, cipher } = newCipher();
     // the file is only removed once the stream has closed, so a late open cannot leave it behind
     const discard = async () => { out.destroy(); await finished(out).catch(() => {}); rmSync(path, { force: true }); };
     let size = 0, over = false;
@@ -146,9 +157,9 @@ export async function uploadRoutes(app: FastifyInstance) {
         size += chunk.length;
         addStreaming(req.owner, chunk.length);
         if (staged(req.owner) + (streaming.get(req.owner) ?? 0) > MAX_STAGED_BYTES) { over = true; await discard(); continue; }
-        if (!out.write(chunk)) await once(out, "drain");
+        if (!out.write(cipher.update(chunk))) await once(out, "drain");
       }
-      if (!over) { out.end(); await finished(out); }
+      if (!over) { out.end(cipher.final()); await finished(out); }
     } catch (e) {
       await discard();
       throw e;
@@ -158,7 +169,7 @@ export async function uploadRoutes(app: FastifyInstance) {
     if (over) throw quota();
     if (file.file.truncated) { rmSync(path, { force: true }); return reply.code(413).send({ error: `Files can be at most ${MAX_BYTES / 1024 / 1024} MB` }); }
     if (staged(req.owner) + size > MAX_STAGED_BYTES) { rmSync(path, { force: true }); throw quota(); }
-    const u: Upload = { id, owner: req.owner, filename: file.filename || "attachment", contentType: file.mimetype || "application/octet-stream", size, path, created: Date.now() };
+    const u: Upload = { id, owner: req.owner, filename: file.filename || "attachment", contentType: file.mimetype || "application/octet-stream", size, path, created: Date.now(), key, iv, tag: cipher.getAuthTag() };
     uploads.set(id, u);
     reply.code(201);
     return publicUpload(u);
@@ -167,7 +178,7 @@ export async function uploadRoutes(app: FastifyInstance) {
   app.get<{ Params: { id: string } }>("/api/uploads/:id", async (req, reply) => {
     const u = getUpload(req.params.id, req.owner);
     if (!u) return reply.code(404).send({ error: "Not found" });
-    return reply.type(u.contentType).header("content-disposition", `attachment; filename="${u.filename.replace(/[\r\n"]/g, "_")}"`).header("x-content-type-options", "nosniff").send(createReadStream(u.path));
+    return reply.type(u.contentType).header("content-disposition", `attachment; filename="${u.filename.replace(/[\r\n"]/g, "_")}"`).header("x-content-type-options", "nosniff").send(openUpload(u));
   });
 
   app.delete<{ Params: { id: string } }>("/api/uploads/:id", async (req, reply) => {

@@ -10,7 +10,7 @@ import { prepareMail, deliverPrepared } from "./send.ts";
 import { MAX_HTML } from "./inlineImages.ts";
 import { queueOutbox } from "./outbox.ts";
 import { attachmentInput, MAX_ATTACHMENTS } from "./uploads.ts";
-import { storeBody } from "./bodies.ts";
+import { loadBody, storeBody } from "./bodies.ts";
 import { resolveIdentity } from "./identities.ts";
 import { deleteDraft } from "./drafts.ts";
 import { inspectSecure } from "./secure/protect.ts";
@@ -202,7 +202,7 @@ export async function mailRoutes(app: FastifyInstance) {
 
   app.get<{ Params: { id: string } }>("/api/messages/:id", async (req) => {
     const m = await loadMessage(req.params.id, req.owner);
-    let { rows: [body] } = await pool.query("select * from message_bodies where message_id = $1", [m.id]);
+    let body: any = await loadBody(m.id);
     let security: SecurityInfo | undefined;
     let raw: Buffer | undefined;
     if (!body) {

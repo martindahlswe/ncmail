@@ -6,6 +6,14 @@ All notable changes to NCMail are documented here. The format follows
 
 ## [Unreleased]
 
+### Security
+- Mail content NCMail keeps is stored encrypted: cached message bodies and messages waiting to be sent (undo send, send
+  later) in the database, and attachments waiting to be sent on disk. Bodies cached by earlier versions are removed when
+  the service starts and fetched again when opened. See [docs/encryption.md](docs/encryption.md).
+- The database keeps only a hash of each sign-in session id. Sessions from before the update end, and Nextcloud signs
+  you in again on the next page load.
+- The body search index no longer keeps a readable excerpt of each message (nothing showed it).
+
 ## [0.1.1] - 2026-11-29
 
 ### Fixed

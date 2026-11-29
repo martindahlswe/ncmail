@@ -1,3 +1,4 @@
+import { isSealed, seal, unseal } from "./crypto.ts";
 import type { FastifyInstance } from "fastify";
 import { pool } from "./db.ts";
 import { loadAccount } from "./accounts.ts";
@@ -23,6 +24,10 @@ const SEND_DEADLINE_MS = 120_000;
 const STALE_SENDING = "5 minutes";
 const MAYBE_SENT = "It may have been delivered: check Sent before sending it again.";
 
+/** Queued messages wait encrypted, bound to their account (crypto.ts); ones queued before that are read as they are. */
+export const sealOutgoing = (raw: Buffer, accountId: string) => seal("outbox", raw, accountId);
+export const openOutgoing = (raw: Buffer, accountId: string) => (isSealed(raw) ? unseal("outbox", raw, accountId) : raw);
+
 export async function queueOutbox(o: { accountId: string; prepared: Prepared; subject: string; delaySeconds: number; sendAt?: Date; draftUid?: number }) {
   const client = await pool.connect();
   try {
@@ -37,8 +42,8 @@ export async function queueOutbox(o: { accountId: string; prepared: Prepared; su
     const { rows: [r] } = await client.query(
       `insert into outbox (account_id, from_addr, to_addrs, subject, raw, send_at, draft_uid, copies)
        values ($1, $2, $3, $4, $5, coalesce($8::timestamptz, now() + make_interval(secs => $6)), $7, $9) returning id, send_at`,
-      [o.accountId, o.prepared.envelopeFrom, o.prepared.envelopeTo, o.subject, o.prepared.raw, o.delaySeconds, o.draftUid ?? null, o.sendAt ?? null,
-       o.prepared.copies?.length ? JSON.stringify(o.prepared.copies.map((c) => ({ to: c.to, raw: c.raw.toString("base64") }))) : null]);
+      [o.accountId, o.prepared.envelopeFrom, o.prepared.envelopeTo, o.subject, sealOutgoing(o.prepared.raw, o.accountId), o.delaySeconds, o.draftUid ?? null, o.sendAt ?? null,
+       o.prepared.copies?.length ? JSON.stringify(o.prepared.copies.map((c) => ({ to: c.to, raw: sealOutgoing(c.raw, o.accountId).toString("base64") }))) : null]);
     await client.query("commit");
     return { id: String(r.id), sendAt: r.send_at.toISOString() };
   } catch (e) {
@@ -65,8 +70,8 @@ async function deliverRow(r: any, log: Log) {
       await pool.query("update outbox set status = 'sent', raw = null, copies = null where id = $1 and status = 'sending'", [r.id]);
       if (r.draft_uid) await deleteDraft(r.account_id, r.draft_uid).catch((e) => log.error(e, "could not remove sent draft"));
     };
-    const copies = (r.copies ?? []).map((c: { to: string; raw: string }) => ({ to: c.to, raw: Buffer.from(c.raw, "base64") }));
-    await untilAborted(deliverPrepared(cfg, { raw: r.raw, envelopeFrom: r.from_addr, envelopeTo: r.to_addrs, copies }, { signal: ac.signal, onDelivered }), ac.signal);
+    const copies = (r.copies ?? []).map((c: { to: string; raw: string }) => ({ to: c.to, raw: openOutgoing(Buffer.from(c.raw, "base64"), r.account_id) }));
+    await untilAborted(deliverPrepared(cfg, { raw: openOutgoing(r.raw, r.account_id), envelopeFrom: r.from_addr, envelopeTo: r.to_addrs, copies }, { signal: ac.signal, onDelivered }), ac.signal);
   } catch (e: any) {
     if (delivered) log.error({ err: e?.message, id: r.id }, "queued message was sent, but the copy in Sent was not saved");
     else {

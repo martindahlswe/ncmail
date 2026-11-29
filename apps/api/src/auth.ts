@@ -1,5 +1,5 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { pool } from "./db.ts";
 import { verifyHandoff } from "./handoff.ts";
@@ -65,22 +65,24 @@ const INTERNAL = randomUUID(); // lets the server call its own routes on behalf 
 export const internalHeaders = (owner: string) => ({ "x-ncmail-internal": INTERNAL, "x-ncmail-owner": Buffer.from(owner).toString("base64") });
 
 // ---- sessions: random ids kept in the database, so signing out (or removing a user) really ends them ----
+// The database keeps only a hash of each id: someone who can read it (a backup, say) cannot take over a session.
+const hashId = (id: string) => createHash("sha256").update(id).digest("base64url");
 const sessionCache = new Map<string, { owner: string; exp: number; checked: number }>();
 async function createSession(owner: string, who: { name?: string; email?: string; lang?: string }): Promise<string> {
   const id = randomBytes(32).toString("base64url");
-  await pool.query("insert into sessions (id, owner, name, email, lang, expires_at) values ($1, $2, $3, $4, $5, now() + make_interval(secs => $6))", [id, owner, who.name ?? "", who.email ?? "", who.lang ?? "", TTL_S]);
+  await pool.query("insert into sessions (id, owner, name, email, lang, expires_at) values ($1, $2, $3, $4, $5, now() + make_interval(secs => $6))", [hashId(id), owner, who.name ?? "", who.email ?? "", who.lang ?? "", TTL_S]);
   return id;
 }
 async function sessionOwner(id?: string): Promise<string | null> {
   if (!id || !/^[A-Za-z0-9_-]{40,64}$/.test(id)) return null;
   const c = sessionCache.get(id);
   if (c && c.checked > Date.now() - 15_000) return c.exp > Date.now() ? c.owner : null;
-  const { rows: [r] } = await pool.query("select owner, extract(epoch from expires_at) * 1000 as exp from sessions where id = $1 and expires_at > now()", [id]);
+  const { rows: [r] } = await pool.query("select owner, extract(epoch from expires_at) * 1000 as exp from sessions where id = $1 and expires_at > now()", [hashId(id)]);
   if (!r) { sessionCache.delete(id); return null; }
   sessionCache.set(id, { owner: r.owner, exp: Number(r.exp), checked: Date.now() });
   return r.owner;
 }
-async function endSession(id?: string) { if (!id) return; sessionCache.delete(id); await pool.query("delete from sessions where id = $1", [id]); }
+async function endSession(id?: string) { if (!id) return; sessionCache.delete(id); await pool.query("delete from sessions where id = $1", [hashId(id)]); }
 /** Ends every session of a user (Nextcloud says they signed out or were removed). */
 export async function endSessionsOf(owner: string) { for (const [k, v] of sessionCache) if (v.owner === owner) sessionCache.delete(k); await pool.query("delete from sessions where owner = $1", [owner]); }
 
@@ -186,7 +188,7 @@ export function installAuth(app: FastifyInstance) {
     const uid = await sessionOwner(id);
     const base = { authRequired: true, nextcloud: nc(), nextcloudOrigin: new URL(nc()).origin, standalone: standaloneAllowed(), sessionSeconds: TTL_S };
     if (!uid) return { ...base, user: null };
-    const { rows: [r] } = await pool.query("select name, email, lang, extract(epoch from expires_at - now())::int as left from sessions where id = $1", [id]);
+    const { rows: [r] } = await pool.query("select name, email, lang, extract(epoch from expires_at - now())::int as left from sessions where id = $1", [hashId(id!)]);
     return { ...base, user: uid, name: r?.name ?? "", email: r?.email ?? "", lang: r?.lang ?? "", expiresInSeconds: r?.left ?? 0 };
   });
 

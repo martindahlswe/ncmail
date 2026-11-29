@@ -1,8 +1,8 @@
-// Re-encrypts every stored secret under the current SECRET_KEY. Run after moving the old key to SECRET_KEY_OLD:  pnpm rotate-key
+// Re-encrypts every stored secret and queued message under the current SECRET_KEY, and empties the body cache. Run after moving the old key to SECRET_KEY_OLD:  pnpm rotate-key
 // A value that cannot be re-encrypted is reported (table, key) and skipped; the script then exits non-zero.
 import pg from "pg";
 import { pathToFileURL } from "node:url";
-import { decryptWith, encrypt } from "../src/crypto.ts";
+import { decryptWith, encrypt, isSealed, seal, unsealWith } from "../src/crypto.ts";
 
 const targets: [string, string, string][] = [
   ["accounts", "id", "imap_password_enc"], ["accounts", "id", "smtp_password_enc"],
@@ -29,6 +29,30 @@ export async function rotateSecrets(db: Db, log: (line: string) => void = consol
       }
     }
   }
+  // queued outgoing mail (sealed with a key derived from SECRET_KEY, bound to its account)
+  const { rows: queued } = await db.query("select id::text as pk, account_id::text as acc, raw, copies from outbox where raw is not null");
+  for (const r of queued) {
+    try {
+      const reseal = (b: Buffer) => { const { plain, current } = unsealWith("outbox", b, r.acc); return current ? null : seal("outbox", plain, r.acc); };
+      const raw = isSealed(r.raw) ? reseal(r.raw) : seal("outbox", r.raw, r.acc);
+      let copiesChanged = false;
+      const copies = (r.copies ?? []).map((c: { to: string; raw: string }) => {
+        const b = Buffer.from(c.raw, "base64");
+        const next = isSealed(b) ? reseal(b) : seal("outbox", b, r.acc);
+        if (next) copiesChanged = true;
+        return next ? { ...c, raw: next.toString("base64") } : c;
+      });
+      if (!raw && !copiesChanged) { kept++; continue; }
+      await db.query("update outbox set raw = coalesce($1, raw), copies = $2 where id = $3",
+        [raw, r.copies ? JSON.stringify(copies) : null, r.pk]);
+      changed++;
+    } catch (e: any) {
+      failed.push({ table: "outbox", column: "raw", key: r.pk });
+      log(`Could not re-encrypt outbox.raw where id = ${r.pk}: ${e?.message ?? e}`);
+    }
+  }
+  // cached message bodies are only a cache: drop the ones under an old key, they are fetched again when opened
+  await db.query("delete from message_bodies");
   return { changed, kept, failed };
 }
 
