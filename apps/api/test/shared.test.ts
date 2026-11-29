@@ -139,7 +139,8 @@ describe("a shared folder the server lists but will not open", () => {
   const onDisk = (cmd: string) => execFileSync("docker", ["exec", "ncmail-test-dovecot-1", "sh", "-c", cmd]);
   const brokenCur = (box: string) => `/srv/vmail/u40/Maildir/.${box}/cur`;
   /** Unreadable messages and no index to answer from: Dovecot still lists the folder but refuses SELECT and STATUS. */
-  const breakBox = (...boxes: string[]) => onDisk(boxes.map((b) => `rm -f /srv/vmail/u40/Maildir/.${b}/dovecot.index*; chmod 000 ${brokenCur(b)}`).join("; "));
+  // (a folder never opened may not have its cur directory yet: it is made, as Dovecot would, before being locked)
+  const breakBox = (...boxes: string[]) => onDisk(boxes.map((b) => `rm -f /srv/vmail/u40/Maildir/.${b}/dovecot.index*; mkdir -p ${brokenCur(b)}; chown vmail:vmail ${brokenCur(b)}; chmod 000 ${brokenCur(b)}`).join(" && "));
 
   beforeAll(async () => {
     await resetMailbox(OWNER2); await resetMailbox(VIEWER);
