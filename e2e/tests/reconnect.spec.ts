@@ -39,8 +39,9 @@ test("a folder that could not be updated shows a warning with Try again, which c
   const warning = page.getByRole("status").filter({ hasText: "This folder could not be updated" });
   await expect(warning).toContainText(ERROR);
   await expect(page.getByText("Sync error:")).toHaveCount(0); // no raw "Sync error" any more
-  state.broken = false;
   await warning.getByRole("button", { name: "Try again" }).click();
+  // fixed only once Try again is pressed: a folder list refreshed in the background must not take the button away first
+  state.broken = false;
   await expect(warning).toHaveCount(0);
   expect(state.syncs).toBeGreaterThan(0);
 });
