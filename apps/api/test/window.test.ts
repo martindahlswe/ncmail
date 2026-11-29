@@ -105,10 +105,9 @@ describe("big imports take turns", () => {
     const [one, two] = await Promise.all([create(U, 0), create(U2, 0)]);
     second = two.account; secondInbox = two.inbox;
     await waitFor(async () => (await messages(one.inbox)).length === 30 && (await messages(secondInbox)).length === 30, { what: "both imports", timeout: 40_000 });
-    const after = await api<any>("/sync/status");
-    expect(after.peak).toBe(1);
-    expect(after.running).toBe(0);
-    expect(after.waiting).toBe(0);
+    // never more than one at once; the last import's turn ends a moment after its mail is visible, so wait for that
+    expect((await api<any>("/sync/status")).peak).toBe(1);
+    await waitFor(async () => { const s = await api<any>("/sync/status"); return (s.running === 0 && s.waiting === 0) || undefined; }, { what: "every import's turn to end" });
     await api(`/accounts/${one.account}`, { method: "DELETE" });
   });
 });
