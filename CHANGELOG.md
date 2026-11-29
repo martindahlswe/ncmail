@@ -6,6 +6,8 @@ All notable changes to NCMail are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-11-29
+
 ### Fixed
 - Leaving the tab alone for a while no longer greets you with "Sync error: Connection not available". A connection to
   the mail server that was dropped meanwhile (by the server, a firewall, or the computer sleeping) is tried again a little
@@ -108,5 +110,6 @@ into `custom_apps/`). The app supports Nextcloud 33, 34 and 35. See [docs/deploy
 - Shared folders follow the mail server's own permissions, which servers cache briefly, so a change can take a few
   minutes to show.
 
-[Unreleased]: https://github.com/martindahlswe/ncmail/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/martindahlswe/ncmail/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/martindahlswe/ncmail/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/martindahlswe/ncmail/releases/tag/v0.1.0
