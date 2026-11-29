@@ -38,6 +38,7 @@ In Nextcloud, the app has two settings: `occ config:app:set ncmail url --value=h
 | `NCMAIL_SERVER_CHECK_HOURS` | `6` | How often the mail servers listed in Nextcloud's admin settings (and `NCMAIL_MAIL_CONFIG`) are checked in the background, without logging in (`0` = never). |
 | `NCMAIL_ISPDB` | | `0` stops server lookups (the admin page's **Add mail server**, and people adding their own account) from asking Thunderbird's public list of mail providers (autoconfig.thunderbird.net) when a domain publishes no settings of its own. |
 | `SECRET_KEY_OLD` | | Previous key(s) while rotating `SECRET_KEY` (see [deployment](deployment.md#rotating-the-secret-key)). |
+| `SECRET_KEY_FILE` / `SECRET_KEY_OLD_FILE` | | Read the key(s) from a file instead (for example a Docker secret, `/run/secrets/ncmail_key`), so they are not in the container's settings. Either way the service reads the keys once at start and removes them from its environment. |
 | `NCMAIL_UPLOAD_QUOTA_MB` | `500` | Attachments waiting to be sent, per user (uploads still in progress count too). One message's attachments together may be at most 100 MB, or this quota if it is smaller, and at most 100 files. |
 | `NCMAIL_OUTBOX_MAX` | `100` | Messages one user may have waiting in the outbox (undo send and send later together). |
 | `NCMAIL_MAX_ACCOUNTS` | `20` | Mail accounts one user may add (`0` = no limit). Adding one more is refused with a message; existing accounts are not affected. |

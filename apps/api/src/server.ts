@@ -1,5 +1,6 @@
 import Fastify, { type FastifyInstance } from "fastify";
 import { checkDatabaseTls, enforceTlsFloor, httpsOptions } from "./transport.ts";
+import { LOG_REDACT, loadKeys } from "./crypto.ts";
 import cors from "@fastify/cors";
 import compress from "@fastify/compress";
 import etag from "@fastify/etag";
@@ -59,11 +60,13 @@ import { isConnectionLost } from "./mail.ts";
 // Refuse to start with sign-in settings that would leave the API open by accident (see checkAuthConfig).
 const authMode = checkAuthConfig();
 
+loadKeys(); // SECRET_KEY (or SECRET_KEY_FILE) read and checked once, then removed from the environment
 enforceTlsFloor();
 const https = httpsOptions(); // NCMAIL_TLS_CERT / NCMAIL_TLS_KEY: answer HTTPS directly
 const app = Fastify({
   // Request logs keep the path but not the query string (search terms, cursors are personal).
-  logger: { level: "info", serializers: { req: (req: any) => ({ method: req.method, url: String(req.url).split("?")[0], host: req.host }) } },
+  // Secrets never reach the log, even inside an object logged by mistake (LOG_REDACT in crypto.ts).
+  logger: { level: "info", redact: LOG_REDACT, serializers: { req: (req: any) => ({ method: req.method, url: String(req.url).split("?")[0], host: req.host }) } },
   bodyLimit: 12 * 1024 * 1024, // JSON bodies; uploads stream through multipart with their own limit
   trustProxy: trustProxySetting(), // NCMAIL_TRUST_PROXY: hops or proxy addresses
   ...(https ? { https } : {}),

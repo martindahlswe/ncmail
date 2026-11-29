@@ -49,4 +49,5 @@ LABEL org.opencontainers.image.title="NCMail" \
       org.opencontainers.image.source="https://github.com/martindahlswe/ncmail" \
       org.opencontainers.image.licenses="Apache-2.0" \
       org.opencontainers.image.version=$VERSION
-CMD ["node", "--import", "tsx", "src/server.ts"]
+# OpenSSL keeps private key material (TLS, S/MIME) in a locked heap that is never swapped out and is wiped when freed
+CMD ["node", "--secure-heap=1048576", "--secure-heap-min=64", "--import", "tsx", "src/server.ts"]
