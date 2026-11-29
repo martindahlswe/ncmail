@@ -193,8 +193,12 @@ export async function folderRoutes(app: FastifyInstance) {
     });
     if (to === f.path) return { id: f.id, path: f.path, filtersUpdated: 0, filtersNotUpdated: 0 };
     publish({ type: "sync", accountId: f.account_id });
-    const filters = personal(f) ? await atMost(renameInFilters(f.account_id, req.owner, f.path, to, delim), FILTER_WAIT_MS, { updated: 0, skipped: 0 }) : { updated: 0, skipped: 0 };
-    return { id: f.id, path: to, filtersUpdated: filters.updated, filtersNotUpdated: filters.skipped };
+    // the filters are updated within FILTER_WAIT_MS, or still in the background after the answer ("pending")
+    type Filters = { updated: number; skipped: number; failed?: boolean; pending?: boolean };
+    const filters: Filters = personal(f)
+      ? await atMost<Filters>(renameInFilters(f.account_id, req.owner, f.path, to, delim), FILTER_WAIT_MS, { updated: 0, skipped: 0, pending: true })
+      : { updated: 0, skipped: 0 };
+    return { id: f.id, path: to, filtersUpdated: filters.updated, filtersNotUpdated: filters.skipped, filtersPending: !!filters.pending, filtersFailed: !!filters.failed };
   });
 
   // Delete a folder with its subfolders. Your own folders go to Trash first (as a subfolder there, like messages do);

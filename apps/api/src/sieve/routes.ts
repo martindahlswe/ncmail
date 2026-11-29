@@ -101,11 +101,11 @@ const within = (value: string, path: string, delim: string) => value === path ||
  * Filters use `fileinto :create`, so a stale rule would quietly bring the old folder back. Returns how many rules changed;
  * 0 when the account has no filters or the Sieve service cannot be reached (the rename itself has already happened).
  */
-export async function renameInFilters(accountId: string, owner: string, from: string, to: string, delim: string): Promise<{ updated: number; skipped: number }> {
+export async function renameInFilters(accountId: string, owner: string, from: string, to: string, delim: string): Promise<{ updated: number; skipped: number; failed?: boolean }> {
   const none = { updated: 0, skipped: 0 };
-  try {
+  const attempt = async () => {
     const c = await conn(accountId, owner);
-    return await oneAtATime(accountId, () => withSieve(c, async (s) => {
+    return oneAtATime(accountId, () => withSieve(c, async (s) => {
       if (!(await s.list()).some((x) => x.name === SCRIPT_NAME)) return none;
       const cfg = readConfig(await s.get(SCRIPT_NAME));
       if (!cfg) return none;
@@ -120,7 +120,16 @@ export async function renameInFilters(accountId: string, owner: string, from: st
       if (updated) { const script = buildScript(cfg, await ownAddresses(accountId)); await s.check(script); await s.put(SCRIPT_NAME, script); }
       return { updated, skipped };
     }));
-  } catch { return none; }
+  };
+  // A Sieve server that does not answer this once (busy, a dropped connection) gets a second try; after that the rename
+  // says the filters could not be updated, so they are not left filing into a folder name that is gone without a word.
+  try { return await attempt(); } catch { /* try once more */ }
+  await new Promise((r) => setTimeout(r, 500));
+  try { return await attempt(); } catch (e: any) {
+    // no Sieve server for this account (nothing answers, or it does not take this login): there are no filters to update
+    if (/Could not reach the Sieve server|Timed out connecting|Could not secure the connection|did not accept the login/.test(String(e?.message ?? ""))) return none;
+    return { ...none, failed: true };
+  }
 }
 
 /** How many filter rules file mail into `path` or a folder inside it (0 when the Sieve service cannot be reached). */

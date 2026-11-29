@@ -9,6 +9,10 @@ All notable changes to NCMail are documented here. The format follows
 ## [0.1.1] - 2026-11-29
 
 ### Fixed
+- Renaming a folder says what happened to the filters that file into it: updated, still being updated when the filter
+  server is slow, or not updated (check them in the settings). Before, a slow or briefly unavailable filter server made
+  the rename say nothing, and a failure left filters pointing at the old name without a word. A failed attempt is now
+  tried once more.
 - Leaving the tab alone for a while no longer greets you with "Sync error: Connection not available". A connection to
   the mail server that was dropped meanwhile (by the server, a firewall, or the computer sleeping) is tried again a little
   later before it counts as an error. Coming back to the tab, or getting the network back, reopens live updates and
