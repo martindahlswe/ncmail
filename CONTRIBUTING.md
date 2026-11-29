@@ -17,7 +17,7 @@ Without `NCMAIL_AUTH` the app is single-user and answers only on `localhost`, wh
 **A mail server to develop against.** Use any IMAP and SMTP server with a test account, or the throwaway servers the tests
 use: `pnpm test:up` starts Dovecot (IMAP `localhost:11143`, ManageSieve `:14190`) and Mailpit (SMTP `localhost:11025`,
 web UI http://localhost:18025), all in memory. Add an account with user `u08@example.test`, password `test`, security
-*None*: the test suite resets the mailboxes it uses, and u07, u08 and u28 are ones it leaves alone. The servers are
+*None*: the test suite resets the mailboxes it uses, and u08 and u28 are ones it leaves alone. The servers are
 on this machine, so set `NCMAIL_PRIVATE_HOSTS=allow` if you turned sign-in on.
 
 **Inside Nextcloud.** Mount `integration/nextcloud-app/ncmail` into a Nextcloud 33, 34 or 35 as `custom_apps/ncmail`, enable

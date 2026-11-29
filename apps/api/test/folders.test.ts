@@ -182,21 +182,27 @@ describe("deleting folders", () => {
 
 describe("second security review", () => {
   it("does not rename, move or delete a folder that holds a special folder", async () => {
-    // a parent holding Sent, as Gmail's [Gmail] does
-    await imap(U, async (c) => { await c.mailboxCreate("Holder"); await c.mailboxCreate("Holder/Sent"); });
-    await api(`/accounts/${acct.id}/sync`, { method: "POST" });
-    await waitFor(async () => !!(await byPath("Holder/Sent")), { what: "Holder/Sent to sync" });
-    const pool = (await import("pg")).default;
-    const c = new pool.Client({ connectionString: "postgres://ncmail:ncmail@127.0.0.1:15432/ncmail_test" });
-    await c.connect();
-    try { await c.query(`update folders set special_use = '\\Sent' where account_id = $1 and path = 'Holder/Sent'`, [acct.id]); } finally { await c.end(); }
-    const holder = await byPath("Holder");
-    for (const req of [{ method: "PATCH", body: { name: "Renamed" } }, { method: "DELETE" }, { method: "DELETE", q: "?permanent=1" }] as const) {
-      const r = await apiRaw(`/folders/${holder.id}${"q" in req ? req.q : ""}`, { method: req.method, ...("body" in req ? { body: req.body } : {}) });
-      expect(r.status).toBe(400);
-      expect(r.data.error).toMatch(/contains Sent, a special folder/);
+    // a parent holding a special folder, as Gmail's [Gmail] holds All Mail: the test mail server marks "Holder/All Mail" as
+    // \All (testing/dovecot.conf); a user of its own keeps it away from the other tests
+    const OWN = user(7);
+    await resetMailbox(OWN);
+    await imap(OWN, async (c) => { await c.mailboxCreate("Holder"); await c.mailboxCreate("Holder/All Mail"); });
+    const own = await addAccount(OWN);
+    try {
+      const find = async (p: string) => (await own.folders()).find((f: any) => f.path === p);
+      await waitFor(async () => (await find("Holder/All Mail"))?.specialUse === "\\All" || undefined, { what: "Holder/All Mail as a special folder" });
+      const holder = await find("Holder");
+      for (const req of [{ method: "PATCH", body: { name: "Renamed" } }, { method: "DELETE" }, { method: "DELETE", q: "?permanent=1" }] as const) {
+        const r = await apiRaw(`/folders/${holder.id}${"q" in req ? req.q : ""}`, { method: req.method, ...("body" in req ? { body: req.body } : {}) });
+        expect(r.status).toBe(400);
+        expect(r.data.error).toMatch(/contains All Mail, a special folder/);
+      }
+      const paths = await imap(OWN, async (c) => (await c.list()).map((m) => m.path));
+      expect(paths).toEqual(expect.arrayContaining(["Holder", "Holder/All Mail"]));
+    } finally {
+      await api(`/accounts/${own.id}`, { method: "DELETE" });
+      await resetMailbox(OWN);
     }
-    expect(await serverPaths()).toEqual(expect.arrayContaining(["Holder", "Holder/Sent"]));
   });
 
   it("leaves a filter alone, and says so, when its folder path would become too long", async () => {
