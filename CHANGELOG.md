@@ -9,6 +9,8 @@ All notable changes to NCMail are documented here. The format follows
 ## [0.1.1] - 2026-11-29
 
 ### Fixed
+- A folder is synced by one sync at a time. When new mail arrived while you refreshed, the account's sync and the
+  folder's sync could run side by side and miss a message, or not group a reply with its original, until the next sync.
 - Renaming a folder says what happened to the filters that file into it: updated, still being updated when the filter
   server is slow, or not updated (check them in the settings). Before, a slow or briefly unavailable filter server made
   the rename say nothing, and a failure left filters pointing at the old name without a word. A failed attempt is now
