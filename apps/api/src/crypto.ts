@@ -1,4 +1,5 @@
 import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
 
 /**
  * AES-256-GCM for stored secrets (mail passwords, app passwords, private keys).
@@ -11,8 +12,27 @@ const parse = (v: string) => {
   if (b.length !== 32) throw new Error("SECRET_KEY must be 32 bytes, base64 (openssl rand -base64 32)");
   return b;
 };
-const key = () => parse(process.env.SECRET_KEY ?? "");
-const oldKeys = () => (process.env.SECRET_KEY_OLD ?? "").split(",").map((s) => s.trim()).filter(Boolean).map(parse);
+/** Set by loadKeys() at start; until then (scripts, tests) the keys are read from the environment on each use. */
+let loaded: { current: Buffer; old: Buffer[] } | undefined;
+const fromEnv = (env: NodeJS.ProcessEnv, name: string) => {
+  const file = env[`${name}_FILE`];
+  if (file) { try { return readFileSync(file, "utf8").trim(); } catch (e: any) { throw new Error(`Could not read ${name}_FILE ${file} (${e?.code ?? e?.message}).`); } }
+  return env[name] ?? "";
+};
+const splitKeys = (v: string) => v.split(",").map((s) => s.trim()).filter(Boolean).map(parse);
+const key = () => loaded?.current ?? parse(fromEnv(process.env, "SECRET_KEY"));
+const oldKeys = () => loaded?.old ?? splitKeys(fromEnv(process.env, "SECRET_KEY_OLD"));
+
+/**
+ * Read SECRET_KEY and SECRET_KEY_OLD (or SECRET_KEY_FILE / SECRET_KEY_OLD_FILE, for example Docker secrets) once, check
+ * them, and remove them from the environment, so they are not passed to anything the service starts or shows the environment to.
+ */
+export function loadKeys(env: NodeJS.ProcessEnv = process.env) {
+  loaded = { current: parse(fromEnv(env, "SECRET_KEY")), old: splitKeys(fromEnv(env, "SECRET_KEY_OLD")) };
+  for (const n of ["SECRET_KEY", "SECRET_KEY_OLD"]) delete env[n];
+}
+/** Forget the loaded keys (tests). */
+export function unloadKeys() { loaded = undefined; subkeys.clear(); }
 
 export function encrypt(plain: string): string {
   const iv = randomBytes(12);
@@ -84,3 +104,7 @@ export const unseal = (purpose: string, blob: Buffer, context = "") => unsealWit
 export const sealText = (purpose: string, plain: string, context = "") => "e2:" + seal(purpose, plain, context).toString("base64");
 export const isSealedText = (v: unknown): v is string => typeof v === "string" && v.startsWith("e2:");
 export const unsealText = (purpose: string, v: string, context = "") => unseal(purpose, Buffer.from(v.slice(3), "base64"), context).toString("utf8");
+
+/** Log fields that may hold secrets, wherever they appear in a logged object (up to three levels deep). */
+const SECRET_FIELDS = ["password", "pass", "appPassword", "privateData", "privateKey", "passphrase", "secret", "token", "authorization", "cookie", "raw"];
+export const LOG_REDACT = { paths: SECRET_FIELDS.flatMap((f) => [f, `*.${f}`, `*.*.${f}`, `*.*.*.${f}`]), censor: "[redacted]" };

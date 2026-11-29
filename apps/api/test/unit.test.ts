@@ -897,6 +897,41 @@ describe("sealed mail data", async () => {
   });
 });
 
+describe("secret keys at start", async () => {
+  const { loadKeys, unloadKeys, encrypt, decrypt, LOG_REDACT } = await import("../src/crypto.ts");
+  const { mkdtempSync, writeFileSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const Fastify = (await import("fastify")).default;
+
+  it("reads the key from a file, checks it, and removes it from the environment", () => {
+    const dir = mkdtempSync(join(tmpdir(), "ncmail-key-"));
+    const k = Buffer.alloc(32, 9).toString("base64");
+    writeFileSync(join(dir, "key"), k + "\n");
+    const env: NodeJS.ProcessEnv = { SECRET_KEY_FILE: join(dir, "key"), SECRET_KEY_OLD: "" };
+    try {
+      loadKeys(env);
+      expect(env.SECRET_KEY).toBeUndefined();
+      expect(env.SECRET_KEY_OLD).toBeUndefined();
+      const blob = encrypt("pw");
+      unloadKeys();
+      const before = process.env.SECRET_KEY;
+      process.env.SECRET_KEY = k;
+      try { expect(decrypt(blob)).toBe("pw"); } finally { process.env.SECRET_KEY = before; }
+      expect(() => loadKeys({ SECRET_KEY: "short" })).toThrow(/32 bytes/);
+      expect(() => loadKeys({ SECRET_KEY_FILE: join(dir, "missing") })).toThrow(/SECRET_KEY_FILE/);
+    } finally { unloadKeys(); rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it("keeps secrets out of the log, wherever they are in a logged object", () => {
+    const lines: string[] = [];
+    const log = Fastify({ logger: { redact: LOG_REDACT, stream: { write: (l: string) => { lines.push(l); } } } }).log;
+    log.error({ cfg: { imap: { host: "imap.example.org", password: "hunter2" } }, appPassword: "app-pw", headers: { cookie: "ncmail_session=abc" } }, "failed");
+    expect(lines[0]).toContain("imap.example.org");
+    expect(lines[0]).not.toMatch(/hunter2|app-pw|ncmail_session/);
+  });
+});
+
 describe("key rotation script", async () => {
   const { rotateSecrets } = await import("../scripts/rotate-key.ts");
   const { encrypt } = await import("../src/crypto.ts");

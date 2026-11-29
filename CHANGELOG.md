@@ -17,6 +17,9 @@ All notable changes to NCMail are documented here. The format follows
   `Strict-Transport-Security` over HTTPS, uses TLS 1.2 or newer for every connection, and checks the database
   connection: it warns when a database on another machine is reached without TLS, and `NCMAIL_REQUIRE_TLS=1` refuses
   to start then.
+- Secrets in memory: `SECRET_KEY` can be read from a file (`SECRET_KEY_FILE`, for Docker secrets), and is read once and
+  removed from the environment at start. Logs redact passwords, keys, tokens, cookies and message sources. The image
+  runs Node with OpenSSL's secure heap, and the compose file turns core dumps off.
 
 ### Fixed
 - A folder whose sync lost its connection counts as syncing until the quick retry has run. Before, refreshing (or

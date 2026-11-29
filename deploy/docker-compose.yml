@@ -21,6 +21,8 @@ services:
     # volumes:
     #   - ./mail-servers.json:/config/mail-servers.json:ro
     ports: ["127.0.0.1:4000:4000"]
+    # no core dumps: a crash must not write decrypted mail or keys from memory to disk
+    ulimits: { core: 0 }
   postgres:
     image: postgres:17
     restart: unless-stopped

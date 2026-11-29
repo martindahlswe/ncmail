@@ -323,6 +323,7 @@ again before fixing, and `pnpm audit` (no known vulnerabilities at any severity)
 - **The connection check probes what an administrator types** without the address policy: checking an internal mail server is its purpose.
 - **Checks and lookups have no global concurrency limit.** Only administrators can start them, each probe has an 8 second limit, and replies are capped.
 - **Message headers and the search index are stored unencrypted in Postgres** (M8), because search and sorting need them: use disk or volume encryption. Bodies, queued mail and attachments are encrypted.
+- **Decrypted data in the service's memory** cannot be fully protected from someone who controls the host: use encrypted or no swap, and a confidential VM for encryption in use ([encryption.md](encryption.md#in-memory)).
 - **The Nextcloud app password has the user's full Nextcloud power** (M9): that is how Nextcloud app passwords work.
 - **Whoever controls the Nextcloud app's signing key, or Nextcloud's admin, can act as any user**: inherent to single sign-on.
 - **No CRL/OCSP revocation checks for S/MIME, and PGP user-ID claims come from imported keys** (L9).

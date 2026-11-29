@@ -38,3 +38,23 @@ secrets and queued mail, and empties the body cache, which fills again as mail i
 | Metrics (`NCMAIL_METRICS_PORT`) | Plain HTTP, meant for the same machine; keep the port off the network. |
 
 Every TLS connection the service makes or accepts uses TLS 1.2 or newer, whatever Node's own default was set to.
+
+## In memory
+
+A running service has to hold some things decrypted while it uses them: the mail it is showing or sending, and the
+passwords of the IMAP connections it keeps open. NCMail keeps that short and contained:
+
+- `SECRET_KEY` is read once at start (from the environment or `SECRET_KEY_FILE`) and removed from the environment, so
+  it is not passed on to anything the service starts.
+- Stored passwords and private keys are decrypted when a connection or a signature needs them, not kept in a cache.
+  Decrypted OpenPGP and S/MIME mail is never cached.
+- Attachment keys live only in memory, so staged files cannot be read once the service stops.
+- Logs never carry passwords, keys, tokens, cookies or message sources, even inside an object logged by mistake.
+- The container image runs Node with OpenSSL's secure heap (`--secure-heap`): private key material OpenSSL handles is
+  kept in locked memory that is not swapped out and is wiped when freed.
+- The compose file turns core dumps off (`ulimits: core: 0`), so a crash does not write memory to disk.
+
+What a JavaScript service cannot do is keep everything it handles encrypted while it works on it, or wipe every copy
+of a string from memory. Against someone who controls the host (reads its memory or swap), the protection is the host:
+no swap or encrypted swap, no core dumps, and, for full encryption in use, a confidential VM (AMD SEV-SNP or Intel TDX)
+that keeps the service's memory encrypted from the hypervisor.
