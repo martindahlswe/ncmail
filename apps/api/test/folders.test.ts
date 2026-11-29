@@ -82,9 +82,25 @@ describe("renaming folders", () => {
     await api(`/accounts/${acct.id}/sieve`, { method: "PUT", body: cfg });
     const work = await byPath("Work");
     const r = await api(`/folders/${work.id}`, { method: "PATCH", body: { name: "Clients" } });
-    expect(r.filtersUpdated).toBe(1);
-    const stored = await withSieve(direct, async (s) => readConfig(await s.get(SCRIPT_NAME)));
+    expect(r.filtersFailed).toBe(false);
+    // answered within a few seconds: done (1 filter), or still being updated in the background when the Sieve server is slow
+    expect(r.filtersPending ? 0 : r.filtersUpdated).toBe(r.filtersPending ? 0 : 1);
+    const stored = await waitFor(async () => {
+      const c = await withSieve(direct, async (s) => readConfig(await s.get(SCRIPT_NAME)));
+      return c?.rules[0]?.actions[0]?.value === "Clients/Alpha" ? c : undefined;
+    }, { what: "the filter pointing at the new name" });
     expect(stored!.rules.map((x) => x.actions[0]!.value)).toEqual(["Clients/Alpha", "Workshop"]); // "Workshop" only starts with the old name
+  });
+
+  it("does not warn about filters when the account has no Sieve server to reach", async () => {
+    await api(`/accounts/${acct.id}/folders`, { body: { name: "Loose" } });
+    await api(`/accounts/${acct.id}/sieve/connection`, { method: "PUT", body: { host: "127.0.0.1", port: 9, security: "none" } }); // nothing listens
+    try {
+      const r = await api(`/folders/${(await byPath("Loose")).id}`, { method: "PATCH", body: { name: "Looser" } });
+      expect(r).toMatchObject({ path: "Looser", filtersUpdated: 0, filtersFailed: false });
+    } finally {
+      await api(`/accounts/${acct.id}/sieve/connection`, { method: "PUT", body: { host: "", port: 14190, security: "none" } });
+    }
   });
 
   it("does not rename Inbox or other special folders, or onto an existing name", async () => {

@@ -516,10 +516,28 @@ const LOST_RETRIES = 2;
 const LOST_RETRY_MS = () => Number(process.env.NCMAIL_LOST_RETRY_MS) || 15_000;
 const lostStreak = new Map<string, number>();
 
+/**
+ * One sync of a folder at a time, whichever way it was started (the account's sync covers the inbox, a folder sync, the
+ * background cycle). Two at once read the mailbox at different moments and could each write what the other had not seen.
+ */
+const folderSyncs = new Map<string, Promise<unknown>>();
+function oneSyncPerFolder<T>(folderId: string, fn: () => Promise<T>): Promise<T> {
+  const key = String(folderId);
+  const run = (folderSyncs.get(key) ?? Promise.resolve()).catch(() => {}).then(fn);
+  const tail = run.catch(() => {});
+  folderSyncs.set(key, tail);
+  void tail.then(() => { if (folderSyncs.get(key) === tail) folderSyncs.delete(key); });
+  return run;
+}
+
 /** `lastTry` false: a lost connection is not recorded as the folder's error, because the sync is about to run again. */
 async function syncFolderSafe(client: ImapFlow, f: FolderRow, lastTry = true) {
   try {
-    await syncFolderWith(client, f);
+    // the folder's sync position is read again once it is this sync's turn: the one before may have moved it
+    await oneSyncPerFolder(f.id, async () => {
+      const { rows: [cur] } = await pool.query("select uidvalidity, highestmodseq, uidnext, window_start, unsynced_older from folders where id = $1", [f.id]);
+      await syncFolderWith(client, cur ? { ...f, ...cur } : f);
+    });
     lostStreak.delete(String(f.id));
     await markAvailable(f.id);
   } catch (e: any) {
