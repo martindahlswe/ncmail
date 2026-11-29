@@ -1,4 +1,5 @@
-import Fastify from "fastify";
+import Fastify, { type FastifyInstance } from "fastify";
+import { checkDatabaseTls, enforceTlsFloor, httpsOptions } from "./transport.ts";
 import cors from "@fastify/cors";
 import compress from "@fastify/compress";
 import etag from "@fastify/etag";
@@ -58,12 +59,15 @@ import { isConnectionLost } from "./mail.ts";
 // Refuse to start with sign-in settings that would leave the API open by accident (see checkAuthConfig).
 const authMode = checkAuthConfig();
 
+enforceTlsFloor();
+const https = httpsOptions(); // NCMAIL_TLS_CERT / NCMAIL_TLS_KEY: answer HTTPS directly
 const app = Fastify({
   // Request logs keep the path but not the query string (search terms, cursors are personal).
   logger: { level: "info", serializers: { req: (req: any) => ({ method: req.method, url: String(req.url).split("?")[0], host: req.host }) } },
   bodyLimit: 12 * 1024 * 1024, // JSON bodies; uploads stream through multipart with their own limit
   trustProxy: trustProxySetting(), // NCMAIL_TRUST_PROXY: hops or proxy addresses
-});
+  ...(https ? { https } : {}),
+} as {}) as unknown as FastifyInstance;
 // No cross-origin access: the app is served from the same origin as the API (the Nextcloud app embeds it in a frame, which needs no CORS).
 await app.register(cors, { origin: false });
 // Smaller responses (JSON lists compress about 4x) and cheap revalidation: unchanged lists answer 304 with no body.
@@ -77,6 +81,8 @@ const CSP = `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inl
 app.addHook("onSend", async (req, reply, payload) => {
   reply.header("x-content-type-options", "nosniff");
   reply.header("referrer-policy", "same-origin");
+  // Over HTTPS (directly or through a trusted proxy), browsers should never fall back to plain HTTP for this site
+  if (req.protocol === "https") reply.header("strict-transport-security", "max-age=31536000");
   // Decided from the matched route (and the content type), not the raw request target.
   const api = isApiRequest(req);
   const markup = /html|xml/i.test(String(reply.getHeader("content-type") ?? ""));
@@ -111,6 +117,7 @@ app.setErrorHandler((err: any, _req, reply) => {
 });
 
 await migrate();
+await checkDatabaseTls(pool, app.log);
 await loadAdminPresets(); // the servers set up in Nextcloud's admin settings, before the first request
 startAdminPresetRefresh();
 // Cached message bodies are a copy of mail that lives on the server anyway: keep them for a limited time (they are fetched again when opened).

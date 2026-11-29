@@ -2,6 +2,13 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { IMAP_HOST, IMAP_PORT, SMTP_PORT, TEST_PASSWORD, user } from "./env.ts";
 import { startApi } from "./server.ts";
 import { isPrivateIp } from "../src/netguard.ts";
+import { checkDatabaseTls, httpsOptions, isLocalDatabase } from "../src/transport.ts";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import https from "node:https";
+import tls from "node:tls";
 
 /** Hardening from the security review: outbound address policy, TLS requirement, error masking, headers, origin checks. */
 const U = user(27);
@@ -125,5 +132,62 @@ describe("sign-in settings", () => {
     const r = await startup({ NCMAIL_AUTH: "on" });
     expect(r.code).not.toBe("running");
     expect(r.out).toMatch(/not a known value/);
+  });
+});
+
+describe("encryption in transit", () => {
+  const dir = mkdtempSync(join(tmpdir(), "ncmail-tls-"));
+  const cert = join(dir, "cert.pem"), key = join(dir, "key.pem");
+  let secure: { url: string; stop: () => Promise<void> };
+  beforeAll(async () => {
+    execFileSync("openssl", ["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-keyout", key, "-out", cert,
+      "-days", "1", "-subj", "/CN=localhost", "-addext", "subjectAltName=IP:127.0.0.1"], { stdio: "ignore" });
+    secure = await startApi(4171, { NCMAIL_TLS_CERT: cert, NCMAIL_TLS_KEY: key }, "ncmail_hardening");
+  });
+  afterAll(async () => { await secure?.stop(); rmSync(dir, { recursive: true, force: true }); });
+
+  const get = (path: string) => new Promise<{ status: number; headers: Record<string, unknown> }>((res, rej) => {
+    https.get(`${secure.url}${path}`, { ca: readFileSync(cert) }, (r) => { r.resume(); res({ status: r.statusCode!, headers: r.headers }); }).on("error", rej);
+  });
+
+  it("answers HTTPS itself with NCMAIL_TLS_CERT and NCMAIL_TLS_KEY, and tells browsers to stay on HTTPS", async () => {
+    const r = await get("/api/health");
+    expect(r.status).toBe(200);
+    expect(r.headers["strict-transport-security"]).toBe("max-age=31536000");
+  });
+  it("refuses TLS older than 1.2", async () => {
+    const err = await new Promise<Error | null>((res) => {
+      const s = tls.connect({ host: "127.0.0.1", port: 4171, ca: readFileSync(cert), minVersion: "TLSv1", maxVersion: "TLSv1.1" }, () => { s.end(); res(null); });
+      s.on("error", res);
+    });
+    expect(err).toBeTruthy();
+  });
+  it("does not send the HTTPS header over plain HTTP", async () => {
+    expect((await fetch(`${strict.url}/api/health`)).headers.get("strict-transport-security")).toBeNull();
+  });
+  it("needs both the certificate and the key", () => {
+    expect(httpsOptions({})).toBeUndefined();
+    expect(() => httpsOptions({ NCMAIL_TLS_CERT: cert })).toThrow(/both/);
+    expect(() => httpsOptions({ NCMAIL_TLS_CERT: cert, NCMAIL_TLS_KEY: join(dir, "missing.pem") })).toThrow(/Could not read/);
+  });
+
+  it("tells a database on this machine from one across a network", () => {
+    expect(isLocalDatabase("postgres://u:p@127.0.0.1:5432/db")).toBe(true);
+    expect(isLocalDatabase("postgres://u:p@localhost/db")).toBe(true);
+    expect(isLocalDatabase("postgres://u:p@%2Fvar%2Frun%2Fpostgresql/db")).toBe(true);
+    expect(isLocalDatabase("postgres://u:p@db.internal:5432/db")).toBe(false);
+    expect(isLocalDatabase("postgres://u:p@postgres/db")).toBe(false);
+  });
+  it("refuses an unencrypted database across a network when TLS is required, and only warns otherwise", async () => {
+    const pool = { query: async () => ({ rows: [{ ssl: false }] }) } as any;
+    const warnings: string[] = [];
+    const log = { info: () => {}, warn: (m: string) => warnings.push(m) } as any;
+    const remote = "postgres://u:p@db.internal/db";
+    await expect(checkDatabaseTls(pool, log, { DATABASE_URL: remote, NCMAIL_REQUIRE_TLS: "1" })).rejects.toThrow(/not encrypted/);
+    await checkDatabaseTls(pool, log, { DATABASE_URL: remote });
+    expect(warnings).toHaveLength(1);
+    await checkDatabaseTls(pool, log, { DATABASE_URL: "postgres://u:p@127.0.0.1/db", NCMAIL_REQUIRE_TLS: "1" });
+    await checkDatabaseTls({ query: async () => ({ rows: [{ ssl: true, version: "TLSv1.3" }] }) } as any, log, { DATABASE_URL: remote, NCMAIL_REQUIRE_TLS: "1" });
+    expect(warnings).toHaveLength(1);
   });
 });
