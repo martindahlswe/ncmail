@@ -13,6 +13,10 @@ All notable changes to NCMail are documented here. The format follows
 - The database keeps only a hash of each sign-in session id. Sessions from before the update end, and Nextcloud signs
   you in again on the next page load.
 - The body search index no longer keeps a readable excerpt of each message (nothing showed it).
+- Encryption in transit: the service can answer HTTPS itself (`NCMAIL_TLS_CERT`, `NCMAIL_TLS_KEY`), sends
+  `Strict-Transport-Security` over HTTPS, uses TLS 1.2 or newer for every connection, and checks the database
+  connection: it warns when a database on another machine is reached without TLS, and `NCMAIL_REQUIRE_TLS=1` refuses
+  to start then.
 
 ### Fixed
 - A folder whose sync lost its connection counts as syncing until the quick retry has run. Before, refreshing (or

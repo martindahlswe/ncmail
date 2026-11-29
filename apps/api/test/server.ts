@@ -1,5 +1,7 @@
 import { spawn } from "node:child_process";
 import pg from "pg";
+import https from "node:https";
+import { readFileSync } from "node:fs";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -41,10 +43,15 @@ export async function startApi(port: number, env: Record<string, string> = {}, d
   child.stderr?.on("data", (d) => { log += d; if (echo) process.stdout.write(`[api:${port}] ${d}`); });
   child.on("exit", (code) => { if (code) console.error(`API server on :${port} exited with ${code}\n${log.slice(-2000)}`); });
 
-  const url = `http://127.0.0.1:${port}`;
+  // with NCMAIL_TLS_CERT the server answers HTTPS, checked against that (self-signed) certificate
+  const ca = env.NCMAIL_TLS_CERT ? readFileSync(env.NCMAIL_TLS_CERT) : undefined;
+  const url = `${ca ? "https" : "http"}://127.0.0.1:${port}`;
+  const healthy = () => ca
+    ? new Promise<boolean>((res) => { https.get(`${url}/api/health`, { ca }, (r) => { r.resume(); res(r.statusCode === 200); }).on("error", () => res(false)); })
+    : fetch(`${url}/api/health`).then((r) => r.ok);
   const t0 = Date.now();
   for (;;) {
-    try { if ((await fetch(`${url}/api/health`)).ok) break; } catch { /* not up yet */ }
+    try { if (await healthy()) break; } catch { /* not up yet */ }
     if (Date.now() - t0 > 60_000) { child.kill(); throw new Error(`API server on :${port} did not start.\n--- server output ---\n${log.slice(-2000)}`); }
     await sleep(400);
   }

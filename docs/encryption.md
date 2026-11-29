@@ -25,3 +25,16 @@ database on an encrypted volume (LUKS, an encrypted cloud disk) and keep backups
 
 **Changing the key:** see [deployment.md](deployment.md#rotating-the-secret-key). `rotate-key` re-encrypts stored
 secrets and queued mail, and empties the body cache, which fills again as mail is opened.
+
+## In transit
+
+| Connection | Encryption |
+| --- | --- |
+| Browser to NCMail | HTTPS at the reverse proxy in front of the service. Over HTTPS the service sends `Strict-Transport-Security` (one year), and sets its cookie `Secure`. |
+| Reverse proxy or Nextcloud to NCMail | Plain HTTP on the same machine. When it crosses a network, set `NCMAIL_TLS_CERT` and `NCMAIL_TLS_KEY` so the service answers HTTPS itself, and use `https://` for the app's service address in Nextcloud. Signed requests from Nextcloud are also signed over their content. |
+| NCMail to IMAP, SMTP and ManageSieve | SSL/TLS, or STARTTLS that must succeed (no fallback to plain text). `NCMAIL_REQUIRE_TLS=1` refuses servers set to *None*. Certificates are always verified. |
+| NCMail to Nextcloud and CalDAV | HTTPS with verified certificates; `NCMAIL_REQUIRE_TLS=1` refuses `http://` addresses. |
+| NCMail to PostgreSQL | TLS when `DATABASE_URL` asks for it: `?sslmode=verify-full&sslrootcert=/path/to/ca.pem`. The service logs at start whether the connection is encrypted, warns when a database on another machine is reached without TLS, and with `NCMAIL_REQUIRE_TLS=1` refuses to start. |
+| Metrics (`NCMAIL_METRICS_PORT`) | Plain HTTP, meant for the same machine; keep the port off the network. |
+
+Every TLS connection the service makes or accepts uses TLS 1.2 or newer, whatever Node's own default was set to.
