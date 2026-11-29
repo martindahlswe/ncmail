@@ -14,6 +14,10 @@ All notable changes to NCMail are documented here. The format follows
   you in again on the next page load.
 - The body search index no longer keeps a readable excerpt of each message (nothing showed it).
 
+### Fixed
+- A folder whose sync lost its connection counts as syncing until the quick retry has run. Before, refreshing (or
+  coming back to the tab) in that moment could show the folder as up to date without the mail that had just arrived.
+
 ## [0.1.1] - 2026-11-29
 
 ### Fixed

@@ -51,7 +51,8 @@ describe("a connection the mail server dropped", () => {
     cutOn = / (SELECT|EXAMINE) /i; cutsLeft = 2; // the sync and its immediate retry on a fresh connection are both cut
     await syncFolder(inboxId).catch(() => {});
     expect((await api(`/folders/${inboxId}`)).syncError).toBeNull(); // not recorded: it is tried again shortly
-    await waitFor(async () => (await messages(inboxId)).some((m) => m.subject === "Arrived while the network was down"), { what: "the message, from the later retry" });
+    // the folder counts as syncing until the retry has run, so waiting for the sync waits for the retry too
+    expect((await messages(inboxId)).some((m) => m.subject === "Arrived while the network was down")).toBe(true);
     expect(cutsLeft).toBe(0);
     expect((await api(`/folders/${inboxId}`)).syncError).toBeNull();
   });

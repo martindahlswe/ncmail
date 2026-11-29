@@ -4,7 +4,7 @@ import { pool } from "./db.ts";
 import { READABLE_SQL } from "./acl.ts";
 import { loadAccount } from "./accounts.ts";
 import { downloadRaw, withImap } from "./mail.ts";
-import { defaultSyncMonths, isQueued, isSyncing, loadOlder, syncAccount, syncFolder, syncStatus, withFolderFlags } from "./sync.ts";
+import { defaultSyncMonths, isQueued, isRetrying, isSyncing, loadOlder, syncAccount, syncFolder, syncStatus, withFolderFlags } from "./sync.ts";
 import { parseSource, sanitizeEmailHtml } from "./content.ts";
 import { prepareMail, deliverPrepared } from "./send.ts";
 import { MAX_HTML } from "./inlineImages.ts";
@@ -87,7 +87,7 @@ export async function mailRoutes(app: FastifyInstance) {
   const folderOut = (r: any) => ({
     id: r.id, accountId: r.account_id, path: r.path, delimiter: r.delimiter, name: r.name, specialUse: r.special_use,
     selectable: r.selectable, total: r.total, unseen: r.unseen, lastSyncedAt: r.last_synced_at,
-    syncError: r.sync_error, syncing: isSyncing(`f:${r.id}`) || isSyncing(`a:${r.account_id}`) || isSyncing(`o:${r.id}`),
+    syncError: r.sync_error, syncing: isSyncing(`f:${r.id}`) || isSyncing(`a:${r.account_id}`) || isSyncing(`o:${r.id}`) || isRetrying(String(r.id)),
     queued: isQueued(String(r.id)), olderOnServer: r.unsynced_older ?? 0,
     namespace: r.namespace ?? "personal", sharedOwner: r.shared_owner ?? null, rights: r.rights ?? null,
   });
