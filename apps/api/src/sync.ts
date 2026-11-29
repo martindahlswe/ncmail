@@ -515,6 +515,9 @@ export function syncFolder(folderId: string) {
 const LOST_RETRIES = 2;
 const LOST_RETRY_MS = () => Number(process.env.NCMAIL_LOST_RETRY_MS) || 15_000;
 const lostStreak = new Map<string, number>();
+/** Folders whose lost sync is about to be tried again: they count as syncing, so "sync, then read" waits for the retry. */
+const retrying = new Set<string>();
+export const isRetrying = (folderId: string) => retrying.has(folderId);
 
 /**
  * One sync of a folder at a time, whichever way it was started (the account's sync covers the inbox, a folder sync, the
@@ -547,7 +550,8 @@ async function syncFolderSafe(client: ImapFlow, f: FolderRow, lastTry = true) {
       const n = (lostStreak.get(String(f.id)) ?? 0) + 1;
       lostStreak.set(String(f.id), n);
       if (n <= LOST_RETRIES) {
-        setTimeout(() => { syncFolder(String(f.id)).catch(() => {}); }, LOST_RETRY_MS() * n).unref();
+        retrying.add(String(f.id));
+        setTimeout(() => { const run = syncFolder(String(f.id)); retrying.delete(String(f.id)); run.catch(() => {}); }, LOST_RETRY_MS() * n).unref();
         throw e; // not recorded: tried again shortly
       }
     }

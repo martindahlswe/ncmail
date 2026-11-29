@@ -56,7 +56,7 @@ All findings were addressed in code, configuration or documentation. Where a fix
 | M5 | Fixed | Upload folder `0700`, files `0600`, per-user 500 MB quota (`NCMAIL_UPLOAD_QUOTA_MB`), uploads bound to the user who made them (also L2) |
 | M6 | Fixed | 5xx responses do not include internal error text; details go to the log only |
 | M7 | Fixed | `nosniff`, `Referrer-Policy: same-origin` and a CSP (`script-src 'self'`, `object-src 'none'`, `frame-ancestors` limited to Nextcloud) on every response |
-| M8 | Partly fixed | Versioned ciphertext (`v1:`), `SECRET_KEY_OLD` and `pnpm rotate-key` for key rotation; cached message bodies expire after `NCMAIL_BODY_CACHE_DAYS` (90). The mirrored mail itself is still plain text in Postgres: use disk/volume encryption (documented in the README) |
+| M8 | Partly fixed | Versioned ciphertext (`v1:`), `SECRET_KEY_OLD` and `pnpm rotate-key` for key rotation; cached message bodies expire after `NCMAIL_BODY_CACHE_DAYS` (90). Cached bodies, queued mail and staged attachments are now encrypted, and session ids are stored hashed ([encryption.md](encryption.md)). Headers and the search index stay readable for search: use disk/volume encryption |
 | M9 | Partly fixed | The app password is tracked by its id and revoked at Nextcloud when the user disconnects or re-links, and the login-flow URLs must stay on the configured Nextcloud. An app password still has the user's full Nextcloud power: that is a property of Nextcloud |
 | L1 | Fixed | `/api/idle` shows only the caller's accounts. `/api/sync/status` returns aggregate counters only |
 | L2 | Fixed | See M5 |
@@ -322,7 +322,7 @@ again before fixing, and `pnpm audit` (no known vulnerabilities at any severity)
   This is limited to that server's mail port, and administrators choose which names to list.
 - **The connection check probes what an administrator types** without the address policy: checking an internal mail server is its purpose.
 - **Checks and lookups have no global concurrency limit.** Only administrators can start them, each probe has an 8 second limit, and replies are capped.
-- **Mirrored mail is stored unencrypted in Postgres** (M8): use disk or volume encryption.
+- **Message headers and the search index are stored unencrypted in Postgres** (M8), because search and sorting need them: use disk or volume encryption. Bodies, queued mail and attachments are encrypted.
 - **The Nextcloud app password has the user's full Nextcloud power** (M9): that is how Nextcloud app passwords work.
 - **Whoever controls the Nextcloud app's signing key, or Nextcloud's admin, can act as any user**: inherent to single sign-on.
 - **No CRL/OCSP revocation checks for S/MIME, and PGP user-ID claims come from imported keys** (L9).

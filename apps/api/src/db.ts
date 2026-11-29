@@ -149,8 +149,7 @@ const SCHEMA = `
     alter table accounts add column if not exists index_bodies boolean not null default false;
     create table if not exists message_text (
       message_id bigint primary key references messages(id) on delete cascade,
-      tsv tsvector not null,
-      preview text not null default ''
+      tsv tsvector not null
     );
     create index if not exists message_text_tsv on message_text using gin (tsv);
 
@@ -257,6 +256,11 @@ const SCHEMA = `
     -- bodies cached by an older parser are fetched again (v3: protected mail, v4: List-Unsubscribe, v5: DKIM coverage of it,
     -- v6: List-Post and read-receipt requests)
     delete from message_bodies where coalesce((headers->>'v')::int, 0) < 6;
+    -- bodies are stored encrypted (bodies.ts); readable copies from before are dropped (they are fetched again when opened)
+    alter table message_bodies add column if not exists sealed bytea;
+    delete from message_bodies where sealed is null;
+    -- the body index kept a readable excerpt of each message that nothing showed
+    alter table message_text drop column if exists preview;
     ${KEYS_SCHEMA}
 
     -- reusable messages ("templates"), per person

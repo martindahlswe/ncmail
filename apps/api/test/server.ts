@@ -53,3 +53,10 @@ export async function startApi(port: number, env: Record<string, string> = {}, d
     stop: async () => { child.kill("SIGTERM"); await Promise.race([new Promise((r) => child.once("exit", r)), sleep(5000)]); },
   };
 }
+
+/** Run one query against a test database (to check what is actually stored). */
+export async function dbQuery(database: string, sql: string, params: unknown[] = []) {
+  const c = new pg.Client({ connectionString: `${PG}/${database}` });
+  await c.connect();
+  try { return (await c.query(sql, params)).rows; } finally { await c.end(); }
+}

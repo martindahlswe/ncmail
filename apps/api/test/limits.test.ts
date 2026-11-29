@@ -1,11 +1,11 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createServer, type Server, type Socket } from "node:net";
-import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { IMAP_HOST, IMAP_PORT, SMTP_PORT, TEST_PASSWORD, user } from "./env.ts";
 import { mailpit, waitFor } from "./helpers.ts";
-import { startApi } from "./server.ts";
+import { dbQuery, startApi } from "./server.ts";
 
 /** Resource limits: the upload quota, the size of one message's attachments, fair, bounded outbox delivery, accounts per user and live-update streams per user. */
 const U = user(26);
@@ -77,6 +77,37 @@ describe("upload quota", () => {
     const after = await upload(PART);
     expect(after.status).toBe(201);
     await clearUploads([after.body.id]);
+  });
+});
+
+describe("stored encrypted", () => {
+  it("keeps an attachment waiting to be sent encrypted on disk, and gives it back as it was", async () => {
+    const form = new FormData();
+    form.append("file", new Blob(["secret quarterly numbers"], { type: "text/plain" }), "numbers.txt");
+    const up = await (await fetch(`${srv.url}/api/uploads`, { method: "POST", body: form })).json() as any;
+    const onDisk = readFileSync(join(uploadDir, up.id));
+    expect(onDisk.length).toBe("secret quarterly numbers".length);
+    expect(onDisk.toString()).not.toContain("quarterly");
+    expect(await (await fetch(`${srv.url}/api/uploads/${up.id}`)).text()).toBe("secret quarterly numbers");
+    await clearUploads([up.id]);
+  });
+
+  it("keeps a message waiting to be sent encrypted in the database", async () => {
+    const later = new Date(Date.now() + 7 * 86400_000).toISOString();
+    const r = await call(`/accounts/${quick}/send`, { body: { to: ["friend@example.org"], subject: "Encrypted while waiting", text: "the launch date is secret", sendAt: later } });
+    expect(r.status).toBe(200);
+    const [row] = await dbQuery("ncmail_limits", "select raw from outbox where id = $1", [r.data.outboxId]);
+    expect(row.raw.subarray(0, 4)).toEqual(Buffer.from([0x00, 0x6e, 0x63, 0x02]));
+    expect(row.raw.toString("latin1")).not.toContain("launch date");
+    await call(`/outbox/${r.data.outboxId}/cancel`, { method: "POST" });
+  });
+
+  it("still sends a message that was queued before queued mail was encrypted", async () => {
+    const r = await call(`/accounts/${quick}/send`, { body: { to: ["friend@example.org"], subject: "Queued earlier", text: "x", sendAt: new Date(Date.now() + 86400_000).toISOString() } });
+    const raw = "From: a@example.test\r\nTo: friend@example.org\r\nSubject: Queued in plain text\r\n\r\nhello\r\n";
+    await dbQuery("ncmail_limits", "update outbox set raw = $1 where id = $2", [Buffer.from(raw), r.data.outboxId]);
+    await call(`/outbox/${r.data.outboxId}/send-now`, { method: "POST" });
+    await mailpit.bySubject("Queued in plain text");
   });
 });
 

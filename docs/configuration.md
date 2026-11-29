@@ -7,7 +7,7 @@ The service reads environment variables (a `.env` file works in development, `en
 | Variable | Meaning |
 | --- | --- |
 | `DATABASE_URL` | PostgreSQL connection string, for example `postgres://ncmail:secret@postgres:5432/ncmail`. Tables are created and migrated on start. |
-| `SECRET_KEY` | 32 random bytes, base64 (`openssl rand -base64 32`). Encrypts stored mail passwords, app passwords and private keys. Back it up: without it stored passwords cannot be read. |
+| `SECRET_KEY` | 32 random bytes, base64 (`openssl rand -base64 32`). Encrypts stored mail passwords, app passwords and private keys, and (through keys derived from it) cached message bodies and queued mail. Back it up: without it stored passwords cannot be read. |
 
 ## Nextcloud
 

@@ -1,3 +1,4 @@
+import { loadBody } from "../bodies.ts";
 import { randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
@@ -51,7 +52,7 @@ const describe = (m: any, link: string, note: string) =>
 export const noMentions = (s: string) => s.replace(/@/g, "\uFF20");
 
 async function excerpt(id: string): Promise<string> {
-  const { rows: [b] } = await pool.query("select text from message_bodies where message_id = $1", [id]);
+  const b = await loadBody(id);
   return String(b?.text ?? "").replace(/\s+/g, " ").trim().slice(0, 400);
 }
 

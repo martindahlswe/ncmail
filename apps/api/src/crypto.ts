@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
+import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from "node:crypto";
 
 /**
  * AES-256-GCM for stored secrets (mail passwords, app passwords, private keys).
@@ -38,3 +38,49 @@ export function decryptWith(blob: string): { plain: string; current: boolean } {
   throw new Error("A stored secret could not be read. Check SECRET_KEY (and SECRET_KEY_OLD after changing it).");
 }
 export const decrypt = (blob: string) => decryptWith(blob).plain;
+
+/*
+ * Sealed data: mail content NCMail keeps for a while (cached bodies, queued outgoing mail, attachments waiting to be sent).
+ * Each purpose has its own key, derived from SECRET_KEY with HKDF, and each value is bound to where it belongs (the
+ * message or account it is stored with, as authenticated data), so a value copied to another row or column cannot be read.
+ * Binary form: 00 6e 63 02 | iv (12) | tag (16) | ciphertext. Text form: "e2:" + base64 of that.
+ */
+const MAGIC = Buffer.from([0x00, 0x6e, 0x63, 0x02]);
+const subkeys = new Map<string, Buffer>();
+const subkey = (master: Buffer, purpose: string) => {
+  const id = master.toString("base64") + "\0" + purpose;
+  let k = subkeys.get(id);
+  if (!k) { k = Buffer.from(hkdfSync("sha256", master, "ncmail", `ncmail:${purpose}`, 32)); subkeys.set(id, k); }
+  return k;
+};
+const aad = (purpose: string, context: string) => Buffer.from(`${purpose}\0${context}`, "utf8");
+
+/** Encrypt `plain` for `purpose`, bound to `context` (for example the id of the row it is stored in). */
+export function seal(purpose: string, plain: Buffer | string, context = ""): Buffer {
+  const iv = randomBytes(12);
+  const c = createCipheriv("aes-256-gcm", subkey(key(), purpose), iv);
+  c.setAAD(aad(purpose, context));
+  const enc = Buffer.concat([c.update(typeof plain === "string" ? Buffer.from(plain, "utf8") : plain), c.final()]);
+  return Buffer.concat([MAGIC, iv, c.getAuthTag(), enc]);
+}
+
+export const isSealed = (b: Buffer | null | undefined): b is Buffer => !!b && b.length >= 32 && b.subarray(0, 4).equals(MAGIC);
+
+/** The reverse of seal(), with the current key or a previous one (SECRET_KEY_OLD). Throws if the value was changed or moved. */
+export function unsealWith(purpose: string, blob: Buffer, context = ""): { plain: Buffer; current: boolean } {
+  if (!isSealed(blob)) throw new Error("not a sealed value");
+  const tryKey = (master: Buffer) => {
+    const d = createDecipheriv("aes-256-gcm", subkey(master, purpose), blob.subarray(4, 16), { authTagLength: 16 });
+    d.setAAD(aad(purpose, context));
+    d.setAuthTag(blob.subarray(16, 32));
+    return Buffer.concat([d.update(blob.subarray(32)), d.final()]);
+  };
+  try { return { plain: tryKey(key()), current: true }; } catch { /* try the previous keys */ }
+  for (const k of oldKeys()) { try { return { plain: tryKey(k), current: false }; } catch { /* next */ } }
+  throw new Error("Stored mail data could not be read. Check SECRET_KEY (and SECRET_KEY_OLD after changing it).");
+}
+export const unseal = (purpose: string, blob: Buffer, context = "") => unsealWith(purpose, blob, context).plain;
+
+export const sealText = (purpose: string, plain: string, context = "") => "e2:" + seal(purpose, plain, context).toString("base64");
+export const isSealedText = (v: unknown): v is string => typeof v === "string" && v.startsWith("e2:");
+export const unsealText = (purpose: string, v: string, context = "") => unseal(purpose, Buffer.from(v.slice(3), "base64"), context).toString("utf8");

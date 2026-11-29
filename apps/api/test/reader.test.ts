@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { API_URL, user } from "./env.ts";
 import { addAccount, api, deliver, imap, mailboxStatus, messages, resetMailbox, syncFolder, waitFor, type Acct } from "./helpers.ts";
+import { dbQuery } from "./server.ts";
 
 const U = user(17);
 let acct: Acct;
@@ -23,6 +24,18 @@ beforeAll(async () => {
 afterAll(async () => { if (acct) await api(`/accounts/${acct.id}`, { method: "DELETE" }); });
 
 describe("reading a message", () => {
+  it("keeps the cached body encrypted in the database, and reads it back from there", async () => {
+    const id = (await find("Only text")).id;
+    const first = await api(`/messages/${id}`);
+    const [row] = await dbQuery("ncmail_test", "select html, text, sealed from message_bodies where message_id = $1", [id]);
+    expect(row.html).toBeNull();
+    expect(row.text).toBeNull();
+    expect(row.sealed.toString("latin1")).not.toContain("Just plain text");
+    const again = await api(`/messages/${id}`);
+    expect(again.text).toBe(first.text);
+    expect(first.text).toContain("Just plain text");
+  });
+
   it("returns sanitised HTML and says remote images are present", async () => {
     const m = await api(`/messages/${(await find("Hostile HTML")).id}`);
     expect(m.html).toContain("<b>there</b>");

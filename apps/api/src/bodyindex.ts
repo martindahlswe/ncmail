@@ -12,7 +12,7 @@ import { withImap } from "./mail.ts";
  *  - Off by default; enabled per account (it downloads every message once).
  *  - Read-only: messages are fetched with BODY.PEEK semantics, so nothing is marked as read.
  *  - Newest first, folder by folder, small throttled batches. Junk and Trash are skipped.
- *  - Stores a Postgres tsvector ('simple' config: no stemming, works for any language) plus a short preview.
+ *  - Stores a Postgres tsvector ('simple' config: no stemming, works for any language).
  */
 
 type Log = { error: (...a: any[]) => void; info: (...a: any[]) => void };
@@ -39,9 +39,9 @@ export async function indexCounts(accountId: string) {
 async function put(messageId: string, text: string) {
   const clipped = text.slice(0, MAX_TEXT_CHARS);
   await bgPool.query(
-    `insert into message_text (message_id, tsv, preview) values ($1, to_tsvector('simple', $2), $3)
-     on conflict (message_id) do update set tsv = excluded.tsv, preview = excluded.preview`,
-    [messageId, clipped.replace(/\u0000/g, ""), clipped.replace(/\s+/g, " ").trim().slice(0, 160)]);
+    `insert into message_text (message_id, tsv) values ($1, to_tsvector('simple', $2))
+     on conflict (message_id) do update set tsv = excluded.tsv`,
+    [messageId, clipped.replace(/\u0000/g, "")]);
 }
 
 async function indexOne(messageId: string, source: Buffer) {

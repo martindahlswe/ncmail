@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { IMAP_HOST, IMAP_PORT, SMTP_PORT, TEST_PASSWORD, user } from "./env.ts";
 import { deliver, resetMailbox, sleep, waitFor } from "./helpers.ts";
-import { startApi } from "./server.ts";
+import { dbQuery, startApi } from "./server.ts";
 import { testNextcloud } from "./handoff.ts";
 
 /** Nextcloud vouches for users with signed tokens; accounts belong to the user who added them. */
@@ -61,6 +61,12 @@ describe("signing in through Nextcloud", () => {
     expect(r.status).toBe(200);
     expect(r.setCookie).toMatch(/ncmail_session=.*HttpOnly/);
     expect((await call("/auth/me", { cookie: alice })).data).toMatchObject({ user: "alice", name: "alice Example", email: "alice@example.org" });
+  });
+  it("stores only a hash of the session id", async () => {
+    const r = await handoff(ncs.token("alice"));
+    const id = /ncmail_session=([^;]+)/.exec(r.setCookie)![1]!;
+    expect(await dbQuery("ncmail_auth_test", "select 1 from sessions where id = $1", [id])).toHaveLength(0);
+    expect((await call("/auth/me", { cookie: `ncmail_session=${id}` })).data).toMatchObject({ user: "alice" });
   });
   it("accepts each token once", async () => {
     const t = ncs.token("alice");
