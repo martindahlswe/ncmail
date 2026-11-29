@@ -82,8 +82,8 @@ describe("live updates from the server (IMAP IDLE)", () => {
         await c.messageDelete(String(first), { uid: true });
       } finally { lock.release(); }
     });
-    await waitFor(async () => (await acct.folder("INBOX")).total === 30, { timeout: 20_000, what: "total to drop" });
-    expect(await messages(inbox.id)).toHaveLength(30);
+    // the total (the server's count, from the folder list) can drop before the sync removes the message itself
+    await waitFor(async () => (await acct.folder("INBOX")).total === 30 && (await messages(inbox.id)).length === 30, { timeout: 20_000, what: "the message to be removed" });
   });
 
   it("pushes an event to the browser when something changed", async () => {
