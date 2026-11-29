@@ -46,6 +46,26 @@ describe("a connection the mail server dropped", () => {
     expect((await messages(inboxId)).map((m) => m.subject)).toContain("Arrived while the connection was dropped");
   });
 
+  it("does not show a connection lost twice as an error, and brings the mail in a moment later", async () => {
+    await deliver(U, "INBOX", { subject: "Arrived while the network was down" });
+    cutOn = / (SELECT|EXAMINE) /i; cutsLeft = 2; // the sync and its immediate retry on a fresh connection are both cut
+    await syncFolder(inboxId).catch(() => {});
+    expect((await api(`/folders/${inboxId}`)).syncError).toBeNull(); // not recorded: it is tried again shortly
+    await waitFor(async () => (await messages(inboxId)).some((m) => m.subject === "Arrived while the network was down"), { what: "the message, from the later retry" });
+    expect(cutsLeft).toBe(0);
+    expect((await api(`/folders/${inboxId}`)).syncError).toBeNull();
+  });
+
+  it("does show a connection that keeps being lost, and clears it once the server is back", async () => {
+    cutOn = / (SELECT|EXAMINE) /i; cutsLeft = 1000; // every attempt is cut
+    await syncFolder(inboxId).catch(() => {});
+    const err = await waitFor(async () => (await api(`/folders/${inboxId}`)).syncError, { what: "the error, after the retries", timeout: 20_000 });
+    expect(err).toMatch(/connection to the mail server was lost/);
+    cutsLeft = 0;
+    await syncFolder(inboxId);
+    expect((await api(`/folders/${inboxId}`)).syncError).toBeNull();
+  });
+
   it("checks a kept connection before using it, so one dropped while idle is replaced", async () => {
     await deliver(U, "INBOX", { subject: "Second arrival" });
     cutOn = /^\S+ [A-Z]/; cutsLeft = 1; // whatever the app sends next on a kept connection

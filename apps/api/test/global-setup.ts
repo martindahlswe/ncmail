@@ -30,6 +30,7 @@ export default async function setup() {
   // Fast background refresh so tests can observe it (production defaults are 30 s tick, 3 min / 1 min cadence).
   const server = await startApi(Number(new URL(API_URL).port), {
     NCMAIL_SNOOZE_TICK_MS: "1000",
+    NCMAIL_LOST_RETRY_MS: "400", // a sync whose connection was lost twice is tried again this much later (15 s in production)
     NCMAIL_IMAP_MAX_AGE_MS: "1500", // pooled connections are replaced quickly, so server-side caches (shared folders) refresh in tests
     // sync window and import limit: tests use small numbers so they are visible; the default window is "everything" so other tests see whole mailboxes
     NCMAIL_INITIAL_SYNC_MONTHS: "0", NCMAIL_CAP_MIN_MESSAGES: "5", NCMAIL_HEAVY_ROWS: "10", NCMAIL_MAX_HEAVY_SYNCS: "1", NCMAIL_BG_TICK_MS: "1000", NCMAIL_BG_HEALTHY_MS: "4000", NCMAIL_BG_DEGRADED_MS: "2000",

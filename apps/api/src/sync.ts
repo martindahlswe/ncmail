@@ -508,14 +508,31 @@ export function syncFolder(folderId: string) {
   });
 }
 
+/**
+ * A connection that is lost (the server or a firewall dropped it, the laptop slept, the network changed) is usually back a
+ * moment later. Such a failure is retried a little later, LOST_RETRIES times, before it is shown as the folder's error.
+ */
+const LOST_RETRIES = 2;
+const LOST_RETRY_MS = () => Number(process.env.NCMAIL_LOST_RETRY_MS) || 15_000;
+const lostStreak = new Map<string, number>();
+
 /** `lastTry` false: a lost connection is not recorded as the folder's error, because the sync is about to run again. */
 async function syncFolderSafe(client: ImapFlow, f: FolderRow, lastTry = true) {
   try {
     await syncFolderWith(client, f);
+    lostStreak.delete(String(f.id));
     await markAvailable(f.id);
   } catch (e: any) {
     if (refused(e) && (await pool.query("select 1 from folders where id = $1 and namespace <> 'personal'", [f.id])).rowCount) await markUnavailable(f.id);
     if (!lastTry && isConnectionLost(e)) throw e;
+    if (isConnectionLost(e)) {
+      const n = (lostStreak.get(String(f.id)) ?? 0) + 1;
+      lostStreak.set(String(f.id), n);
+      if (n <= LOST_RETRIES) {
+        setTimeout(() => { syncFolder(String(f.id)).catch(() => {}); }, LOST_RETRY_MS() * n).unref();
+        throw e; // not recorded: tried again shortly
+      }
+    }
     await pool.query("update folders set sync_error = $2 where id = $1", [f.id, describeImapError(e, "open this folder")]);
     // someone else's folder we may no longer open: drop its mirrored mail
     if (isNoPerm(e)) await forgetFolderMail(f.id, true);
