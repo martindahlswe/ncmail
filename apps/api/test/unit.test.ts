@@ -554,7 +554,51 @@ describe("S/MIME key files and signature trust", async () => {
     const sig = smimeSign(entity, stored(multi.certPem, multi.keyPem));
     expect(readSigned(sig).verify(entity, [kept], "sender@example.org").status).toBe("valid");
     expect(readSigned(sig).verify(entity, [kept], "other@example.org").status).toBe("untrusted");
-    expect(readSigned(sig).verify(entity, [kept], "").status).toBe("untrusted");
+    expect(readSigned(sig).verify(entity, [kept], "").status).toBe("mismatch"); // no sender: nothing to tie the signature to
+  });
+
+  it("reads certificate addresses from the certificate's structure, not from text in other fields", async () => {
+    const { certEmails } = await import("../src/secure/smime.ts");
+    const { X509Certificate } = await import("node:crypto");
+    const c = makeCert({ email: "mallory@x.example", cn: "emailAddress=alice@bank.example", keyIndex: 4 });
+    expect(certEmails(new X509Certificate(c.certPem))).toEqual(["mallory@x.example"]);
+    const sig = smimeSign(entity, stored(c.certPem, c.keyPem));
+    const kept = { ...stored(c.certPem), emails: ["alice@bank.example", "mallory@x.example"] };
+    expect(readSigned(sig).verify(entity, [kept], "alice@bank.example").status).toBe("mismatch");
+  });
+
+  it("does not call a signature valid when the certificate is not meant for email, or the digest is SHA-1", async () => {
+    const { createHash } = await import("node:crypto");
+    /** A detached signature made with forge (so any certificate and digest can be used), and the certificate kept as a contact. */
+    const signWith = (c: { cert: any; key: any; certPem: string; certDer: Buffer }, digest: string) => {
+      const p7 = forge.pkcs7.createSignedData();
+      p7.content = forge.util.createBuffer(entity.toString("latin1"));
+      p7.addCertificate(c.cert);
+      p7.addSigner({ key: c.key, certificate: c.cert, digestAlgorithm: digest, authenticatedAttributes: [
+        { type: forge.pki.oids.contentType!, value: forge.pki.oids.data }, { type: forge.pki.oids.messageDigest! }] });
+      p7.sign({ detached: true });
+      const kept = { id: "k", kind: "smime" as const, hasPrivate: false, emails: ["sender@example.org"], name: "", keyIds: [],
+        fingerprint: createHash("sha256").update(c.certDer).digest("hex").toUpperCase(), notBefore: null, notAfter: null,
+        canSign: true, canEncrypt: false, publicData: c.certPem };
+      return { sig: Buffer.from(forge.asn1.toDer(p7.toAsn1()).getBytes(), "binary"), kept };
+    };
+    const good = signWith(makeCert({ email: "sender@example.org", keyIndex: 6 }), forge.pki.oids.sha256!);
+    expect(readSigned(good.sig).verify(entity, [good.kept], "sender@example.org").status).toBe("valid"); // control
+    const web = signWith(makeCert({ email: "sender@example.org", eku: "server", keyIndex: 5 }), forge.pki.oids.sha256!);
+    const w = readSigned(web.sig).verify(entity, [web.kept], "sender@example.org");
+    expect(w.status).toBe("untrusted");
+    expect(w.message).toMatch(/not meant for signing email/);
+    const old = signWith(makeCert({ email: "sender@example.org", keyIndex: 6 }), forge.pki.oids.sha1!);
+    const o = readSigned(old.sig).verify(entity, [old.kept], "sender@example.org");
+    expect(o.status).toBe("untrusted");
+    expect(o.message).toMatch(/SHA-1/);
+  });
+
+  it("reads the sender of a signed message the way the rest of the app does", async () => {
+    const { fromAddress } = await import("../src/secure/protect.ts");
+    expect(fromAddress("Alice (<mallory@x.example>) <alice@bank.example>")).toBe("alice@bank.example");
+    expect(fromAddress("(<mallory@x.example>) alice@bank.example")).toBe("alice@bank.example");
+    expect(fromAddress("Alice <alice@bank.example>")).toBe("alice@bank.example");
   });
 
   /** A detached signature that claims to have been made at `when`. */

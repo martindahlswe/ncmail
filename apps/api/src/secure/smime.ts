@@ -1,7 +1,7 @@
 import forge from "node-forge";
 import { X509Certificate, createDecipheriv, createHash, createPrivateKey, createPublicKey, constants, verify as cryptoVerify, type CipherGCMTypes, type KeyObject } from "node:crypto";
 import { rootCertificates } from "node:tls";
-import { EMAIL, type ParsedKey, type ParseResult, type SignatureInfo, type StoredKey } from "./types.ts";
+import { type ParsedKey, type ParseResult, type SignatureInfo, type StoredKey } from "./types.ts";
 
 /**
  * S/MIME (CMS / PKCS#7).
@@ -30,11 +30,28 @@ const certPems = (text: string) => pems(text).filter((b) => /BEGIN (X509 |TRUSTE
 const derToPem = (der: Buffer) => `-----BEGIN CERTIFICATE-----\n${(der.toString("base64").match(/.{1,64}/g) ?? []).join("\n")}\n-----END CERTIFICATE-----\n`;
 const sha256 = (b: Buffer | string) => createHash("sha256").update(b).digest("hex").toUpperCase();
 
+/**
+ * The certificate's email addresses, read from its structure: rfc822Name entries of the subject alternative name and
+ * emailAddress attributes of the subject. Not from the printed subject, where text inside another field (an organisational
+ * unit that says "emailAddress=someone@bank.example") would read as an address too.
+ */
 export function certEmails(c: X509Certificate): string[] {
   const out = new Set<string>();
-  for (const m of (c.subjectAltName ?? "").matchAll(/email:([^,\s]+)/gi)) out.add(m[1]!.toLowerCase());
-  for (const m of c.subject.matchAll(/emailAddress=([^\n,]+)/gi)) out.add(m[1]!.trim().toLowerCase());
-  return [...out].filter((e) => EMAIL.test(e) || /^[^@\s]+@[^@\s]+$/.test(e));
+  try {
+    const tbs = asn1.fromDer(forge.util.createBuffer(c.raw.toString("binary"))).value[0] as any;
+    const fields = tbs.value as any[];
+    const at = fields[0]?.tagClass === asn1.Class.CONTEXT_SPECIFIC ? 1 : 0; // the optional [0] version comes first
+    for (const rdn of fields[at + 4]?.value ?? []) { // subject: SET of AttributeTypeAndValue
+      for (const atv of rdn.value ?? []) if (asn1.derToOid(atv.value[0].value) === "1.2.840.113549.1.9.1") out.add(String(atv.value[1].value).trim().toLowerCase());
+    }
+    const exts = fields.find((f) => f.tagClass === asn1.Class.CONTEXT_SPECIFIC && f.type === 3)?.value?.[0]?.value ?? [];
+    for (const ext of exts) {
+      if (asn1.derToOid(ext.value[0].value) !== "2.5.29.17") continue; // subjectAltName
+      const names = asn1.fromDer(ext.value[ext.value.length - 1].value).value as any[];
+      for (const n of names) if (n.tagClass === asn1.Class.CONTEXT_SPECIFIC && n.type === 1) out.add(String(n.value).trim().toLowerCase()); // rfc822Name
+    }
+  } catch { /* a certificate whose structure cannot be read has no addresses here */ }
+  return [...out].filter((e) => /^[^@\s<>,;"()]+@[^@\s<>,;"()]+\.[^@\s<>,;"()]+$/.test(e));
 }
 const cn = (name: string) => name.match(/(?:^|\n)CN=([^\n]+)/)?.[1]?.trim() ?? "";
 const spkiOf = (k: KeyObject) => k.export({ type: "spki", format: "der" }).toString("hex");
@@ -378,12 +395,19 @@ export function readSigned(der: Buffer): CmsSigned {
       // A little clock skew is allowed for a certificate issued just before the message was sent.
       const at = new Date();
       if (+at < +new Date(signer.validFrom) - CLOCK_SKEW_MS || +at > +new Date(signer.validTo) + CLOCK_SKEW_MS) return fail("expired", `The signature is correct, but the certificate is not valid now (valid ${signer.validFrom} to ${signer.validTo}).`, base);
+      // a signature always has to be tied to the sender: without a sender address there is nothing to tie it to
+      if (!from) return fail("mismatch", "The signature is correct, but the message has no sender address to tie it to.", base);
+      // a certificate meant for something else (a website's, say) does not vouch for mail, even when its chain is trusted
+      const eku = signer.keyUsage;
+      if (eku && eku.length && !eku.includes(OID.emailProtection) && !eku.includes(OID.anyEku)) return fail("untrusted", "The signature is correct, but the certificate is not meant for signing email.", base);
       if (from && emails.length && !emails.includes(from.toLowerCase())) return fail("mismatch", `The signature is correct, but the certificate belongs to ${emails.join(", ")}, not the sender (${from}).`, base);
       if (from && !emails.length) return fail("mismatch", "The signature is correct, but the certificate contains no email address, so it cannot be tied to the sender.", base);
       // a kept certificate counts only for the addresses it was kept for
       const sender = from.toLowerCase();
       const pinned = new Set(known.filter((s) => sender && s.emails.includes(sender)).map((s) => s.fingerprint));
       const t = trustOf(signer, certs, pinned, at);
+      // SHA-1 collisions can be made to order, so a SHA-1 signature could have been moved from another message
+      if (hash === "sha1") return fail("untrusted", "The signature uses SHA-1, which is no longer safe: it cannot vouch for this message.", base);
       if (t.trust === "none") return fail("untrusted", `The signature is correct, but the certificate was issued by "${t.issuer}", which your system does not trust, and you have not added it to your contacts.`, base);
       return fail("valid", t.trust === "pinned" ? "The signature is correct and the certificate is in your contacts." : `The signature is correct. The certificate was issued by ${t.issuer}.`, base);
     },

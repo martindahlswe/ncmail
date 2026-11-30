@@ -24,7 +24,7 @@ export function parseHeaders(head: string): Header[] {
   for (const line of head.split(/\r?\n/)) {
     if (/^[ \t]/.test(line) && out.length) { const h = out[out.length - 1]!; h.value += " " + line.trim(); h.raw += CRLF + line; continue; }
     const i = line.indexOf(":");
-    if (i > 0) out.push({ name: line.slice(0, i), value: line.slice(i + 1).trim(), raw: line });
+    if (i > 0) out.push({ name: line.slice(0, i).trim(), value: line.slice(i + 1).trim(), raw: line }); // "From :" is still From
   }
   return out;
 }

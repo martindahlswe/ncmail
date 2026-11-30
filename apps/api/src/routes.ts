@@ -215,7 +215,7 @@ export async function mailRoutes(app: FastifyInstance) {
     if (body.headers?.secure) {
       // Signed or encrypted: never cached (what you see is the decrypted text, which must not be kept in the database)
       raw ??= await fetchRaw(m);
-      const r = await inspectSecure(req.owner, raw);
+      const r = await inspectSecure(req.owner, raw, 0, m.from_addr ?? "");
       security = r.security;
       const { cache } = await parseSource(r.inner);
       body = { html: cache.html, text: cache.text, attachments: cache.attachments, headers: { ...body.headers, ...cache.headers, secure: body.headers.secure,
@@ -255,7 +255,7 @@ export async function mailRoutes(app: FastifyInstance) {
   app.post<{ Params: { id: string } }>("/api/messages/:id/security/save-key", async (req) => {
     const m = await loadMessage(req.params.id, req.owner);
     const bad = (message: string) => Object.assign(new Error(message), { statusCode: 400 });
-    const { security } = await inspectSecure(req.owner, await fetchRaw(m));
+    const { security } = await inspectSecure(req.owner, await fetchRaw(m), 0, m.from_addr ?? "");
     const sig = security.signature;
     if (!sig?.signerData || sig.protocol !== "smime") throw bad("This message carries no certificate to keep");
     // the verdict is worked out again here: only a correct signature that nothing vouches for yet can be trusted this way
@@ -289,7 +289,7 @@ export async function mailRoutes(app: FastifyInstance) {
   app.get<{ Params: { id: string; idx: string } }>("/api/messages/:id/attachments/:idx", async (req, reply) => {
     const m = await loadMessage(req.params.id, req.owner);
     let { parsed, cache } = await parseSource(await fetchRaw(m));
-    if ((cache.headers as any).secure) ({ parsed } = await parseSource((await inspectSecure(req.owner, await fetchRaw(m))).inner));
+    if ((cache.headers as any).secure) ({ parsed } = await parseSource((await inspectSecure(req.owner, await fetchRaw(m), 0, m.from_addr ?? "")).inner));
     const a = parsed.attachments[Number(req.params.idx)];
     if (!a) return reply.code(404).send({ error: "No such attachment" });
     const name = (a.filename ?? "attachment").replace(/[\r\n"]/g, "_");
@@ -310,7 +310,7 @@ export async function mailRoutes(app: FastifyInstance) {
     const l = await requireNcLink(req.owner);
     const m = await loadMessage(req.params.id, req.owner);
     let { parsed, cache } = await parseSource(await fetchRaw(m));
-    if ((cache.headers as any).secure) ({ parsed } = await parseSource((await inspectSecure(req.owner, await fetchRaw(m))).inner));
+    if ((cache.headers as any).secure) ({ parsed } = await parseSource((await inspectSecure(req.owner, await fetchRaw(m), 0, m.from_addr ?? "")).inner));
     const meta = cache.attachments as { idx: number; inline: boolean }[];
     const want = req.params.idx === "all" ? parsed.attachments.map((_, i) => i).filter((i) => !meta[i]?.inline) : [Number(req.params.idx)];
     const saved: string[] = [];

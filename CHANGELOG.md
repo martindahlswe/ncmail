@@ -42,6 +42,10 @@ All notable changes to NCMail are documented here. The format follows
 - Each recipient must be exactly one email address. A crafted entry such as `x <evil@example.com> <friend@example.org>`
   used to show as `friend@example.org` in the composer but went to `evil@example.com`; the composer now marks it invalid
   and the server refuses it. Reopened drafts quote display names.
+- Signed mail is checked against the sender the reader shows. A From line with a second address hidden in a comment, or a
+  header written `From :`, could make a signature by someone else show as valid. A signature from a certificate meant
+  for something other than email (a website's, say) or made with SHA-1 is no longer shown as valid, and certificate
+  addresses are read from the certificate's structure instead of its printed name.
 
 ## [0.2.0] - 2026-11-29
 
