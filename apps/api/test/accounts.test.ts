@@ -73,6 +73,18 @@ describe("account lifecycle", () => {
     expect(t.imap.ok && t.smtp.ok).toBe(true);
   });
 
+  it("does not send a stored password to a server the request names for the first time", async () => {
+    // test: another host with blank passwords is not filled in from the stored ones
+    const t = await apiRaw("/accounts/test", { body: { accountId: id, imap: { ...srv(IMAP_PORT, ""), host: "localhost" }, smtp: srv(SMTP_PORT, "") } });
+    expect(t.status).toBe(400);
+    // edit: moving to another server or port needs the password again
+    const e1 = await apiRaw(`/accounts/${id}`, { method: "PATCH", body: account({ imap: { ...srv(IMAP_PORT, ""), host: "localhost" }, smtp: srv(SMTP_PORT, "") }) });
+    expect(e1.status).toBe(400);
+    expect(e1.data.error).toMatch(/password for the new mail server/);
+    const e2 = await apiRaw(`/accounts/${id}`, { method: "PATCH", body: account({ imap: srv(IMAP_PORT, ""), smtp: { ...srv(SMTP_PORT, ""), port: 2525 } }) });
+    expect(e2.data.error).toMatch(/password for the new outgoing mail server/);
+  });
+
   it("moves the matching sender address when the account email changes", async () => {
     const a = await api(`/accounts/${id}`, { method: "PATCH", body: account({ email: "renamed@example.test", imap: srv(IMAP_PORT, ""), smtp: srv(SMTP_PORT, "") }) });
     expect(a.email).toBe("renamed@example.test");

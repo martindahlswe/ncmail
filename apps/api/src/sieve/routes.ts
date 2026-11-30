@@ -72,12 +72,22 @@ export async function sieveRoutes(app: FastifyInstance) {
       /** true: log in to Sieve with the mail (IMAP) login. false: with `username` and `password` (a blank password keeps the saved one). */
       useImapLogin: z.boolean().default(true), username: z.string().default(""), password: z.string().optional(),
     }).parse(req.body);
-    const { rows: [old] } = await pool.query("select username, password_enc from sieve_settings where account_id = $1", [req.params.id]);
+    const { rows: [old] } = await pool.query("select host, port, username, password_enc from sieve_settings where account_id = $1", [req.params.id]);
+    const cfg = await loadAccount(req.params.id, req.owner);
+    const host = b.host.trim().toLowerCase();
     let user = "", pw: string | null = null;
-    if (!b.useImapLogin) {
+    if (b.useImapLogin) {
+      // the mail password goes only to the mail server itself or to the Sieve server an administrator listed for it;
+      // any other server gets a login of its own (entered here), so the mail password is never sent somewhere new
+      const listed = safePresets().servers.find((x) => x.imap.host.toLowerCase() === cfg.imap.host.toLowerCase() && x.sieve)?.sieve?.host.toLowerCase();
+      if (host && host !== cfg.imap.host.toLowerCase() && host !== listed)
+        throw Object.assign(new Error("To use another server for filters, enter its own user name and password."), { statusCode: 400 });
+    } else {
       if (!b.username.trim()) throw Object.assign(new Error("Enter the user name for the Sieve service."), { statusCode: 400 });
       user = b.username.trim();
-      pw = b.password ? encrypt(b.password) : old?.username === user ? old.password_enc : null;
+      // a blank password keeps the saved one only for the same server, port and login
+      const same = old && old.username === user && String(old.host ?? "").toLowerCase() === host && Number(old.port) === b.port;
+      pw = b.password ? encrypt(b.password) : same ? old.password_enc : null;
       if (!pw) throw Object.assign(new Error("Enter the password for the Sieve service."), { statusCode: 400 });
     }
     await pool.query(

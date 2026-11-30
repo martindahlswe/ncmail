@@ -74,6 +74,18 @@ describe("filters on the mail server", () => {
     expect(g.error).toMatch(/Could not reach the Sieve server/);
     await api(`/accounts/${acct.id}/sieve/connection`, { method: "PUT", body: { host: "", port: 14190, security: "none" } });
   });
+  it("keeps the mail and Sieve passwords with the servers they were entered for", async () => {
+    const put = (body: object) => apiRaw(`/accounts/${acct.id}/sieve/connection`, { method: "PUT", body: { host: "", port: 14190, security: "none", ...body } });
+    // the mail login is not offered to a server other than the mail server
+    const other = await put({ host: "sieve.elsewhere.example" });
+    expect(other.status).toBe(400);
+    expect(other.data.error).toMatch(/its own user name and password/);
+    // a saved separate password is not kept when the server changes
+    expect((await put({ useImapLogin: false, username: U, password: "test" })).status).toBe(200);
+    expect((await put({ useImapLogin: false, username: U, host: "localhost" })).status).toBe(400);
+    expect((await put({ useImapLogin: false, username: U })).status).toBe(200); // same server: kept
+    await put({});
+  });
   it("can use a separate login for the Sieve service, and never returns its password", async () => {
     const put = (body: object) => apiRaw(`/accounts/${acct.id}/sieve/connection`, { method: "PUT", body: { host: "", port: 14190, security: "none", ...body } });
     expect((await put({ useImapLogin: false, username: "", password: "x" })).status).toBe(400);

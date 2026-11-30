@@ -23,10 +23,19 @@ const INVITE_MAX_BYTES = 10 * 1024 * 1024;
 export interface Link extends DavCfg { accountId: string; calendarUrl: string; calendarName: string; autoImport: boolean }
 const httpError = (statusCode: number, message: string) => Object.assign(new Error(message), { statusCode });
 
-export async function getLink(accountId: string): Promise<Link | null> {
-  const { rows: [r] } = await pool.query("select * from calendar_links where account_id = $1", [accountId]);
-  return r ? { accountId, baseUrl: r.base_url, username: r.username, password: decrypt(r.password_enc), calendarUrl: r.calendar_href, calendarName: r.calendar_name, autoImport: r.auto_import } : null;
+export async function getLink(accountId: string): Promise<(Link & { useConnection: boolean }) | null> {
+  const { rows: [r] } = await pool.query("select l.*, a.owner from calendar_links l join accounts a on a.id = l.account_id where l.account_id = $1", [accountId]);
+  if (!r) return null;
+  const base = { accountId, calendarUrl: r.calendar_href, calendarName: r.calendar_name, autoImport: r.auto_import, useConnection: !!r.use_connection };
+  if (r.use_connection) { // the user's Nextcloud connection, looked up now: its address is always NEXTCLOUD_URL
+    const nl = await getNcLink(r.owner);
+    if (!nl) return null; // the connection to Nextcloud was removed: nothing to sign in with
+    return { ...base, baseUrl: nl.baseUrl, username: nl.username, password: nl.password };
+  }
+  return { ...base, baseUrl: r.base_url, username: r.username, password: decrypt(r.password_enc) };
 }
+/** Credentials go only to the calendar server they belong to: an href recorded for another server is not contacted. */
+const sameOrigin = (a: string, b: string) => { try { return new URL(a).origin === new URL(b).origin; } catch { return false; } };
 const myEmails = async (accountId: string) => (await pool.query("select email from identities where account_id = $1", [accountId])).rows.map((r) => r.email.toLowerCase() as string);
 
 export type ImportResult = { action: "added" | "updated" | "cancelled" | "skipped"; reason?: string; uid?: string };
@@ -96,6 +105,7 @@ interface ImportRow { uid: string; href: string; answer: string; message_id: str
  * declining also files it in Archive (it is still there, and a decline is undone by answering again in the calendar).
  */
 export async function syncAnswer(app: FastifyInstance, link: Link, row: ImportRow, mine: string[]): Promise<string> {
+  if (!sameOrigin(row.href, link.calendarUrl)) return row.answer; // recorded for another calendar server: not asked with these credentials
   const obj = await getObject(link, row.href);
   const answer = obj === null ? "removed" : ANSWER[myAnswer(obj, mine).partstat ?? ""] ?? "";
   if (answer === row.answer) return answer;
@@ -177,10 +187,13 @@ export async function calendarRoutes(app: FastifyInstance) {
       return { baseUrl: nl.baseUrl, username: nl.username, password: nl.password };
     }
     if (!b.baseUrl || !b.username) throw httpError(400, "Enter the Nextcloud address and user name.");
+    const base = normalizeBase(b.baseUrl);
     const old = (await ownerOf(accountId)) === owner ? await getLink(accountId) : null; // a stored password is only reused for its owner
-    const password = b.password || (old && old.username === b.username ? old.password : "");
+    // ...and only for the server and user it was entered for: any other address needs the password again
+    const sameTarget = !!old && !old.useConnection && old.username === b.username && normalizeBase(old.baseUrl) === base;
+    const password = b.password || (sameTarget ? old!.password : "");
     if (!password) throw httpError(400, "Enter the password (an app password if you use two-factor sign-in).");
-    return { baseUrl: normalizeBase(b.baseUrl), username: b.username, password };
+    return { baseUrl: base, username: b.username, password };
   };
 
   app.get<{ Params: { id: string } }>("/api/accounts/:id/calendar", async (req) => {
@@ -197,11 +210,14 @@ export async function calendarRoutes(app: FastifyInstance) {
     const b = saveBody.parse(req.body);
     const c = await cred(req.params.id, b, req.owner);
     if (!(await discoverCalendars(c)).some((x) => x.url === b.calendarUrl)) throw httpError(400, "That calendar was not found on the server.");
+    const conn = !!b.useConnection;
     await pool.query(
-      `insert into calendar_links (account_id, base_url, username, password_enc, calendar_href, calendar_name, auto_import) values ($1,$2,$3,$4,$5,$6,$7)
+      `insert into calendar_links (account_id, base_url, username, password_enc, calendar_href, calendar_name, auto_import, use_connection) values ($1,$2,$3,$4,$5,$6,$7,$8)
        on conflict (account_id) do update set base_url = excluded.base_url, username = excluded.username, password_enc = excluded.password_enc,
-         calendar_href = excluded.calendar_href, calendar_name = excluded.calendar_name, auto_import = excluded.auto_import`,
-      [req.params.id, c.baseUrl, c.username, encrypt(c.password), b.calendarUrl, b.calendarName, b.autoImport]);
+         calendar_href = excluded.calendar_href, calendar_name = excluded.calendar_name, auto_import = excluded.auto_import, use_connection = excluded.use_connection`,
+      [req.params.id, c.baseUrl, c.username, conn ? null : encrypt(c.password), b.calendarUrl, b.calendarName, b.autoImport, conn]);
+    // invitations put into another calendar are not followed any more: their answers live with that server
+    await pool.query("delete from calendar_imports where account_id = $1 and left(href, length($2)) <> $2", [req.params.id, b.calendarUrl]);
     return { ok: true };
   });
 
