@@ -6,6 +6,12 @@ All notable changes to NCMail are documented here. The format follows
 
 ## [Unreleased]
 
+### Security
+- Filter (ManageSieve) servers can no longer hang or crash the service. A reply with a negative or malformed literal length
+  made the parser loop forever, and an endless reply was buffered without limit and parsed in quadratic time, blocking
+  every user. Literal lengths are now parsed strictly, a reply may hold at most 2 MB, it is parsed in linear time, and it
+  must arrive within 60 seconds.
+
 ## [0.2.0] - 2026-11-29
 
 ### Security
