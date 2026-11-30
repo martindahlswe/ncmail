@@ -6,6 +6,8 @@ All notable changes to NCMail are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-11-30
+
 ### Security
 - Smaller hardening: downloaded attachments and uploads are always sent as plain bytes (`application/octet-stream`)
   instead of the type the sender chose, and file names outside ASCII now download with their exact name (RFC 5987)
@@ -190,7 +192,8 @@ into `custom_apps/`). The app supports Nextcloud 33, 34 and 35. See [docs/deploy
 - Shared folders follow the mail server's own permissions, which servers cache briefly, so a change can take a few
   minutes to show.
 
-[Unreleased]: https://github.com/martindahlswe/ncmail/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/martindahlswe/ncmail/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/martindahlswe/ncmail/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/martindahlswe/ncmail/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/martindahlswe/ncmail/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/martindahlswe/ncmail/releases/tag/v0.1.0
