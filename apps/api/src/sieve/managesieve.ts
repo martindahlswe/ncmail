@@ -8,6 +8,15 @@ interface Response { status: "OK" | "NO" | "BYE"; text: string; lines: Token[][]
 
 const err = (message: string, statusCode = 502) => Object.assign(new Error(message), { statusCode });
 
+/**
+ * Limits on what a Sieve server may send. The server is chosen by the user (or is their mail provider), so its replies are
+ * untrusted: at most MAX_RESPONSE bytes may be waiting at once (scripts are small; Dovecot's default limit is 1 MB), and one
+ * reply must be complete within the read deadline however slowly the server trickles it.
+ */
+export const MAX_RESPONSE = 2 * 1024 * 1024;
+const IDLE_MS = 20_000;
+const READ_DEADLINE_MS = () => Number(process.env.NCMAIL_SIEVE_DEADLINE_MS) || 60_000;
+
 import { guardedLookup, requireTls } from "../netguard.ts";
 
 export class ManageSieve {
@@ -18,13 +27,19 @@ export class ManageSieve {
 
   static async open(c: SieveConn): Promise<ManageSieve> {
     const m = new ManageSieve();
-    await m.connect(c);
+    try { await m.connect(c); } catch (e) { m.sock?.destroy(); throw e; }
     return m;
   }
 
   private attach(s: net.Socket | tls.TLSSocket) {
     this.sock = s;
-    s.on("data", (d) => { this.buf = Buffer.concat([this.buf, d]); this.waiter?.(); });
+    s.on("data", (d: Buffer) => {
+      if (this.buf.length + d.length > MAX_RESPONSE) {
+        this.closed ??= err("The Sieve server sent more than a reply can hold");
+        s.destroy();
+      } else this.buf = Buffer.concat([this.buf, d]);
+      this.waiter?.();
+    });
     s.on("error", (e) => { this.closed = e; this.waiter?.(); });
     s.on("close", () => { this.closed ??= new Error("The connection closed"); this.waiter?.(); });
   }
@@ -59,16 +74,21 @@ export class ManageSieve {
       const ch = b[i]!;
       if (ch === 13) { if (i + 1 >= b.length) return null; return { tokens, used: i + 2 }; } // CRLF ends the line
       if (ch === 32) { i++; continue; }
-      if (ch === 34) { // quoted string
-        let j = i + 1, s = "";
-        for (; j < b.length && b[j] !== 34; j++) { if (b[j] === 92) j++; s += String.fromCharCode(b[j]!); }
+      if (ch === 34) { // quoted string: find the closing quote (skipping \-escaped characters), then decode once
+        let j = i + 1;
+        while (j < b.length && b[j] !== 34) j += b[j] === 92 ? 2 : 1;
         if (j >= b.length) return null;
-        tokens.push(Buffer.from(s, "latin1").toString("utf8")); i = j + 1; continue;
+        const raw = b.subarray(i + 1, j).toString("latin1").replace(/\\([\s\S])/g, "$1");
+        tokens.push(Buffer.from(raw, "latin1").toString("utf8")); i = j + 1; continue;
       }
-      if (ch === 123) { // literal {n} or {n+}
-        const end = b.indexOf(125, i); if (end < 0) return null;
-        const n = parseInt(b.subarray(i + 1, end).toString(), 10);
-        const start = end + 3; // after "}" CRLF
+      if (ch === 123) { // literal {n} or {n+}: a bounded decimal length, then "}" and CRLF
+        const end = b.indexOf(125, i);
+        if (end < 0) { if (b.length - i > 12) throw err("The Sieve server sent a malformed literal"); return null; }
+        const m = /^(\d{1,7})\+?$/.exec(b.subarray(i + 1, end).toString("latin1"));
+        if (!m || Number(m[1]) > MAX_RESPONSE) throw err("The Sieve server sent a malformed literal");
+        if (b.length < end + 3) return null;
+        if (b[end + 1] !== 13 || b[end + 2] !== 10) throw err("The Sieve server sent a malformed literal");
+        const n = Number(m[1]), start = end + 3;
         if (b.length < start + n) return null;
         tokens.push(b.subarray(start, start + n).toString("utf8")); i = start + n; continue;
       }
@@ -82,11 +102,20 @@ export class ManageSieve {
   /** Read lines until the final OK / NO / BYE. */
   private async read(): Promise<Response> {
     const lines: Token[][] = [];
+    const deadline = Date.now() + READ_DEADLINE_MS();
     for (;;) {
       const p = this.parse();
       if (!p) {
-        if (this.closed) throw err(`Lost the connection to the Sieve server (${this.closed.message})`);
-        await new Promise<void>((res, rej) => { const t = setTimeout(() => rej(err("The Sieve server did not answer")), 20_000); this.waiter = () => { clearTimeout(t); this.waiter = null; res(); }; });
+        if (this.closed) throw (this.closed as any).statusCode ? this.closed : err(`Lost the connection to the Sieve server (${this.closed.message})`);
+        const left = deadline - Date.now();
+        if (left <= 0) { this.sock.destroy(); throw err("The Sieve server took too long to answer"); }
+        await new Promise<void>((res, rej) => {
+          const t = setTimeout(() => {
+            this.waiter = null;
+            if (left <= IDLE_MS) { this.sock.destroy(); rej(err("The Sieve server took too long to answer")); } else rej(err("The Sieve server did not answer"));
+          }, Math.min(IDLE_MS, left));
+          this.waiter = () => { clearTimeout(t); this.waiter = null; res(); };
+        });
         continue;
       }
       this.buf = this.buf.subarray(p.used);

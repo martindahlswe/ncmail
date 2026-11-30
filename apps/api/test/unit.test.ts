@@ -971,6 +971,58 @@ describe("key rotation script", async () => {
   });
 });
 
+describe("ManageSieve replies from an untrusted server", async () => {
+  const { ManageSieve, MAX_RESPONSE } = await import("../src/sieve/managesieve.ts");
+  const { EventEmitter } = await import("node:events");
+  /** A client wired to a fake socket; returns the pending read and a way to send server bytes. */
+  const fake = () => {
+    const m = new ManageSieve() as any;
+    const sock = Object.assign(new EventEmitter(), { write: () => true, destroyed: false, destroy() { this.destroyed = true; this.emit("close"); } });
+    m.attach(sock);
+    const reply = m.read() as Promise<any>;
+    reply.catch(() => {});
+    return { reply, sock, send: (b: string | Buffer) => sock.emit("data", Buffer.from(b)) };
+  };
+
+  it("reads quoted strings with escapes, atoms and literals", async () => {
+    const { reply, send } = fake();
+    send('"IMPLEMENTATION" "Dove\\"cot \\\\ x"\r\n{5}\r\nhello\r\n{3+}\r\nabc\r\nOK "done"\r\n');
+    const r = await reply;
+    expect(r.status).toBe("OK");
+    expect(r.lines).toEqual([["IMPLEMENTATION", 'Dove"cot \\ x'], ["hello"], ["abc"]]);
+  });
+
+  it("refuses negative, non-numeric and oversized literal lengths instead of looping", async () => {
+    for (const bad of ["{-6}\r\n", "{x}\r\n", "{1e3}\r\n", `{${MAX_RESPONSE + 1}}\r\n`, "{99999999999}\r\n", "{5}xxhello\r\n"]) {
+      const { reply, send } = fake();
+      send(bad);
+      await expect(reply).rejects.toThrow(/malformed literal/);
+    }
+  });
+
+  it("stops a reply that grows past the limit, without quadratic parsing", async () => {
+    const { reply, send, sock } = fake();
+    const chunk = Buffer.alloc(64 * 1024, 97);
+    const t0 = Date.now();
+    send('"');
+    for (let n = 0; n < 40 && !sock.destroyed; n++) { send(chunk); await new Promise((r) => setImmediate(r)); }
+    await expect(reply).rejects.toThrow(/more than a reply can hold/);
+    expect(sock.destroyed).toBe(true);
+    expect(Date.now() - t0).toBeLessThan(2000);
+  });
+
+  it("gives up on a server that trickles a reply past the deadline", async () => {
+    process.env.NCMAIL_SIEVE_DEADLINE_MS = "300";
+    try {
+      const { reply, send } = fake();
+      const timer = setInterval(() => send("a"), 30);
+      send('"');
+      await expect(reply).rejects.toThrow(/took too long/);
+      clearInterval(timer);
+    } finally { delete process.env.NCMAIL_SIEVE_DEADLINE_MS; }
+  });
+});
+
 describe("reply to list (List-Post)", async () => {
   const { parseListPost } = await import("../src/listunsub.ts");
   const post = (v: string) => parseListPost([{ key: "list-post", line: `List-Post: ${v}` }]);
