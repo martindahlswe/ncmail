@@ -124,7 +124,10 @@ describe("mail servers set up in Nextcloud's admin settings", () => {
   });
 
   it("checks that servers answer, without logging in", async () => {
-    const r = await admin(open, "POST", "/api/internal/mail-servers/check", { imap: extra.imap, smtp: extra.smtp, sieve: { host: IMAP_HOST, port: 14190, security: "none" } });
+    const check = () => admin(open, "POST", "/api/internal/mail-servers/check", { imap: extra.imap, smtp: extra.smtp, sieve: { host: IMAP_HOST, port: 14190, security: "none" } });
+    let r = await check();
+    // the emulated test Dovecot can be slower to greet than the probe's 8 s limit while the whole suite runs: once more then
+    if ([r.data.imap, r.data.sieve].some((x: any) => /timed out/.test(x?.message ?? ""))) r = await check();
     expect(r.data.imap).toMatchObject({ ok: true, message: expect.stringMatching(/without encryption/) });
     expect(r.data.smtp.ok).toBe(true);
     expect(r.data.sieve.ok).toBe(true);
