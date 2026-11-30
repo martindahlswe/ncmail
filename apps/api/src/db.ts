@@ -332,6 +332,10 @@ const SCHEMA = `
       auto_import boolean not null default true,
       created_at timestamptz not null default now()
     );
+    -- "use my Nextcloud connection": the credentials are looked up in nextcloud_links when needed (always for NEXTCLOUD_URL),
+    -- not copied here, so the app password can never be sent anywhere else from this table
+    alter table calendar_links add column if not exists use_connection boolean not null default false;
+    alter table calendar_links alter column password_enc drop not null;
     create table if not exists calendar_imports (
       account_id uuid not null references accounts(id) on delete cascade,
       uid text not null, recurrence_id text not null default '',

@@ -196,13 +196,18 @@ app.get("/api/accounts", async (req) => {
 });
 
 // Try IMAP login + SMTP verify with the given (unsaved) settings.
+/** The same server and login: a blank password may then keep the stored one. */
+const sameServer = (a: { host: string; port: number; username: string }, b: { host: string; port: number; username: string }) =>
+  a.host.trim().toLowerCase() === b.host.trim().toLowerCase() && Number(a.port) === Number(b.port) && a.username === b.username;
+
 app.post("/api/accounts/test", async (req) => {
   const { accountId, imap, smtp } = testInputSchema.parse(req.body);
-  // When editing, blank passwords mean "use the stored ones" (only of the caller's own account).
+  // When editing, a blank password means "use the stored one", but only of the caller's own account and only for the same
+  // server and login it was entered for: a stored password is never sent to a server the request names for the first time.
   if (accountId && (!imap.password || !smtp.password)) {
     const stored = await loadAccount(accountId, req.owner);
-    if (!imap.password) imap.password = stored.imap.password;
-    if (!smtp.password) smtp.password = stored.smtp.password;
+    if (!imap.password && sameServer(imap, stored.imap)) imap.password = stored.imap.password;
+    if (!smtp.password && sameServer(smtp, stored.smtp)) smtp.password = stored.smtp.password;
   }
   if (!imap.password || !smtp.password) throw Object.assign(new Error("Enter the password for both servers"), { statusCode: 400 });
   return testConnections(imap as any, smtp as any);
@@ -256,6 +261,11 @@ app.patch<{ Params: { id: string } }>("/api/accounts/:id", async (req) => {
   const { rows: [cur] } = await pool.query("select * from accounts where id = $1 and owner = $2", [req.params.id, req.owner]);
   if (!cur) throw Object.assign(new Error("Account not found"), { statusCode: 404 });
 
+  // a blank password keeps the stored one only for the same server and login (otherwise it would follow the account to a new server)
+  if (!a.imap.password && !sameServer(a.imap, { host: cur.imap_host, port: cur.imap_port, username: cur.imap_username }))
+    throw Object.assign(new Error("Enter the password for the new mail server."), { statusCode: 400 });
+  if (!a.smtp.password && !sameServer(a.smtp, { host: cur.smtp_host, port: cur.smtp_port, username: cur.smtp_username }))
+    throw Object.assign(new Error("Enter the password for the new outgoing mail server."), { statusCode: 400 });
   const imapPw = a.imap.password ? encrypt(a.imap.password) : cur.imap_password_enc;
   const smtpPw = a.smtp.password ? encrypt(a.smtp.password) : cur.smtp_password_enc;
   const mailboxChanged =

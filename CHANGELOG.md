@@ -19,6 +19,12 @@ All notable changes to NCMail are documented here. The format follows
 - Answers from mail and calendar servers the user chooses are read only up to a size, so one huge answer cannot exhaust
   the service's memory: a message at most `NCMAIL_MAX_MESSAGE_MB` (100 MB), a calendar list 2 MB and one calendar event
   4 MB. The search index and the inbox preview fetch at most what they need, whatever size the server reports.
+- Stored passwords stay with the server they were entered for. Leaving a password blank keeps the saved one only when
+  the server (and login) are unchanged: for the calendar link, the account settings and their connection test, and the
+  filter (Sieve) server. The mail password is offered only to the mail server or the filter server an administrator
+  listed for it. Linking a calendar through the Nextcloud connection no longer copies the Nextcloud app password; it is
+  looked up when needed and only ever sent to Nextcloud. After a calendar is relinked, invitations recorded in the old
+  calendar are no longer checked with the new credentials.
 
 ## [0.2.0] - 2026-11-29
 

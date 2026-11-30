@@ -90,6 +90,24 @@ describe("calendar connection", () => {
   });
 });
 
+describe("the stored calendar password stays with its server", () => {
+  it("is not sent to another address unless the password is entered again", async () => {
+    // a second calendar server that records every sign-in it receives
+    const seen: string[] = [];
+    const other = createServer((req, res) => { seen.push(String(req.headers.authorization ?? "")); res.writeHead(207, { "content-type": "application/xml" }).end("<d:multistatus xmlns:d=\"DAV:\"/>"); });
+    await new Promise<void>((r) => other.listen(0, "127.0.0.1", r));
+    try {
+      const elsewhere = `http://127.0.0.1:${(other.address() as any).port}`;
+      const r = await apiRaw(`/accounts/${acct.id}/calendar/discover`, { body: body(elsewhere, { password: "" }) });
+      expect(r.status).toBe(400);
+      expect(r.data.error).toMatch(/Enter the password/);
+      expect(seen).toEqual([]);
+      // the same server still works with the saved password
+      expect((await api<any>(`/accounts/${acct.id}/calendar/discover`, { body: body(base, { password: "" }) })).calendars.length).toBeGreaterThan(0);
+    } finally { other.close(); }
+  });
+});
+
 describe("answers given in the calendar", () => {
   const find = async (box: string, subject: string) => (await api<any>(`/folders/${(await acct.folder(box)).id}/messages?limit=100`)).items.find((i: any) => i.subject === subject);
 
