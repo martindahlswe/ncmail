@@ -971,6 +971,43 @@ describe("key rotation script", async () => {
   });
 });
 
+describe("size limits on answers from user-chosen servers", async () => {
+  const { downloadRaw } = await import("../src/mail.ts");
+  const { discoverCalendars, MAX_DAV_XML } = await import("../src/calendar/caldav.ts");
+  const { createServer } = await import("node:http");
+  /** A fake IMAP client whose download yields `total` bytes in 64 KiB chunks (as a server that ignores the reported size would). */
+  const client = (total: number) => ({
+    download: async () => ({ content: (async function* () { for (let n = 0; n < total; n += 65536) yield Buffer.alloc(Math.min(65536, total - n), 97); })() }),
+  }) as any;
+
+  it("refuses a raw message larger than the limit, by default and when the caller sets one", async () => {
+    process.env.NCMAIL_MAX_MESSAGE_MB = "1";
+    try {
+      expect((await downloadRaw(client(512 * 1024), 1)).length).toBe(512 * 1024);
+      await expect(downloadRaw(client(3 * 1024 * 1024), 1)).rejects.toMatchObject({ statusCode: 413 });
+      await expect(downloadRaw(client(300 * 1024), 1, 200 * 1024)).rejects.toMatchObject({ statusCode: 413 });
+    } finally { delete process.env.NCMAIL_MAX_MESSAGE_MB; }
+  });
+
+  it("refuses a calendar list larger than a calendar answer can be, and still reads a normal one", async () => {
+    const before = process.env.NCMAIL_PRIVATE_HOSTS;
+    process.env.NCMAIL_PRIVATE_HOSTS = "allow"; // the fake server is on this machine
+    let big = false;
+    const ok = '<?xml version="1.0"?><d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:response><d:href>/remote.php/dav/calendars/u/cal/</d:href><d:propstat><d:prop><d:displayname>NAME</d:displayname><d:resourcetype><d:collection/><c:calendar/></d:resourcetype></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>';
+    const srv = createServer((_req, res) => { res.writeHead(207, { "content-type": "application/xml" }); res.end(ok.replace("NAME", big ? "A".repeat(MAX_DAV_XML + 1) : "Work")); });
+    await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
+    const cfg = { baseUrl: `http://127.0.0.1:${(srv.address() as any).port}`, username: "u", password: "p" };
+    try {
+      expect((await discoverCalendars(cfg)).map((c) => c.name)).toEqual(["Work"]);
+      big = true;
+      await expect(discoverCalendars(cfg)).rejects.toMatchObject({ statusCode: 502, message: expect.stringMatching(/more data/) });
+    } finally {
+      srv.close();
+      if (before === undefined) delete process.env.NCMAIL_PRIVATE_HOSTS; else process.env.NCMAIL_PRIVATE_HOSTS = before;
+    }
+  });
+});
+
 describe("absolute deadline for IMAP work", async () => {
   const { withDeadline } = await import("../src/mail.ts");
   it("closes the connection and gives up when the work does not finish in time", async () => {
