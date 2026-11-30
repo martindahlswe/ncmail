@@ -221,7 +221,7 @@ const maxAccounts = () => { const n = Number(process.env.NCMAIL_MAX_ACCOUNTS); r
 app.post("/api/accounts", async (req, reply) => {
   const a = accountInputSchema.parse(req.body);
   checkAgainstPresets(a.imap, a.smtp);
-  for (const [s, what] of [[a.imap, "mail server"], [a.smtp, "outgoing mail server"]] as const) { requireTls(s.security, what); await guardHost(s.host, what, undefined, s.port); }
+  for (const [s, what, kind] of [[a.imap, "mail server", "imap"], [a.smtp, "outgoing mail server", "smtp"]] as const) { requireTls(s.security, what); await guardHost(s.host, what, undefined, { kind, port: s.port }); }
   const client = await pool.connect();
   try {
     await client.query("begin");
@@ -261,7 +261,7 @@ app.post("/api/accounts", async (req, reply) => {
 app.patch<{ Params: { id: string } }>("/api/accounts/:id", async (req) => {
   const a = accountUpdateSchema.parse(req.body);
   checkAgainstPresets(a.imap, a.smtp);
-  for (const [s, what] of [[a.imap, "mail server"], [a.smtp, "outgoing mail server"]] as const) { requireTls(s.security, what); await guardHost(s.host, what, undefined, s.port); }
+  for (const [s, what, kind] of [[a.imap, "mail server", "imap"], [a.smtp, "outgoing mail server", "smtp"]] as const) { requireTls(s.security, what); await guardHost(s.host, what, undefined, { kind, port: s.port }); }
   const { rows: [cur] } = await pool.query("select * from accounts where id = $1 and owner = $2", [req.params.id, req.owner]);
   if (!cur) throw Object.assign(new Error("Account not found"), { statusCode: 404 });
 

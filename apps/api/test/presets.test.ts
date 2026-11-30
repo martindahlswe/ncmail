@@ -71,6 +71,11 @@ describe("mail servers set up by an administrator", () => {
     expect(r.status).toBe(400);
     expect(r.data.error).toMatch(/private or local network/);
   });
+  it("are trusted only for their own kind of server: the listed SMTP port does not pass as an IMAP server", async () => {
+    const r = await call(open, "/accounts", cookie2, acct(IMAP_HOST, SMTP_PORT));
+    expect(r.status).toBe(400);
+    expect(r.data.error).toMatch(/private or local network/);
+  });
   it("look up a domain's servers for people adding their own account, unless they are locked to the list", async () => {
     expect((await call(locked, "/mail-presets/lookup?email=pat@example.org", cookie)).status).toBe(403);
     expect((await call(open, "/mail-presets/lookup?email=", cookie2)).status).toBe(400);

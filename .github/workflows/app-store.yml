@@ -12,6 +12,7 @@ on:
 
 permissions:
   contents: read
+  attestations: read
 
 jobs:
   upload:
@@ -30,6 +31,8 @@ jobs:
           test "$(gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" = "false" || { echo "::error::$TAG is not published"; exit 1; }
           gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p "ncmail-${v}.tar.gz" -p "ncmail-${v}.tar.gz.sha256"
           sha256sum -c "ncmail-${v}.tar.gz.sha256"
+          # built by the release workflow from this tag (its provenance), not just matching a checksum on the same page
+          gh attestation verify "ncmail-${v}.tar.gz" -R "$GITHUB_REPOSITORY" --signer-workflow "${GITHUB_REPOSITORY}/.github/workflows/release.yml" --source-ref "refs/tags/${TAG}"
           tar -tzf "ncmail-${v}.tar.gz" | grep -qx 'ncmail/appinfo/signature.json' || { echo "::error::ncmail-${v}.tar.gz is not signed (set NEXTCLOUD_APP_KEY and NEXTCLOUD_APP_CERT, then release again)"; exit 1; }
       - name: Upload to the App Store
         env:

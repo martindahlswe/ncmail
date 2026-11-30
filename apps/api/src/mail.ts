@@ -1,5 +1,5 @@
 import { describeImapError, isImapRefusal } from "./imapError.ts";
-import { createHash } from "node:crypto";
+import { createHmac, randomBytes } from "node:crypto";
 import net, { type LookupFunction } from "node:net";
 import { ImapFlow } from "imapflow";
 import nodemailer from "nodemailer";
@@ -31,7 +31,7 @@ export function imapClient(c: ServerConfig, lookup: LookupFunction | undefined, 
  * is given one checked address to connect to, with the host name as the TLS server name (SNI and certificate checks).
  */
 export async function smtpTransport(c: ServerConfig, what = "outgoing mail server") {
-  const addrs = await guardHost(c.host, what, undefined, c.port);
+  const addrs = await guardHost(c.host, what, undefined, { kind: "smtp", port: c.port });
   return nodemailer.createTransport({
     host: addrs?.[0]?.address ?? c.host,
     ...(addrs && !net.isIP(c.host.replace(/^\[|\]$/g, "")) ? { servername: c.host } : {}),
@@ -56,7 +56,7 @@ export async function testConnections(imap: ServerConfig, smtp: ServerConfig): P
   const result: TestResult = { imap: { ok: false }, smtp: { ok: false } };
   // refused before anything is contacted (a blocked address, or unencrypted where encryption is required)
   requireTls(imap.security, "mail server"); requireTls(smtp.security, "outgoing mail server");
-  const imapLookup = await guardedLookup(imap.host, "mail server", undefined, imap.port);
+  const imapLookup = await guardedLookup(imap.host, "mail server", undefined, { kind: "imap", port: imap.port });
   const transport = await smtpTransport(smtp);
 
   const client = imapClient(imap, imapLookup);
@@ -115,7 +115,9 @@ const IDLE_MS = 60_000;
 // which users shared folders with you), so a session that lives forever would never see them change.
 const MAX_AGE_MS = () => Number(process.env.NCMAIL_IMAP_MAX_AGE_MS) || 120_000;
 const born = new WeakMap<ImapFlow, number>();
-const poolKey = (c: ServerConfig) => `${c.host}:${c.port}:${c.security}:${c.username}:${createHash("sha1").update(c.password).digest("hex").slice(0, 10)}`;
+// keyed with a secret of this process, full length: a pooled, signed-in connection is only reused with the exact password
+const POOL_SECRET = randomBytes(32);
+const poolKey = (c: ServerConfig) => `${c.host}:${c.port}:${c.security}:${c.username}:${createHmac("sha256", POOL_SECRET).update(c.password).digest("base64url")}`;
 const closeQuietly = (c: ImapFlow) => c.logout().catch(() => c.close());
 
 /** The connection itself is gone (dropped by the server, a firewall or the network): the work never reached the server. */
@@ -140,7 +142,7 @@ export async function withImap<T>(cfg: ServerConfig, fn: (c: ImapFlow) => Promis
     } catch { p.c.close(); }
   }
   if (!c) {
-    c = imapClient(cfg, await guardedLookup(cfg.host, "mail server", undefined, cfg.port));
+    c = imapClient(cfg, await guardedLookup(cfg.host, "mail server", undefined, { kind: "imap", port: cfg.port }));
     c.on("error", () => {});
     await c.connect();
     born.set(c, Date.now());

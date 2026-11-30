@@ -202,7 +202,9 @@ async function insertRows(folderId: string, accountId: string, rows: Row[], inSe
   const fresh = new Set(inserted.filter((r) => r.inserted).map((r) => Number(r.uid)));
   const invites = rows.filter((r) => r.invite && fresh.has(Number(r.uid))).map((r) => Number(r.uid));
   if (invites.length) queueInvites(accountId, folderId, invites, console);
-  if (fresh.size) await recordContacts(accountId, inSent, rows.filter((r) => fresh.has(Number(r.uid)))).catch(() => {});
+  // suggestions come from your own folders only: someone else's shared folder would leave its senders behind after the share ends
+  if (fresh.size && (await pool.query("select 1 from folders where id = $1 and namespace = 'personal'", [folderId])).rowCount)
+    await recordContacts(accountId, inSent, rows.filter((r) => fresh.has(Number(r.uid)))).catch(() => {});
   return rows.length;
 }
 

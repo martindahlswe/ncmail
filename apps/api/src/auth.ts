@@ -1,5 +1,5 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import { pool } from "./db.ts";
 import { verifyHandoff } from "./handoff.ts";
@@ -64,12 +64,15 @@ const sessionCookie = (req: FastifyRequest) => cookies(req.headers.cookie)[cooki
 /** How long a session lasts without a fresh token from Nextcloud. */
 const TTL_S = Math.max(2, Number(process.env.NCMAIL_SESSION_MINUTES ?? 15)) * 60;
 const INTERNAL = randomUUID(); // lets the server call its own routes on behalf of an owner (never leaves this process)
+const isInternal = (v: unknown) => typeof v === "string" && v.length === INTERNAL.length && timingSafeEqual(Buffer.from(v), Buffer.from(INTERNAL));
 export const internalHeaders = (owner: string) => ({ "x-ncmail-internal": INTERNAL, "x-ncmail-owner": Buffer.from(owner).toString("base64") });
 
 // ---- sessions: random ids kept in the database, so signing out (or removing a user) really ends them ----
 // The database keeps only a hash of each id: someone who can read it (a backup, say) cannot take over a session.
 const hashId = (id: string) => createHash("sha256").update(id).digest("base64url");
 const sessionCache = new Map<string, { owner: string; exp: number; checked: number }>();
+/** When each owner's sessions were last ended: a database read that started before then may have seen a deleted session. */
+const endedAt = new Map<string, number>();
 async function createSession(owner: string, who: { name?: string; email?: string; lang?: string }): Promise<string> {
   const id = randomBytes(32).toString("base64url");
   await pool.query("insert into sessions (id, owner, name, email, lang, expires_at) values ($1, $2, $3, $4, $5, now() + make_interval(secs => $6))", [hashId(id), owner, who.name ?? "", who.email ?? "", who.lang ?? "", TTL_S]);
@@ -79,14 +82,16 @@ async function sessionOwner(id?: string): Promise<string | null> {
   if (!id || !/^[A-Za-z0-9_-]{40,64}$/.test(id)) return null;
   const c = sessionCache.get(id);
   if (c && c.checked > Date.now() - 15_000) return c.exp > Date.now() ? c.owner : null;
+  const started = Date.now();
   const { rows: [r] } = await pool.query("select owner, extract(epoch from expires_at) * 1000 as exp from sessions where id = $1 and expires_at > now()", [hashId(id)]);
   if (!r) { sessionCache.delete(id); return null; }
+  if ((endedAt.get(r.owner) ?? -1) >= started) { sessionCache.delete(id); return null; } // ended while we were reading it
   sessionCache.set(id, { owner: r.owner, exp: Number(r.exp), checked: Date.now() });
   return r.owner;
 }
 async function endSession(id?: string) { if (!id) return; sessionCache.delete(id); await pool.query("delete from sessions where id = $1", [hashId(id)]); }
 /** Ends every session of a user (Nextcloud says they signed out or were removed). */
-export async function endSessionsOf(owner: string) { for (const [k, v] of sessionCache) if (v.owner === owner) sessionCache.delete(k); await pool.query("delete from sessions where owner = $1", [owner]); }
+export async function endSessionsOf(owner: string) { endedAt.set(owner, Date.now()); for (const [k, v] of sessionCache) if (v.owner === owner) sessionCache.delete(k); await pool.query("delete from sessions where owner = $1", [owner]); }
 
 const cookies = (h?: string) => Object.fromEntries((h ?? "").split(/;\s*/).filter(Boolean).map((c) => { const i = c.indexOf("="); return [c.slice(0, i), safeDecode(c.slice(i + 1))]; }));
 const safeDecode = (v: string) => { try { return decodeURIComponent(v); } catch { return v; } };
@@ -136,7 +141,7 @@ export function installAuth(app: FastifyInstance) {
   app.decorateRequest("owner", "");
   if (authOn() && standaloneAllowed() && process.env.NODE_ENV === "production") throw new Error("NCMAIL_ALLOW_STANDALONE=1 is for development only and cannot be used with NODE_ENV=production");
 
-  setInterval(() => { pool.query("delete from sessions where expires_at < now()").catch(() => {}); pool.query("delete from handoff_used where exp < now()").catch(() => {}); pool.query("delete from deleted_owners where at < now() - interval '1 day'").catch(() => {}); for (const [k, f] of failures) if (f.reset < Date.now()) failures.delete(k); }, 600_000).unref();
+  setInterval(() => { pool.query("delete from sessions where expires_at < now()").catch(() => {}); pool.query("delete from handoff_used where exp < now()").catch(() => {}); pool.query("delete from deleted_owners where at < now() - interval '1 day'").catch(() => {}); for (const [k, f] of failures) if (f.reset < Date.now()) failures.delete(k); for (const [k, t] of endedAt) if (t < Date.now() - 60_000) endedAt.delete(k); }, 600_000).unref();
 
   app.addHook("onRequest", async (req, reply) => {
     // The page itself is only served into Nextcloud's frame (a visit to the address in a browser tab gets a pointer to Nextcloud).
@@ -150,7 +155,7 @@ export function installAuth(app: FastifyInstance) {
     if (!isApiRoute(req)) return reply.code(404).send({ error: "Not found" });
     const route = matchedRoute(req);
     const internal = req.headers["x-ncmail-internal"];
-    if (internal === INTERNAL) { req.owner = authOn() ? Buffer.from(String(req.headers["x-ncmail-owner"] ?? ""), "base64").toString() : ""; return; }
+    if (isInternal(internal)) { req.owner = authOn() ? Buffer.from(String(req.headers["x-ncmail-owner"] ?? ""), "base64").toString() : ""; return; }
     // Other websites (and other apps on this site) must not drive the API through the user's browser.
     if (!["GET", "HEAD", "OPTIONS"].includes(req.method) && crossOrigin(req)) return reply.code(403).send({ error: "This request did not come from the app", code: "origin" });
     // ...nor read from it: an <img>, a frame or a window another site points at the API carries the session cookie too, and

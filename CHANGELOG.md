@@ -6,6 +6,22 @@ All notable changes to NCMail are documented here. The format follows
 
 ## [Unreleased]
 
+### Security
+- Disabling a user in Nextcloud now ends their Mail session at once, as signing out does.
+- A Mail session ended by sign-out or removal can no longer be accepted for a few more seconds by a request that was
+  already checking it.
+- A server an administrator listed is trusted on a private network only as the kind of server it was listed as: its
+  SMTP port no longer passes as an IMAP or Sieve server.
+- Drafts are cleaned like received mail when they are reopened (the Drafts folder can hold mail from anywhere).
+- Recipient suggestions come only from your own folders, not from folders others share with you, so a sender does not
+  stay suggested after a share ends. Only your own folders can act as Inbox, Sent, Trash and so on; the database now
+  enforces this too.
+- Sign-in tokens must have exactly three parts. Pooled mail connections are keyed with a full-length keyed hash of the
+  password instead of a short plain hash, and the internal request check compares in constant time.
+- The Nextcloud app archive of each release carries build provenance, and the App Store workflow uploads only an
+  archive the release workflow built from that tag.
+- The docs warn about exposing the service's port with `NCMAIL_TRUST_PROXY` set, and the metrics port.
+
 ## [0.3.0] - 2026-11-30
 
 ### Security

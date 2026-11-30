@@ -101,10 +101,11 @@ const systemResolver: Resolver = (host) => lookup(host, { all: true });
  * can answer differently from the one that was checked. Nothing is cached, so every new connection is checked afresh.
  */
 /**
- * `mailPort`: set for mail connections (IMAP, SMTP, ManageSieve) only. A private address is then also allowed when the host
- * and this port are one of the mail servers an administrator listed (presetEndpoints); HTTP connections never pass it.
+ * `mail`: set for mail connections (IMAP, SMTP, ManageSieve) only. A private address is then also allowed when the host and
+ * port are a mail server of that kind an administrator listed (presetEndpoints); HTTP connections never pass it.
  */
-export async function guardHost(host: string, what = "server", resolve: Resolver = systemResolver, mailPort?: number): Promise<LookupAddress[] | null> {
+export type MailEndpoint = { kind: "imap" | "smtp" | "sieve"; port: number };
+export async function guardHost(host: string, what = "server", resolve: Resolver = systemResolver, mail?: MailEndpoint): Promise<LookupAddress[] | null> {
   const p = policy();
   if (p.mode === "allow") return null;
   const h = host.toLowerCase().replace(/^\[|\]$/g, "");
@@ -112,7 +113,7 @@ export async function guardHost(host: string, what = "server", resolve: Resolver
   try { addrs = net.isIP(h) ? [{ address: h, family: net.isIP(h) }] : await resolve(h); }
   catch { throw httpError(400, `The ${what} address "${host}" could not be found.`); }
   if (!addrs.length) throw httpError(400, `The ${what} address "${host}" could not be found.`);
-  const listed = mailPort !== undefined && presetEndpoints().has(`${h}:${mailPort}`); // a mail server the administrator listed
+  const listed = mail !== undefined && presetEndpoints().has(`${mail.kind}:${h}:${mail.port}`); // a mail server the administrator listed
   const bad = listed ? undefined : addrs.find((a) => isPrivateIp(a.address) && !permitted(h, a.address, p.allow));
   if (bad) throw httpError(400, `The ${what} address "${host}" is on a private or local network, which this service does not connect to. An administrator can allow it (NCMAIL_PRIVATE_HOSTS).`);
   return addrs;
@@ -137,7 +138,7 @@ export function pinnedLookup(addrs: LookupAddress[] | null): LookupFunction | un
 }
 
 /** Check `host` and return the lookup to connect with: guardHost and pinnedLookup in one step. */
-export const guardedLookup = async (host: string, what = "server", resolve?: Resolver, mailPort?: number) => pinnedLookup(await guardHost(host, what, resolve, mailPort));
+export const guardedLookup = async (host: string, what = "server", resolve?: Resolver, mail?: MailEndpoint) => pinnedLookup(await guardHost(host, what, resolve, mail));
 
 export function requireTls(security: string, what: string) {
   if (process.env.NCMAIL_REQUIRE_TLS === "1" && security === "none") throw httpError(400, `The ${what} must use an encrypted connection (SSL/TLS or STARTTLS).`);

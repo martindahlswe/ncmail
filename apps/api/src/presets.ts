@@ -81,8 +81,10 @@ export const filePart = () => ({ configured: !!process.env.NCMAIL_MAIL_CONFIG, .
  * these may use a private address. Nothing else is trusted for them: not other ports, and not HTTP (calendars,
  * unsubscribe links), so listing an internal mail server does not open the rest of that machine to every user.
  */
-export const presetEndpoints = (): Set<string> => new Set(safePresets().servers.flatMap((s) => [s.imap, s.smtp, ...(s.sieve ? [s.sieve] : [])])
-  .map((x) => `${x.host.toLowerCase().replace(/^\[|\]$/g, "")}:${x.port}`));
+/** The listed mail servers as "kind:host:port", so a listed SMTP port never lets an IMAP or Sieve connection through. */
+export const presetEndpoints = (): Set<string> => new Set(safePresets().servers.flatMap((s) =>
+  [["imap", s.imap], ["smtp", s.smtp], ...(s.sieve ? [["sieve", s.sieve]] : [])] as [string, { host: string; port: number }][])
+  .map(([kind, x]) => `${kind}:${x.host.toLowerCase().replace(/^\[|\]$/g, "")}:${x.port}`));
 
 /** With allowCustom off, an account may only use the listed servers. */
 export function checkAgainstPresets(imap: { host: string; port: number; security: string }, smtp: { host: string; port: number; security: string }) {

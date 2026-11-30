@@ -18,7 +18,7 @@ const sharedTeam = async () => (await ben.folders()).find((f: any) => f.path ===
 beforeAll(async () => {
   await resetMailbox(OWNER); await resetMailbox(OTHER);
   await createMailbox(OWNER, "Team");
-  await deliver(OWNER, "Team", { subject: "Team plans", text: "for everyone" });
+  await deliver(OWNER, "Team", { subject: "Team plans", text: "for everyone", from: "Tess Teamlead <tess.teamlead@example.org>" });
   anna = await addAccount(OWNER);
   ben = await addAccount(OTHER);
   team = await anna.folder("Team");
@@ -53,6 +53,8 @@ describe("shared folders", { timeout: 150_000 }, () => {
     expect(roots.map((x: any) => [x.path, x.namespace, x.selectable])).toEqual(expect.arrayContaining([["Shared", "other", false], ["Shared/u03", "other", false]]));
     await syncFolder(f.id);
     expect(await waitFor(async () => { const l = (await messages(f.id)).map((m) => m.subject); return l.length ? l : false; }, { what: "the shared folder's messages" })).toEqual(["Team plans"]);
+    // its senders do not become your recipient suggestions: they would stay behind after the share ends
+    expect(await api<any[]>(`/contacts?q=teamlead&accountId=${ben.id}`)).toEqual([]);
   });
 
   it("someone else's folders never act as your Sent or Trash", async () => {

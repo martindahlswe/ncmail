@@ -50,7 +50,8 @@ Uploading is never automatic. After a release is published (with a signed archiv
 1. Open **Actions > App Store > Run workflow** and enter the tag, for example `v1.0.0`.
 2. Approve the run in the `release` environment, as for the container image.
 
-The workflow checks that the release is published and its archive signed, signs the archive for the App Store with the app's
+The workflow checks that the release is published, that its archive was built by the release workflow from that tag (its
+build provenance, which releases carry from 0.4.0 on; earlier ones cannot be uploaded) and that the archive is signed. It then signs the archive for the App Store with the app's
 key, and hands the App Store the download link of the release's archive. The new version then shows up in Nextcloud's Apps page
 and with `occ app:update ncmail`.
 
