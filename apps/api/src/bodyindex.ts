@@ -86,9 +86,11 @@ async function runIndex(accountId: string) {
           try {
             const byUid = new Map(small.map((r) => [Number(r.uid), r]));
             const seen = new Set<number>();
-            for await (const msg of client.fetch([...byUid.keys()].join(","), { uid: true, source: true }, { uid: true })) {
+            // at most MAX_FETCH_BYTES per message, whatever size the server reported; longer text is cut off for the index
+            for await (const msg of client.fetch([...byUid.keys()].join(","), { uid: true, source: { maxLength: MAX_FETCH_BYTES } }, { uid: true })) {
               seen.add(msg.uid);
-              if (msg.source) await indexOne(String(byUid.get(msg.uid)!.id), msg.source);
+              if (msg.source && msg.source.length <= MAX_FETCH_BYTES) await indexOne(String(byUid.get(msg.uid)!.id), msg.source);
+              else await put(String(byUid.get(msg.uid)!.id), "");
             }
             for (const [uid, r] of byUid) if (!seen.has(uid)) await put(String(r.id), ""); // gone from the server since the last sync
           } finally { lock.release(); }

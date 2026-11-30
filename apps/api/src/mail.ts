@@ -182,15 +182,22 @@ export async function withDeadline<T>(c: ImapFlow, ms: number, work: () => Promi
 }
 
 /** The raw message with this UID in the selected mailbox. A message that is no longer on the server is "not found". */
-/** The raw message. With `maxBytes`, stops and throws `tooBig()` as soon as it is larger, without keeping the rest. */
-export async function downloadRaw(c: ImapFlow, uid: number | string, maxBytes?: number, tooBig?: () => Error): Promise<Buffer> {
+/**
+ * The largest raw message NCMail reads into memory (NCMAIL_MAX_MESSAGE_MB, default 100 MB, the same limit as the attachments
+ * of a message being sent). The mail server is chosen by the user, so the size it reports cannot be trusted either.
+ */
+export const MAX_MESSAGE_BYTES = () => (Number(process.env.NCMAIL_MAX_MESSAGE_MB) || 100) * 1024 * 1024;
+const messageTooLarge = () => Object.assign(new Error(`This message is larger than ${Math.round(MAX_MESSAGE_BYTES() / 1024 / 1024)} MB, too large to open here. Open it in another mail app.`), { statusCode: 413 });
+
+/** The raw message. Stops and throws `tooBig()` as soon as it is larger than `maxBytes` (MAX_MESSAGE_BYTES by default), without keeping the rest. */
+export async function downloadRaw(c: ImapFlow, uid: number | string, maxBytes = MAX_MESSAGE_BYTES(), tooBig: () => Error = messageTooLarge): Promise<Buffer> {
   const dl = await c.download(String(uid), undefined, { uid: true });
   if (!dl.content) throw Object.assign(new Error("The message is no longer on the mail server"), { statusCode: 404 });
   const chunks: Buffer[] = [];
   let n = 0;
   for await (const ch of dl.content) {
     n += ch.length;
-    if (maxBytes !== undefined && n > maxBytes) { (dl.content as any).destroy?.(); throw tooBig ? tooBig() : Object.assign(new Error("The message is too large"), { statusCode: 413 }); }
+    if (n > maxBytes) { (dl.content as any).destroy?.(); throw tooBig(); }
     chunks.push(Buffer.from(ch));
   }
   return Buffer.concat(chunks);

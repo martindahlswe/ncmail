@@ -15,15 +15,25 @@ export function normalizeBase(u: string): string {
 }
 export const homeUrl = (c: DavCfg) => `${normalizeBase(c.baseUrl)}/remote.php/dav/calendars/${encodeURIComponent(c.username)}/`;
 
-async function dav(c: DavCfg, url: string, init: { method: string; headers?: Record<string, string>; body?: string }) {
+/**
+ * The calendar server is chosen by the user, so its answers are read only up to a size: a calendar list (PROPFIND) is a few
+ * kilobytes in practice, one event a few more. Anything larger is refused instead of being buffered and parsed.
+ */
+export const MAX_DAV_XML = 2 * 1024 * 1024;
+export const MAX_DAV_OBJECT = 4 * 1024 * 1024;
+
+async function dav(c: DavCfg, url: string, init: { method: string; headers?: Record<string, string>; body?: string; maxBytes?: number }) {
   const u = new URL(url);
   const lookup = await guardUrl(u, "calendar server");
   const r = await httpRequest(u, {
-    ...init, lookup, timeoutMs: 15000,
+    ...init, lookup, timeoutMs: 15000, maxBytes: init.maxBytes ?? MAX_DAV_XML,
     headers: { authorization: `Basic ${Buffer.from(`${c.username}:${c.password}`).toString("base64")}`, ...init.headers },
   }).catch((e) => { throw httpError(502, `Could not reach the calendar server (${e.code ?? e.message})`); });
   if (r.status === 401) throw httpError(400, "The user name or password was not accepted. With two-factor sign-in, create an app password in Nextcloud (Settings > Security).");
-  return r;
+  const text = () => r.text().catch((e: any) => {
+    throw httpError(502, e?.code === "TOO_LARGE" ? "The calendar server sent more data than a calendar answer can hold." : `Could not read the calendar server's answer (${e?.message ?? e})`);
+  });
+  return { ...r, text };
 }
 
 export interface CalendarInfo { href: string; url: string; name: string }
@@ -53,7 +63,7 @@ export async function discoverCalendars(c: DavCfg, component: "VEVENT" | "VTODO"
 
 /** A calendar object with its ETag (empty when the server sends none). */
 export async function getObjectTagged(c: DavCfg, url: string): Promise<{ ics: string; etag: string } | null> {
-  const r = await dav(c, url, { method: "GET" });
+  const r = await dav(c, url, { method: "GET", maxBytes: MAX_DAV_OBJECT });
   if (r.status === 404) return null;
   if (!r.ok) throw httpError(502, `The calendar server answered ${r.status}`);
   return { ics: await r.text(), etag: r.headers.get("etag") ?? "" };

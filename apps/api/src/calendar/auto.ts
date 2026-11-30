@@ -12,6 +12,9 @@ import { loadMessage } from "../routes.ts";
 import { discoverCalendars, getObject, getObjectTagged, homeUrl, normalizeBase, putObject, type DavCfg } from "./caldav.ts";
 import { myAnswer, parseIcs, toCalendarObject, type IcsEvent } from "./ics.ts";
 
+/** Invitations are small; a bigger message in the inbox is not downloaded just to look for one (it can still be added by hand). */
+const INVITE_MAX_BYTES = 10 * 1024 * 1024;
+
 /**
  * Invitations that arrive by mail are put into the user's Nextcloud calendar as tentative entries, with the answer left open,
  * so the calendar app offers Accept / Tentative / Decline (and Nextcloud sends the reply to the organizer itself).
@@ -151,7 +154,7 @@ export function queueInvites(accountId: string, folderId: string, uids: number[]
       try {
         for (const m of rows) {
           try {
-            for (const r of await importMessage(link, await downloadRaw(c, m.uid), String(m.id))) {
+            for (const r of await importMessage(link, await downloadRaw(c, m.uid, INVITE_MAX_BYTES), String(m.id))) {
               if (r.action === "skipped" && r.reason?.startsWith("not sent by the organizer")) log.info({ uid: r.uid, messageId: m.id, reason: r.reason }, "calendar update not applied automatically");
             }
           } catch (e: any) { log.warn({ err: e.message, uid: m.uid }, "could not add an invitation to the calendar"); }

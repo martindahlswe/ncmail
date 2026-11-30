@@ -16,6 +16,9 @@ All notable changes to NCMail are documented here. The format follows
   Snoozed folder deleted) is tried again 10 minutes later instead of blocking the queue; and each account's waking has a
   60-second limit. A big import holds a shared import slot for at most 10 minutes (`NCMAIL_HEAVY_DEADLINE_MS`); what it
   imported stays and the next sync continues from there.
+- Answers from mail and calendar servers the user chooses are read only up to a size, so one huge answer cannot exhaust
+  the service's memory: a message at most `NCMAIL_MAX_MESSAGE_MB` (100 MB), a calendar list 2 MB and one calendar event
+  4 MB. The search index and the inbox preview fetch at most what they need, whatever size the server reports.
 
 ## [0.2.0] - 2026-11-29
 

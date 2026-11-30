@@ -49,8 +49,10 @@ export function prefetchRecentBodies(accountId: string, limit = 30) {
         const lock = await c.getMailboxLock(rows[0].path, { readOnly: true });
         try {
           const byUid = new Map(rows.map((r) => [Number(r.uid), String(r.id)]));
-          for await (const msg of c.fetch([...byUid.keys()].join(","), { uid: true, source: true }, { uid: true })) {
-            if (!msg.source) continue;
+          // at most MAX_BYTES + 1 per message: a message that reaches it was bigger than the server said and is not cached
+          // (a cut-off copy must never be shown as the whole message); it is fetched in full when opened
+          for await (const msg of c.fetch([...byUid.keys()].join(","), { uid: true, source: { maxLength: MAX_BYTES + 1 } }, { uid: true })) {
+            if (!msg.source || msg.source.length > MAX_BYTES) continue;
             try { await storeBody(byUid.get(msg.uid)!, (await parseSource(msg.source)).cache); } catch { /* unparseable: it will be fetched on demand */ }
           }
         } finally { lock.release(); }
