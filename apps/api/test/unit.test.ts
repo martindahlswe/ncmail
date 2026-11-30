@@ -971,6 +971,21 @@ describe("key rotation script", async () => {
   });
 });
 
+describe("recipients are exactly one address", async () => {
+  const { parseRecipient, formatRecipient } = await import("../src/recipients.ts");
+  it("accepts plain and named addresses and writes them in one canonical form", () => {
+    expect(parseRecipient("anna@example.org")).toEqual({ name: "", address: "anna@example.org" });
+    expect(parseRecipient("Anna Svensson <anna@example.org>")).toEqual({ name: "Anna Svensson", address: "anna@example.org" });
+    expect(formatRecipient(parseRecipient('"Doe, \\"J\\"" <j@example.org>')!)).toBe('"Doe, \\"J\\"" <j@example.org>');
+  });
+  it("refuses anything a parser could read as a different or second address", () => {
+    for (const bad of ["x <evil@x.test> <friend@y.test>", "a@b.test, c@d.test", "Team: a@b.test, c@d.test;", "root", "<evil@x.test> friend@y.test",
+      '"x <friend@y.test>" <evil@x.test>', "anna@example.org\r\nBcc: x@y.test", "no address <>"]) {
+      expect(parseRecipient(bad), bad).toBeNull();
+    }
+  });
+});
+
 describe("which Authentication-Results are believed", async () => {
   const { parseAuth, senderAuthenticated, authservId } = await import("../src/phishing.ts");
   const planted = "evil.example; dmarc=pass header.from=bank.example";

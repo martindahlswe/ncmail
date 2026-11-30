@@ -34,6 +34,13 @@ describe("sending", () => {
     await waitFor(async () => (await mailboxStatus(U, "Sent")).messages >= 1, { what: "copy in the Sent folder" });
   });
 
+  it("refuses a recipient that is not exactly one address, instead of guessing which one is meant", async () => {
+    for (const to of ["x <evil@x.test> <friend@y.test>", "root", "a@b.test, c@d.test"]) {
+      const r = await apiRaw(`/accounts/${acct.id}/send`, { body: { to: [to], subject: "Should not go", text: "x" } });
+      expect(r.status, to).toBe(400);
+    }
+  });
+
   it("delivers to Bcc recipients without exposing them", async () => {
     await send({ subject: "Bcc send", text: "x", bcc: ["hidden@example.org"] });
     const m = await mailpit.bySubject("Bcc send");
