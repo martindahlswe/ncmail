@@ -37,6 +37,8 @@ async function addressBooks(l: NcLink): Promise<string[]> {
 }
 
 const lastSync = new Map<string, number>();
+/** A removed user: forget when their contacts were last read, so nothing of theirs is reused for a later user with the same id. */
+export const forgetContactsOf = (owner: string) => { lastSync.delete(owner); };
 export async function syncContacts(owner: string) {
   const l = await getNcLink(owner);
   if (!l) return 0;
@@ -57,6 +59,8 @@ export async function syncContacts(owner: string) {
   const c = await pool.connect();
   try {
     await c.query("begin");
+    // the user was removed while this sync was running: do not write their contacts back
+    if ((await c.query("select 1 from deleted_owners where owner = $1", [owner])).rowCount) { await c.query("rollback"); return 0; }
     await c.query("delete from nc_contacts where owner = $1", [owner]);
     if (rows.length) await c.query(
       `insert into nc_contacts (owner, href, name, emails, org) select $1, t.href, t.name, array(select jsonb_array_elements_text(t.emails)), t.org

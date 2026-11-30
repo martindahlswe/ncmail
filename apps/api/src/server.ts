@@ -225,6 +225,8 @@ app.post("/api/accounts", async (req, reply) => {
     await client.query("begin");
     // One at a time per owner, so parallel requests cannot slip past the limit together.
     await client.query("select pg_advisory_xact_lock(hashtext($1))", [`accounts:${req.owner}`]);
+    // a request that was already under way when the user was removed from Nextcloud does not add an account afterwards
+    if ((await client.query("select 1 from deleted_owners where owner = $1", [req.owner])).rowCount) throw Object.assign(new Error("Please sign in"), { statusCode: 401, code: "auth" });
     const max = maxAccounts();
     const { rows: [{ n }] } = await client.query("select count(*)::int as n from accounts where owner = $1", [req.owner]);
     if (max > 0 && n >= max) throw Object.assign(new Error(`You can have at most ${max} mail accounts. Remove one to add another.`), { statusCode: 409 });

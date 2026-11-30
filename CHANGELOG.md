@@ -30,6 +30,12 @@ All notable changes to NCMail are documented here. The format follows
   meeting in someone's calendar. An invitation that mixes different events is no longer imported.
 - New `NCMAIL_AUTHSERV_ID`: the authserv-id of your receiving mail server. When set, only its own Authentication-Results
   header is believed, so a header planted by the sender cannot pass as the server's verdict.
+- Removing a user in Nextcloud now also refuses sign-in tokens issued before the removal (before, one held back could open
+  a new 15-minute session), and work already under way for that user no longer recreates their accounts or contacts
+  afterwards. A new user who is later given the same id starts empty, as before.
+- Inside Nextcloud, Mail now always uses the user Nextcloud vouches for: a session cookie left by an earlier user in the
+  same browser is replaced before anything is shown, and the page starts over if the Nextcloud user changes. Over HTTPS
+  the session cookie is named `__Host-ncmail_session` (everyone signs in again once, automatically).
 
 ## [0.2.0] - 2026-11-29
 

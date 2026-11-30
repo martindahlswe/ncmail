@@ -1,3 +1,4 @@
+import { forgetContactsOf } from "./nextcloud/contacts.ts";
 import { dropUploadsOf } from "./uploads.ts";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
@@ -39,7 +40,10 @@ export async function internalRoutes(app: FastifyInstance) {
   // same id starts empty.
   app.post("/api/internal/user-deleted", async (req) => {
     const { uid } = z.object({ uid: uidOf }).parse(req.body);
+    // first: refuse sign-ins with tokens minted until now, and let work already under way see that this user is gone
+    await pool.query("insert into deleted_owners (owner, at) values ($1, now()) on conflict (owner) do update set at = now()", [uid]);
     await endSessionsOf(uid);
+    forgetContactsOf(uid);
     const link = dropNcLink(uid);
     await link.removed; // the app password is taken back in the background; the user is usually gone at Nextcloud already
     // folders, messages, bodies, identities, outbox, keys, calendar links cascade; may collide with a running sync
