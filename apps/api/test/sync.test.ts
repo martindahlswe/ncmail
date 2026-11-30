@@ -61,8 +61,9 @@ describe("initial sync", () => {
 describe("live updates from the server (IMAP IDLE)", () => {
   it("picks up new mail without being asked", async () => {
     await deliver(U, "INBOX", { subject: "Arrived while watching", date: at(40) });
-    await waitFor(async () => (await acct.folder("INBOX")).total === 31, { timeout: 20_000, what: "new message to appear via IDLE" });
-    expect((await messages(inbox.id))[0].subject).toBe("Arrived while watching");
+    // the total (the server's count) can change before the sync stores the message itself, so wait for the message
+    await waitFor(async () => (await messages(inbox.id))[0]?.subject === "Arrived while watching", { timeout: 20_000, what: "new message to appear via IDLE" });
+    expect((await acct.folder("INBOX")).total).toBe(31);
   });
 
   it("picks up flag changes made by another client", async () => {
