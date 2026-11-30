@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { API_URL, user } from "./env.ts";
 import { addAccount, api, apiRaw, deliver, imap, mailpit, messages, resetMailbox, sleep, syncFolder, waitFor, type Acct } from "./helpers.ts";
+import { dbQuery } from "./server.ts";
 
 /** Snooze, send later, labels, saved searches, source view and attachment preview. */
 const U = user(34);
@@ -44,6 +45,24 @@ describe("snooze", () => {
     expect(back.seen).toBe(false);
     await syncFolder(snoozed.id);
     expect(await find(snoozed.id, "Snooze me")).toBeUndefined();
+  });
+  it("keeps waking other accounts' snoozes while one account's cannot be woken", async () => {
+    // a second account whose 600 due snoozes all fail (their Snoozed folder is gone): before, they filled every pass
+    const broken = await addAccount(U);
+    try {
+      const folder = (await broken.folder("INBOX")).id;
+      await dbQuery("ncmail_test", `insert into snoozes (account_id, dest_folder_id, dest_path, dest_uid, return_path, until)
+        select $1, $2, 'Gone/Snoozed', g, 'INBOX', now() - interval '1 hour' from generate_series(1, 600) g`, [broken.id, folder]);
+      await deliver(U, "INBOX", { subject: "Wake me despite the other", text: "zzz" });
+      await syncFolder(inbox);
+      const m = await find(inbox, "Wake me despite the other");
+      await bulk({ action: "snooze", messageIds: [m.id], until: new Date(Date.now() + 2000).toISOString() });
+      const back = await waitFor(async () => { await syncFolder(inbox); return find(inbox, "Wake me despite the other"); }, { timeout: 30_000, what: "the snoozed message to return" });
+      expect(back).toBeTruthy();
+      // the failing account's snoozes were put back for later instead of staying at the front of the queue
+      const [r] = await dbQuery("ncmail_test", "select count(*) filter (where until > now())::int as later from snoozes where account_id = $1", [broken.id]);
+      expect(r.later).toBeGreaterThanOrEqual(100);
+    } finally { await api(`/accounts/${broken.id}`, { method: "DELETE" }); }
   });
   it("refuses a time in the past", async () => {
     const m = await find(inbox, "Snooze and undo");

@@ -11,6 +11,11 @@ All notable changes to NCMail are documented here. The format follows
   made the parser loop forever, and an endless reply was buffered without limit and parsed in quadratic time, blocking
   every user. Literal lengths are now parsed strictly, a reply may hold at most 2 MB, it is parsed in linear time, and it
   must arrive within 60 seconds.
+- One account's mail server can no longer stall background work shared by everyone. Snoozed messages are woken oldest
+  first with at most 100 per account per pass; an account whose snoozes cannot be woken (wrong password, server down,
+  Snoozed folder deleted) is tried again 10 minutes later instead of blocking the queue; and each account's waking has a
+  60-second limit. A big import holds a shared import slot for at most 10 minutes (`NCMAIL_HEAVY_DEADLINE_MS`); what it
+  imported stays and the next sync continues from there.
 
 ## [0.2.0] - 2026-11-29
 

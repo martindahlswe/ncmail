@@ -95,6 +95,7 @@ The file is re-read when it changes; a mistake in it is logged and ignored.
 | --- | --- | --- |
 | `NCMAIL_INITIAL_SYNC_MONTHS` | `24` | How far back the first sync of a folder goes (`0` = everything). Can be changed per account in the settings. Older mail stays on the server, and search still finds it. |
 | `NCMAIL_MAX_HEAVY_SYNCS` | `2` | Big imports that run at the same time; the rest wait and the folder says so. While other users wait, one user holds at most one of these slots. |
+| `NCMAIL_HEAVY_DEADLINE_MS` | `600000` | How long one big import may hold a slot (10 minutes). Past it the connection is closed and the slot freed; what was imported stays and the next sync continues. |
 | `NCMAIL_IMAP_MAX_AGE_MS` | `120000` | How long a pooled IMAP connection is reused before it is replaced. Servers keep some state per connection (for example which folders were shared with you), so connections are renewed even while in use. |
 | `NCMAIL_HEAVY_ROWS` | | Folder size from which an import counts as big. |
 | `NCMAIL_MAX_OLDER_SEARCHES` | `4` | Searches of older, unsynced mail that run at the same time. |

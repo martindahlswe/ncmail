@@ -971,6 +971,24 @@ describe("key rotation script", async () => {
   });
 });
 
+describe("absolute deadline for IMAP work", async () => {
+  const { withDeadline } = await import("../src/mail.ts");
+  it("closes the connection and gives up when the work does not finish in time", async () => {
+    let closed = 0;
+    const c = { close: () => { closed++; } } as any;
+    const never = () => new Promise<never>(() => {}); // a server that keeps a command open forever
+    await expect(withDeadline(c, 50, never, "too slow")).rejects.toMatchObject({ message: "too slow", code: "Deadline" });
+    expect(closed).toBe(1);
+  });
+  it("returns the result and leaves the connection alone when the work is quick", async () => {
+    let closed = 0;
+    const c = { close: () => { closed++; } } as any;
+    expect(await withDeadline(c, 1000, async () => 42)).toBe(42);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(closed).toBe(0);
+  });
+});
+
 describe("ManageSieve replies from an untrusted server", async () => {
   const { ManageSieve, MAX_RESPONSE } = await import("../src/sieve/managesieve.ts");
   const { EventEmitter } = await import("node:events");
