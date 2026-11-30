@@ -12,7 +12,7 @@ let team: any;
 /** Sync the account until its folder list shows what we expect (a sync runs in the background). */
 const until = <T>(a: Acct, check: (folders: any[]) => T | false | undefined | null, what: string) =>
   // generous: under the full parallel suite the (emulated) test Dovecot can be slow to list shared folders
-  waitFor(async () => { await api(`/accounts/${a.id}/sync`, { method: "POST" }); return check(await a.folders()); }, { what, timeout: 30_000, interval: 300 });
+  waitFor(async () => { await api(`/accounts/${a.id}/sync`, { method: "POST" }); return check(await a.folders()); }, { what, timeout: 60_000, interval: 300 });
 const sharedTeam = async () => (await ben.folders()).find((f: any) => f.path === "Shared/u03/Team");
 
 beforeAll(async () => {
@@ -38,7 +38,7 @@ afterAll(async () => {
   await resetMailbox(OWNER);
 });
 
-describe("shared folders", () => {
+describe("shared folders", { timeout: 150_000 }, () => {
   it("knows the server can share, and that your own folders are yours", async () => {
     expect((await api<any[]>("/accounts")).find((a) => a.id === anna.id).supportsAcl).toBe(true);
     expect(team).toMatchObject({ namespace: "personal", sharedOwner: null, rights: null });
@@ -100,7 +100,7 @@ describe("shared folders", () => {
   });
 });
 
-describe("public folders", () => {
+describe("public folders", { timeout: 150_000 }, () => {
   let forCurator: any;
 
   it("are managed by whoever the server allows: the curator shares one, and it appears as public with those rights", async () => {
@@ -133,7 +133,7 @@ describe("public folders", () => {
  * renamed: other mail apps hide it). Here the owner's folder is broken on disk, so the test Dovecot lists it and refuses
  * every SELECT and STATUS with [SERVERBUG].
  */
-describe("a shared folder the server lists but will not open", () => {
+describe("a shared folder the server lists but will not open", { timeout: 150_000 }, () => {
   const OWNER2 = user(40), VIEWER = user(39);
   let viewer: Acct;
   const onDisk = (cmd: string) => execFileSync("docker", ["exec", "ncmail-test-dovecot-1", "sh", "-c", cmd]);

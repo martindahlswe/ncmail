@@ -68,11 +68,11 @@ describe("a connection the mail server dropped", () => {
   });
 
   it("checks a kept connection before using it, so one dropped while idle is replaced", async () => {
-    await deliver(U, "INBOX", { subject: "Second arrival" });
+    // armed before the mail arrives: the new-mail notification may start a sync on a kept connection at once
     cutOn = /^\S+ [A-Z]/; cutsLeft = 1; // whatever the app sends next on a kept connection
+    await deliver(U, "INBOX", { subject: "Second arrival" });
     await api(`/accounts/${acct.id}/sync`, { method: "POST" });
-    await waitFor(async () => (await messages(inboxId)).some((m) => m.subject === "Second arrival"), { what: "the new message" });
-    expect(cutsLeft).toBe(0);
+    await waitFor(async () => cutsLeft === 0 && (await messages(inboxId)).some((m) => m.subject === "Second arrival"), { what: "the new message, after the cut" });
     expect((await api(`/folders/${inboxId}`)).syncError).toBeNull();
   });
 });
