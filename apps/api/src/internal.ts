@@ -118,7 +118,7 @@ export async function internalRoutes(app: FastifyInstance) {
          from messages m join folders f on f.id = m.folder_id join accounts a on a.id = f.account_id
         where a.owner = $1 and (f.special_use is null or f.special_use not in ('\\Trash', '\\Junk')) and ${READABLE_SQL}
           and (m.subject ilike $2 or m.from_name ilike $2 or m.from_addr ilike $2)
-        order by m.date desc limit $3`, [uid, like, Math.min(Number(req.query.limit) || 10, 25)]);
+        order by m.date desc limit $3`, [uid, like, Math.max(1, Math.min(Math.trunc(Number(req.query.limit)) || 10, 25))]);
     return { items: rows.map((r) => ({ id: String(r.id), accountId: r.account_id, folderId: String(r.folder_id), subject: r.subject, from: r.from_name || r.from_addr, date: r.date })) };
   });
 

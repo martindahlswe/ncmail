@@ -1,3 +1,4 @@
+import { contentDisposition } from "./disposition.ts";
 import { formatRecipient, parseRecipient } from "./recipients.ts";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
@@ -292,15 +293,16 @@ export async function mailRoutes(app: FastifyInstance) {
     if ((cache.headers as any).secure) ({ parsed } = await parseSource((await inspectSecure(req.owner, await fetchRaw(m), 0, m.from_addr ?? "")).inner));
     const a = parsed.attachments[Number(req.params.idx)];
     if (!a) return reply.code(404).send({ error: "No such attachment" });
-    const name = (a.filename ?? "attachment").replace(/[\r\n"]/g, "_");
+    const name = a.filename ?? "attachment";
     // Preview: only kinds that cannot run script in this page are shown inline (no SVG, HTML ...); everything else downloads.
     const previewable = /^(image\/(png|jpe?g|gif|webp|bmp|avif)|application\/pdf|text\/(plain|csv|markdown)|audio\/(mpeg|mp4|ogg|wav|webm)|video\/(mp4|webm|ogg))$/i.test(a.contentType.split(";")[0]!.trim());
     if ((req.query as any).inline === "1" && previewable) {
       const type = /^text\//i.test(a.contentType) ? "text/plain; charset=utf-8" : a.contentType;
-      return reply.type(type).header("content-disposition", `inline; filename="${name}"`).header("x-content-type-options", "nosniff")
+      return reply.type(type).header("content-disposition", contentDisposition("inline", name)).header("x-content-type-options", "nosniff")
         .header("content-security-policy", "default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'self'").send(a.content);
     }
-    return reply.type(a.contentType).header("content-disposition", `attachment; filename="${name}"`)
+    // downloaded as plain bytes: the sender's type (text/javascript, say) never reaches the browser from this site
+    return reply.type("application/octet-stream").header("content-disposition", contentDisposition("attachment", name))
       .header("x-content-type-options", "nosniff").send(a.content);
   });
 

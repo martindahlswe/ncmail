@@ -135,6 +135,15 @@ describe("HTML sanitising", async () => {
     expect(html).not.toContain("javascript");
   });
 
+  it("keeps links only with an explicit scheme: no relative or protocol-relative hrefs", () => {
+    const { html } = sanitizeEmailHtml('<a href="/api/accounts">a</a><a href="//evil.example/x">b</a><a href="evil.html">c</a><a href="https://ok.example/">d</a><a href="mailto:x@example.com">e</a><a href=" HTTP://up.example/">f</a>');
+    expect(html).not.toMatch(/\/api\/accounts|evil/);
+    expect(html).toContain('href="https://ok.example/"');
+    expect(html).toContain('href="mailto:x@example.com"');
+    expect(html).toMatch(/href=" ?HTTP:\/\/up\.example\/"/i);
+    expect((html.match(/<a /g) ?? []).length).toBe(6); // the text stays, only the link goes
+  });
+
   it("flags remote images (the viewer blocks them) but not data: images", () => {
     expect(sanitizeEmailHtml('<img src="https://tracker.example/p.png">').hasRemoteImages).toBe(true);
     expect(sanitizeEmailHtml('<img src="data:image/png;base64,AAAA">').hasRemoteImages).toBe(false);
@@ -158,6 +167,22 @@ describe("HTML sanitising", async () => {
     const { html } = sanitizeEmailHtml('<a href="https://example.com">x</a>');
     expect(html).toMatch(/rel="noopener noreferrer"/);
     expect(html).toMatch(/target="_blank"/);
+  });
+});
+
+describe("download file names", async () => {
+  const { contentDisposition } = await import("../src/disposition.ts");
+  it("gives an ASCII fallback and the exact name as RFC 5987 filename*", () => {
+    expect(contentDisposition("attachment", "Rapport år 2026 (1).pdf"))
+      .toBe(`attachment; filename="Rapport _r 2026 (1).pdf"; filename*=UTF-8''Rapport%20%C3%A5r%202026%20%281%29.pdf`);
+  });
+  it("cannot break out of the header", () => {
+    const h = contentDisposition("inline", 'a"b\\c\r\nSet-Cookie: x=1;.txt');
+    expect(h).not.toMatch(/[\r\n]/);
+    expect(h).toMatch(/^inline; filename="a_b_c Set-Cookie: x=1;\.txt"; filename\*=UTF-8''[^"; ]+$/);
+  });
+  it("names a nameless file", () => {
+    expect(contentDisposition("attachment", "")).toBe(`attachment; filename="attachment"; filename*=UTF-8''attachment`);
   });
 });
 
