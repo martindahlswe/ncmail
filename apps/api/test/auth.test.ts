@@ -279,6 +279,23 @@ describe("checks follow the route the request reaches, however its path is spell
   });
 });
 
+describe("loads from other sites", () => {
+  it("refuses API reads that another site (or a sibling app) makes with the user's cookie", async () => {
+    const get = (sfs?: string) => call("/accounts", { cookie: alice, headers: sfs ? { "sec-fetch-site": sfs } : {} });
+    expect((await get("cross-site")).status).toBe(403); // an <img> or window on another site
+    expect((await get("same-site")).status).toBe(403); // another app on the same registrable domain
+    expect((await get("same-origin")).status).toBe(200); // the app itself
+    expect((await get("none")).status).toBe(200); // typed in / opened from outside the browser
+    expect((await get()).status).toBe(200); // a browser without fetch metadata
+    // public routes stay readable
+    expect((await call("/auth/me", { cookie: alice, headers: { "sec-fetch-site": "cross-site" } })).status).toBe(200);
+  });
+  it("marks API answers as for this site only", async () => {
+    const r = await fetch(`${api.url}/api/health`);
+    expect(r.headers.get("cross-origin-resource-policy")).toBe("same-origin");
+  });
+});
+
 describe("the session cookie over HTTPS", () => {
   it("is named with the __Host- prefix, so only this exact host can set it", async () => {
     const secure = await startApi(4115, { NCMAIL_AUTH: "nextcloud", NEXTCLOUD_URL: "http://127.0.0.1:9", NCMAIL_HANDOFF_PUBLIC_KEY: ncs.publicKey, NCMAIL_COOKIE_SECURE: "1" }, "ncmail_auth_test");
