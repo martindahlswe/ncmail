@@ -49,6 +49,9 @@ All notable changes to NCMail are documented here. The format follows
 - Shared folders: a folder someone else shares that the server now lists only as a parent (not openable) no longer shows
   its earlier mirrored mail, a failed rights check keeps the last known rights, and conversations, conversation counts
   and bulk actions leave out mail of shared folders you can no longer read.
+- Other sites can no longer probe a signed-in user's mailbox: the API refuses reads that another site (or another app on
+  the same domain) makes with the user's cookie, its answers are marked same-origin only, the Nextcloud Mail page cuts off
+  windows that opened it, and a link from another site can no longer open a given message.
 
 ## [0.2.0] - 2026-11-29
 

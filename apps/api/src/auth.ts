@@ -153,6 +153,13 @@ export function installAuth(app: FastifyInstance) {
     if (internal === INTERNAL) { req.owner = authOn() ? Buffer.from(String(req.headers["x-ncmail-owner"] ?? ""), "base64").toString() : ""; return; }
     // Other websites (and other apps on this site) must not drive the API through the user's browser.
     if (!["GET", "HEAD", "OPTIONS"].includes(req.method) && crossOrigin(req)) return reply.code(403).send({ error: "This request did not come from the app", code: "origin" });
+    // ...nor read from it: an <img>, a frame or a window another site points at the API carries the session cookie too, and
+    // whether it loads (or downloads) would tell that site which messages and attachments the user has. Only this app's own
+    // pages (and addresses typed in) may load it. Browsers without fetch metadata send no Sec-Fetch-Site and are not refused.
+    if (authOn() && (req.method === "GET" || req.method === "HEAD") && !PUBLIC.some((p) => p.test(route))) {
+      const sfs = req.headers["sec-fetch-site"];
+      if (sfs && sfs !== "same-origin" && sfs !== "none") return reply.code(403).send({ error: "This request did not come from the app", code: "origin" });
+    }
     if (!authOn()) {
       req.owner = "";
       // Without sign-in the app is only for the machine it runs on: the connection must come from this machine, and a proxy or

@@ -54,7 +54,9 @@ class PageController extends Controller {
 		Util::addStyle('ncmail', 'main');
 		Util::addScript('ncmail', 'embed');
 		$open = array_filter([
-			'message' => $message !== null && ctype_digit($message) ? $message : null,
+			// opening a message only from Nextcloud itself (or a link opened outside the browser): another site could otherwise
+			// tell from the page whether a message id is in this user's mailbox
+			'message' => $message !== null && ctype_digit($message) && $this->sameOrigin() ? $message : null,
 			'compose' => $compose, 'subject' => $subject, 'body' => $body,
 			'attach' => $this->sameOrigin() ? $this->paths($attach) : [],
 		], fn ($v) => $v !== null && $v !== '' && $v !== []);
@@ -62,6 +64,8 @@ class PageController extends Controller {
 		$csp = new ContentSecurityPolicy();
 		$csp->addAllowedFrameDomain($url);
 		$response->setContentSecurityPolicy($csp);
+		// a site that opened this page in a window keeps no handle on it (no frame counting, no reading its state)
+		$response->addHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
 		return $response;
 	}
 

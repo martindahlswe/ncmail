@@ -91,6 +91,8 @@ app.addHook("onSend", async (req, reply, payload) => {
   const markup = /html|xml/i.test(String(reply.getHeader("content-type") ?? ""));
   if (!api || (markup && !reply.hasHeader("content-security-policy"))) reply.header("content-security-policy", CSP);
   if (api && !reply.hasHeader("cache-control")) reply.header("cache-control", "no-cache"); // always revalidate, but via ETag
+  // API answers (mail, attachments) are for this app's own pages only: other sites cannot even load them as images or scripts
+  if (api) reply.header("cross-origin-resource-policy", "same-origin");
   return payload;
 });
 // Be lenient with clients that send content-type: application/json and no body (e.g. trigger endpoints).
