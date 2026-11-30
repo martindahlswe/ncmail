@@ -167,6 +167,20 @@ export async function withImap<T>(cfg: ServerConfig, fn: (c: ImapFlow) => Promis
   }
 }
 
+/**
+ * Run IMAP work with an absolute deadline. Connection timeouts only notice a silent server: one that keeps sending a line now
+ * and then can keep a command open forever. Past the deadline the connection is closed (so the running command fails and
+ * withImap drops the client) and the promise rejects, so shared background work never waits on one server for long.
+ */
+export async function withDeadline<T>(c: ImapFlow, ms: number, work: () => Promise<T>, what = "The mail server took too long"): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const expired = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => { c.close(); reject(Object.assign(new Error(what), { code: "Deadline" })); }, ms);
+    timer.unref();
+  });
+  try { return await Promise.race([work(), expired]); } finally { clearTimeout(timer); }
+}
+
 /** The raw message with this UID in the selected mailbox. A message that is no longer on the server is "not found". */
 /** The raw message. With `maxBytes`, stops and throws `tooBig()` as soon as it is larger, without keeping the rest. */
 export async function downloadRaw(c: ImapFlow, uid: number | string, maxBytes?: number, tooBig?: () => Error): Promise<Buffer> {

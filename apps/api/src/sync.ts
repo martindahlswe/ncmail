@@ -1,7 +1,7 @@
 import type { ImapFlow } from "imapflow";
 import { bgPool as pool, retryOnDeadlock } from "./db.ts"; // background work: not bound by the request statement_timeout
 import { loadAccount } from "./accounts.ts";
-import { isConnectionLost, withImap, withImapRetry } from "./mail.ts";
+import { isConnectionLost, withDeadline, withImap, withImapRetry } from "./mail.ts";
 import { describeImapError } from "./imapError.ts";
 import { publish } from "./events.ts";
 import { assignThreads } from "./threads.ts";
@@ -74,11 +74,17 @@ export const heavyGate = new Gate(() => Math.max(1, Number(process.env.NCMAIL_MA
 const HEAVY_ROWS = Number(process.env.NCMAIL_HEAVY_ROWS) || 1000;
 const queuedFolders = new Set<string>();
 export const isQueued = (folderId: string) => queuedFolders.has(folderId);
-async function heavy<T>(folderId: string, accountId: string, fn: () => Promise<T>): Promise<T> {
+/**
+ * How long one big import may hold a shared slot. A server that trickles its answer (a line now and then) never trips the
+ * connection's inactivity timeout, so without this it could hold the slots everyone shares for good. Past the deadline the
+ * connection is closed and the slot freed; what was imported stays, and the next sync goes on from there.
+ */
+const HEAVY_DEADLINE_MS = () => Number(process.env.NCMAIL_HEAVY_DEADLINE_MS) || 10 * 60_000;
+async function heavy<T>(folderId: string, accountId: string, client: ImapFlow, fn: () => Promise<T>): Promise<T> {
   queuedFolders.add(folderId);
   const owner = await pool.query("select owner from accounts where id = $1", [accountId]).then((r) => String(r.rows[0]?.owner ?? ""), () => "");
   try { await heavyGate.acquire(owner); } finally { queuedFolders.delete(folderId); }
-  try { return await fn(); } finally { heavyGate.release(owner); }
+  try { return await withDeadline(client, HEAVY_DEADLINE_MS(), fn, "Importing this folder took too long; it continues with the next sync"); } finally { heavyGate.release(owner); }
 }
 
 /** How far back the first sync of a folder goes. */
@@ -292,7 +298,7 @@ async function syncFolderWith(client: ImapFlow, f: FolderRow) {
           if (inserted >= EARLY_ANALYZE && !analyzedEarly) { analyzedEarly = true; await analyzeTables(); } // so the list is fast while a big first sync is still running
         }
       };
-      if (fresh.length > HEAVY_ROWS) await heavy(f.id, f.account_id!, importAll); else await importAll();
+      if (fresh.length > HEAVY_ROWS) await heavy(f.id, f.account_id!, client, importAll); else await importAll();
     }
 
     // 2) Flag changes on messages we already had.
@@ -633,7 +639,7 @@ export function loadOlder(folderId: string, count: number | "all" = 5000): Promi
         const below = ((await client.search({ before: f.window_start }, { uid: true })) || []).filter((u) => !have.has(u)).sort((a, b) => b - a);
         const take = count === "all" ? below : below.slice(0, count);
         const run = async () => { added += await importUids(client, f, take); };
-        if (take.length > HEAVY_ROWS) await heavy(f.id, f.account_id, run); else await run();
+        if (take.length > HEAVY_ROWS) await heavy(f.id, f.account_id, client, run); else await run();
         const remaining = below.length - take.length;
         await pool.query("update folders set window_start = case when $2 > 0 then window_start else null end, unsynced_older = $2 where id = $1", [f.id, remaining]);
         if (added >= FINAL_ANALYZE) await analyzeTables();
