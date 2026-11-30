@@ -7,10 +7,10 @@ import { ADMIN, APP_VERSION, CONTAINER, NC_VERSION, SERVICE_URL } from "./env.ts
 const addAccount = (page: Page) => page.frameLocator(`iframe[src^="${SERVICE_URL}"]`).locator("button.btn.primary", { hasText: /^Add account$/ });
 const occ = (...args: string[]) => execFileSync("docker", ["exec", "-u", "www-data", CONTAINER, "php", "occ", ...args], { encoding: "utf8" });
 
-async function signIn(page: Page) {
+async function signIn(page: Page, who: { user: string; password: string } = ADMIN) {
   await page.goto("/login");
-  await page.getByLabel(/Account name or email|Login or email|Username or email/i).fill(ADMIN.user);
-  await page.getByLabel("Password", { exact: true }).fill(ADMIN.password);
+  await page.getByLabel(/Account name or email|Login or email|Username or email/i).fill(who.user);
+  await page.getByLabel("Password", { exact: true }).fill(who.password);
   await page.getByLabel("Password", { exact: true }).press("Enter");
   await page.waitForURL((u) => !u.pathname.startsWith("/login"));
 }
@@ -48,4 +48,17 @@ test("signing out of Nextcloud ends the Mail session", async ({ page }) => {
   await page.waitForURL((u) => u.pathname.startsWith("/login"));
   // Nextcloud tells the service (a signed call), which ends the session at once
   await expect.poll(async () => (await (await page.request.get(`${SERVICE_URL}/api/auth/me`)).json()).user, { timeout: 15_000 }).toBeNull();
+});
+
+test("disabling a user in Nextcloud ends their Mail session", async ({ page }) => {
+  const dora = { user: "dora", password: "ncmail-e2e-dora-pw" };
+  execFileSync("docker", ["exec", "-u", "www-data", "-e", `OC_PASS=${dora.password}`, CONTAINER, "php", "occ", "user:add", "--password-from-env", dora.user], { encoding: "utf8" });
+  try {
+    await signIn(page, dora);
+    await page.goto("/apps/ncmail/");
+    await expect(addAccount(page)).toBeVisible({ timeout: 30_000 });
+    expect((await (await page.request.get(`${SERVICE_URL}/api/auth/me`)).json()).user).toBe(dora.user);
+    occ("user:disable", dora.user);
+    await expect.poll(async () => (await (await page.request.get(`${SERVICE_URL}/api/auth/me`)).json()).user, { timeout: 15_000 }).toBeNull();
+  } finally { occ("user:delete", dora.user); }
 });

@@ -82,6 +82,7 @@ describe("signing in through Nextcloud", () => {
     const forged = Buffer.from(JSON.stringify({ ...JSON.parse(Buffer.from(payload!, "base64url").toString()), uid: "bob" })).toString("base64url");
     expect((await handoff(`${v}.${forged}.${sig}`)).status).toBe(401);
     expect((await handoff("garbage")).status).toBeGreaterThanOrEqual(400);
+    expect((await handoff(`${ncs.token("alice")}.extra`)).status).toBe(401); // exactly three parts, nothing appended
   });
   it("rejects tokens without an audience or with times that are not numbers", async () => {
     const now = Math.floor(Date.now() / 1000);

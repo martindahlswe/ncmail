@@ -54,7 +54,7 @@ function watch(accountId: string, log: Log): Watcher {
         if (!inbox) throw new Error("INBOX not found");
 
         // autoIdleDelay: enter IDLE almost immediately (default is 15s of inactivity).
-        const c = (client = imapClient(cfg.imap, await guardedLookup(cfg.imap.host, "mail server", undefined, cfg.imap.port), { autoIdleDelay: 1000 }));
+        const c = (client = imapClient(cfg.imap, await guardedLookup(cfg.imap.host, "mail server", undefined, { kind: "imap", port: cfg.imap.port }), { autoIdleDelay: 1000 }));
         c.on("error", () => {});
         const closed = new Promise<void>((res) => c.once("close", () => res()));
         c.on("exists", () => trigger(inbox!.id, "exists"));

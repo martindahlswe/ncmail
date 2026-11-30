@@ -9,7 +9,7 @@ import { resolveIdentity } from "./identities.ts";
 import { buildRaw } from "./send.ts";
 import { MAX_HTML } from "./inlineImages.ts";
 import { loadMessage } from "./routes.ts";
-import { parseSource } from "./content.ts";
+import { parseSource, sanitizeEmailHtml } from "./content.ts";
 import { syncFolder } from "./sync.ts";
 import { ownerOf } from "./auth.ts";
 import { attachmentInput, MAX_ATTACHMENTS, publicUpload, stageBuffer } from "./uploads.ts";
@@ -112,7 +112,7 @@ export async function draftRoutes(app: FastifyInstance) {
     return {
       uid: Number(m.uid), accountId: m.account_id, identityId: identity?.id ?? null,
       to: flat(p.to).join(", "), cc: flat(p.cc).join(", "), bcc: flat(p.bcc).join(", "),
-      subject: p.subject ?? "", text: p.text ?? "", html: typeof p.html === "string" ? p.html : null,
+      subject: p.subject ?? "", text: p.text ?? "", html: typeof p.html === "string" ? sanitizeEmailHtml(p.html).html : null, // the Drafts folder can hold mail from anywhere
       inReplyTo: p.inReplyTo ?? null,
       references: Array.isArray(p.references) ? p.references : p.references ? [p.references] : [],
       // staged on the server, so reopening a draft never ships big files through the browser

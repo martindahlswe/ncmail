@@ -42,6 +42,7 @@ export function sanitizeEmailHtml(html: string, opts: { allowRemote?: boolean } 
       a: ["href", "name", "target", "rel"], // target/rel are set by the transform below; they must survive the allow-list
       img: ["src", "alt", "width", "height"],
       font: ["color", "face", "size"],
+      div: ["data-signature"], // marks an HTML signature in a draft; it is only ever shown in a frame without scripts
     },
     allowedStyles: { "*": Object.fromEntries(STYLE_PROPS.map((p) => [p, [allowRemote ? SAFE_VALUE : SAFE_LOCAL_VALUE]])) },
     allowedSchemes: ["http", "https", "mailto", "tel"],

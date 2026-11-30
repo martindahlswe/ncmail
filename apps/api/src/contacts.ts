@@ -40,7 +40,7 @@ export async function backfillContacts(log: { info: (...a: any[]) => void }) {
      select account_id, email, max(name), sum(f)::int, sum(t)::int, max(d) from (
        select f.account_id, lower(m.from_addr) as email, m.from_name as name, 1 as f, 0 as t, m.date as d
          from messages m join folders f on f.id = m.folder_id
-         where coalesce(f.special_use, '') <> '\\Sent' and m.from_addr like '%@%'
+         where coalesce(f.special_use, '') <> '\\Sent' and f.namespace = 'personal' and m.from_addr like '%@%'
        union all
        select f.account_id, lower(e->>'address'), coalesce(e->>'name', ''), 0, 1, m.date
          from messages m join folders f on f.id = m.folder_id cross join lateral jsonb_array_elements(m.to_addrs || m.cc_addrs) e

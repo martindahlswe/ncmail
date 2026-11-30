@@ -46,7 +46,7 @@ export class ManageSieve {
 
   private async connect(c: SieveConn) {
     requireTls(c.security, "Sieve service");
-    const lookup = await guardedLookup(c.host, "Sieve service", undefined, c.port);
+    const lookup = await guardedLookup(c.host, "Sieve service", undefined, { kind: "sieve", port: c.port });
     const sock: net.Socket | tls.TLSSocket = await new Promise((resolve, reject) => {
       const t = setTimeout(() => reject(err("Timed out connecting to the Sieve server")), 10_000);
       const done = (s: net.Socket) => { clearTimeout(t); resolve(s); };

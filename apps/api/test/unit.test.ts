@@ -144,6 +144,11 @@ describe("HTML sanitising", async () => {
     expect((html.match(/<a /g) ?? []).length).toBe(6); // the text stays, only the link goes
   });
 
+  it("keeps the marker of an HTML signature (drafts are reopened through this) but nothing that runs", () => {
+    const { html } = sanitizeEmailHtml('<div data-signature="html" data-x="1" onclick="x()"><b>Me</b></div>');
+    expect(html).toBe('<div data-signature="html"><b>Me</b></div>');
+  });
+
   it("flags remote images (the viewer blocks them) but not data: images", () => {
     expect(sanitizeEmailHtml('<img src="https://tracker.example/p.png">').hasRemoteImages).toBe(true);
     expect(sanitizeEmailHtml('<img src="data:image/png;base64,AAAA">').hasRemoteImages).toBe(false);

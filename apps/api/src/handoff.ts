@@ -87,8 +87,9 @@ export function claimsProblem(c: any, now: number, publicUrl = process.env.NCMAI
 
 export async function verifyHandoff(token: string): Promise<HandoffClaims> {
   const bad = () => httpError(401, "This sign-in link is not valid. Open Mail from Nextcloud again.");
-  const [v, payload, sig] = String(token).split(".");
-  if (v !== "v1" || !payload || !sig || token.length > 4096) throw bad();
+  const parts = String(token).split(".");
+  const [v, payload, sig] = parts;
+  if (parts.length !== 3 || v !== "v1" || !payload || !sig || token.length > 4096) throw bad();
   if (!(await check(`ncmail-handoff-v1.${payload}`, b64u(sig)))) throw bad();
   let c: HandoffClaims;
   try { c = JSON.parse(b64u(payload).toString()); } catch { throw bad(); }

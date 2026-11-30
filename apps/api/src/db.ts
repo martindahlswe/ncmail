@@ -284,6 +284,11 @@ const SCHEMA = `
     -- someone else's folder the server lists but will not open (a leftover share): hidden while it holds no mirrored mail
     alter table folders add column if not exists unavailable_at timestamptz;
     alter table accounts add column if not exists supports_acl boolean not null default false;
+    -- only your own folders act as Inbox, Sent, Trash...: moves and saves pick their target by special_use
+    do $$ begin
+      update folders set special_use = null where namespace <> 'personal' and special_use is not null;
+      alter table folders add constraint folders_special_use_personal check (special_use is null or namespace = 'personal');
+    exception when duplicate_object then null; end $$;
     -- per-user choices that are not tied to one account
     create table if not exists user_prefs (
       owner text primary key,
