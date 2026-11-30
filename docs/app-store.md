@@ -30,7 +30,8 @@ signing and the upload are automated; getting the certificate and registering th
 
 ## 3. Add the secrets (once)
 
-In the repository's **Settings > Secrets and variables > Actions**, add:
+In the repository's **Settings > Environments > release > Environment secrets**, add (not as repository secrets: those are
+readable by any workflow a collaborator runs, while environment secrets are only handed to jobs a reviewer approved):
 
 | Secret | Contents |
 | --- | --- |
@@ -39,7 +40,8 @@ In the repository's **Settings > Secrets and variables > Actions**, add:
 | `NEXTCLOUD_APPSTORE_TOKEN` | the App Store API token |
 
 From then on, the **Release** workflow signs the app (`scripts/sign-nextcloud-app.sh` adds `appinfo/signature.json`) before it
-builds the archive. Without the secrets it builds an unsigned archive, which still installs by hand.
+builds the archive, in the same approved job as the container image. The signing runs in the Nextcloud image pinned by digest in
+`scripts/sign/Dockerfile`, with no network. Without the secrets it builds an unsigned archive, which still installs by hand.
 
 ## 4. Upload a release (each time)
 

@@ -36,6 +36,9 @@ All notable changes to NCMail are documented here. The format follows
 - Inside Nextcloud, Mail now always uses the user Nextcloud vouches for: a session cookie left by an earlier user in the
   same browser is replaced before anything is shown, and the page starts over if the Nextcloud user changes. Over HTTPS
   the session cookie is named `__Host-ncmail_session` (everyone signs in again once, automatically).
+- Release pipeline: the Nextcloud app is signed in an image pinned by digest (`scripts/sign/Dockerfile`, kept current by
+  Dependabot) with no network, and only in the job a maintainer approved; the signing secrets are documented as
+  `release` environment secrets.
 
 ## [0.2.0] - 2026-11-29
 
