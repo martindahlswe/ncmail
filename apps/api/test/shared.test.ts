@@ -140,7 +140,9 @@ describe("a shared folder the server lists but will not open", { timeout: 150_00
   const brokenCur = (box: string) => `/srv/vmail/u40/Maildir/.${box}/cur`;
   /** Unreadable messages and no index to answer from: Dovecot still lists the folder but refuses SELECT and STATUS. */
   // (a folder never opened may not have its cur directory yet: it is made, as Dovecot would, before being locked)
-  const breakBox = (...boxes: string[]) => onDisk(boxes.map((b) => `rm -f /srv/vmail/u40/Maildir/.${b}/dovecot.index*; mkdir -p ${brokenCur(b)}; chown vmail:vmail ${brokenCur(b)}; chmod 000 ${brokenCur(b)}`).join(" && "));
+  // the messages are made unreadable first and the index removed after: in the other order a background sync in between
+  // could let Dovecot rebuild the index from the still-readable messages, and the folder would look healthy for good
+  const breakBox = (...boxes: string[]) => onDisk(boxes.map((b) => `mkdir -p ${brokenCur(b)} && chown vmail:vmail ${brokenCur(b)} && chmod 000 ${brokenCur(b)} && rm -f /srv/vmail/u40/Maildir/.${b}/dovecot.index*`).join(" && "));
 
   beforeAll(async () => {
     await resetMailbox(OWNER2); await resetMailbox(VIEWER);
