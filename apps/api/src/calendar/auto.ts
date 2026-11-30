@@ -11,6 +11,7 @@ import { downloadRaw, withImap } from "../mail.ts";
 import { loadMessage } from "../routes.ts";
 import { discoverCalendars, getObject, getObjectTagged, homeUrl, normalizeBase, putObject, type DavCfg } from "./caldav.ts";
 import { myAnswer, parseIcs, toCalendarObject, type IcsEvent } from "./ics.ts";
+import { parseAuth, senderAuthenticated } from "../phishing.ts";
 
 /** Invitations are small; a bigger message in the inbox is not downloaded just to look for one (it can still be added by hand). */
 const INVITE_MAX_BYTES = 10 * 1024 * 1024;
@@ -52,14 +53,16 @@ const icsPartsOf = (p: ParsedMail) =>
  * accepts changes from anyone. `sender` is the message's From address: automatic changes to an event already in the calendar are
  * only applied when they come from that event's organizer (RFC 5546).
  */
-export async function importIcs(link: Link, text: string, mine: string[], messageId: string | null, force = false, sender = ""): Promise<ImportResult> {
+export async function importIcs(link: Link, text: string, mine: string[], messageId: string | null, force = false, sender = "", senderVerified = false): Promise<ImportResult> {
   const parsed = parseIcs(text);
   const method = parsed.method || "PUBLISH";
   const ev = parsed.events[0];
   if (!ev) return { action: "skipped", reason: "no event" };
+  // every part (recurrence overrides) must be the same event from the same organizer as the one that is checked below
+  if (parsed.events.some((e: IcsEvent) => e.uid !== ev.uid || (e.organizer?.email ?? "") !== (ev.organizer?.email ?? ""))) return { action: "skipped", reason: "the invitation mixes different events", uid: ev.uid };
   if (!["REQUEST", "PUBLISH", "CANCEL"].includes(method)) return { action: "skipped", reason: `${method.toLowerCase()} messages are not added`, uid: ev.uid };
   if (ev.organizer && mine.includes(ev.organizer.email)) return { action: "skipped", reason: "you organized this", uid: ev.uid };
-  const seq = Math.max(...parsed.events.map((e: IcsEvent) => e.sequence));
+  const seq = Math.min(Math.max(0, ...parsed.events.map((e: IcsEvent) => e.sequence)), 1_000_000); // a sane range for the stored column
   const url = new URL(`${encodeURIComponent(ev.uid)}.ics`, link.calendarUrl.endsWith("/") ? link.calendarUrl : link.calendarUrl + "/").toString();
   const { rows: [prior] } = await pool.query("select sequence from calendar_imports where account_id = $1 and uid = $2 and recurrence_id = ''", [link.accountId, ev.uid]);
   if (!force && prior && (method === "CANCEL" ? seq < prior.sequence : seq <= prior.sequence)) return { action: "skipped", reason: "already added", uid: ev.uid };
@@ -71,7 +74,8 @@ export async function importIcs(link: Link, text: string, mine: string[], messag
   const keep = existing ? myAnswer(existing, mine) : undefined;
   if (existing && !force) {
     const org = parseIcs(existing).events[0]?.organizer?.email ?? "";
-    if (!org || ev.organizer?.email !== org || sender.toLowerCase() !== org) return { action: "skipped", reason: "not sent by the organizer; use Add to calendar to apply it", uid: ev.uid };
+    // the From address alone proves nothing (anyone can write it): the receiving server must have confirmed its domain
+    if (!org || ev.organizer?.email !== org || sender.toLowerCase() !== org || !senderVerified) return { action: "skipped", reason: "not sent by the organizer; use Add to calendar to apply it", uid: ev.uid };
     if (method === "CANCEL" ? keep!.sequence > seq : keep!.sequence >= seq) return { action: "skipped", reason: "your calendar already has this version", uid: ev.uid };
   }
 
@@ -91,8 +95,9 @@ export async function importMessage(link: Link, raw: Buffer, messageId: string |
   const mine = await myEmails(link.accountId);
   const p = await simpleParser(raw);
   const sender = p.from?.value[0]?.address ?? "";
+  const verified = senderAuthenticated(parseAuth(p.headers.get("authentication-results"), p.headers.get("received-spf")), sender.split("@")[1] ?? "");
   const out: ImportResult[] = [];
-  for (const t of icsPartsOf(p)) out.push(await importIcs(link, t, mine, messageId, force, sender));
+  for (const t of icsPartsOf(p)) out.push(await importIcs(link, t, mine, messageId, force, sender, verified));
   return out;
 }
 

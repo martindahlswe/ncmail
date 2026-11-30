@@ -971,6 +971,28 @@ describe("key rotation script", async () => {
   });
 });
 
+describe("which Authentication-Results are believed", async () => {
+  const { parseAuth, senderAuthenticated, authservId } = await import("../src/phishing.ts");
+  const planted = "evil.example; dmarc=pass header.from=bank.example";
+  const own = "mx.example.com 1; dmarc=fail header.from=bank.example";
+  it("reads the authserv-id of a header", () => {
+    expect(authservId(own)).toBe("mx.example.com");
+    expect(authservId(" (comment) mx.example.com; spf=pass")).toBe("mx.example.com");
+  });
+  it("trusts the topmost header when no authserv-id is configured", () => {
+    expect(senderAuthenticated(parseAuth([planted], undefined), "bank.example")).toBe(true);
+  });
+  it("with NCMAIL_AUTHSERV_ID, believes only the receiving server's own header", () => {
+    process.env.NCMAIL_AUTHSERV_ID = "mx.example.com, mx2.example.com";
+    try {
+      expect(senderAuthenticated(parseAuth([planted], undefined), "bank.example")).toBe(false); // planted only
+      expect(parseAuth([planted, own], undefined).dmarc).toBe("fail"); // the server's own header below a planted one
+      expect(parseAuth([planted], "pass (sender is allowed)").present).toBe(true);
+      expect(senderAuthenticated(parseAuth([planted], "pass"), "bank.example")).toBe(false); // Received-SPF alone confirms nothing
+    } finally { delete process.env.NCMAIL_AUTHSERV_ID; }
+  });
+});
+
 describe("size limits on answers from user-chosen servers", async () => {
   const { downloadRaw } = await import("../src/mail.ts");
   const { discoverCalendars, MAX_DAV_XML } = await import("../src/calendar/caldav.ts");
