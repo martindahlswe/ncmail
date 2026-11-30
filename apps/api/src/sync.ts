@@ -468,12 +468,15 @@ export async function syncFolderListNow(client: ImapFlow, accountId: string) {
          special_use = excluded.special_use, selectable = excluded.selectable,
          total = coalesce($7, folders.total), unseen = coalesce($8, folders.unseen),
          status_checked_at = case when $7::int is null then folders.status_checked_at else now() end,
-         namespace = excluded.namespace, shared_owner = excluded.shared_owner, rights = excluded.rights
+         namespace = excluded.namespace, shared_owner = excluded.shared_owner,
+         -- a shared folder whose rights could not be read this time keeps the last known ones (unknown would mean readable)
+         rights = case when excluded.namespace <> 'personal' and excluded.selectable and excluded.rights is null then folders.rights else excluded.rights end
        returning id`,
       [accountId, e.path, e.name, e.delimiter, special, selectable, e.status?.messages ?? null, e.status?.unseen ?? null, ns.kind, ns.owner, rights],
     );
-    // still listed, but no longer readable: the mirror must not keep what the owner took back
-    if (ns.kind !== "personal" && lacksRead(rights)) await forgetFolderMail(saved.id);
+    // still listed, but no longer readable (or now only a parent of other shared folders): the mirror must not keep what
+    // the owner took back
+    if (ns.kind !== "personal" && (lacksRead(rights) || !selectable)) await forgetFolderMail(saved.id);
     if (ns.kind !== "personal" && selectable && !lacksRead(rights)) {
       // with LIST-STATUS a folder the server gave no counts for is checked here; without it, refreshStatusTiered checks them
       if (inline && e.status) await markAvailable(saved.id);

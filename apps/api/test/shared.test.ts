@@ -184,3 +184,31 @@ describe("a shared folder the server lists but will not open", { timeout: 150_00
     onDisk(`chmod 700 ${brokenCur("Kept")} ${brokenCur("Empty")}`);
   });
 });
+
+describe("a shared folder taken back while a subfolder stays shared", { timeout: 150_000 }, () => {
+  it("stops serving the parent's mirrored mail, even though the server still lists it as a parent", async () => {
+    await createMailbox(OWNER, "Proj");
+    await createMailbox(OWNER, "Proj/Sub");
+    await deliver(OWNER, "Proj", { subject: "Project secrets", text: "only while shared" });
+    const proj = await until(anna, (fs) => fs.find((f) => f.path === "Proj"), "Proj for the owner");
+    const sub = await until(anna, (fs) => fs.find((f) => f.path === "Proj/Sub"), "Proj/Sub for the owner");
+    for (const f of [proj, sub]) await api(`/folders/${f.id}/acl`, { method: "PUT", body: { user: OTHER, access: "read" } });
+
+    // the other user mirrors the parent's mail and opens the message (its body is cached)
+    const shared = await until(ben, (fs) => fs.find((f) => f.path === "Shared/u03/Proj" && f.selectable), "Shared/u03/Proj for the other user");
+    await syncFolder(shared.id);
+    const msg = await waitFor(async () => (await messages(shared.id)).find((m: any) => m.subject === "Project secrets"), { what: "the shared message" });
+    expect((await api<any>(`/messages/${msg.id}`)).text).toContain("only while shared");
+
+    // the owner takes the parent back but keeps sharing the subfolder
+    await api(`/folders/${proj.id}/acl/${encodeURIComponent(OTHER)}`, { method: "DELETE" });
+    const after = await until(ben, (fs) => {
+      const f = fs.find((x) => x.path === "Shared/u03/Proj");
+      return !f || !f.selectable ? (f ?? "gone") : undefined;
+    }, "the parent to be shown as not openable (or gone)");
+    if (after !== "gone") expect((await apiRaw(`/folders/${after.id}/messages`)).data?.items ?? []).toEqual([]);
+    expect((await apiRaw(`/messages/${msg.id}`)).status).toBe(404);
+    const found = await api<any>(`/accounts/${ben.id}/search?q=${encodeURIComponent("Project secrets")}`).catch(() => ({ items: [] }));
+    expect((found.items ?? []).some((m: any) => m.subject === "Project secrets")).toBe(false);
+  });
+});

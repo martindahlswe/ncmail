@@ -164,7 +164,7 @@ export async function mailRoutes(app: FastifyInstance) {
                   bool_or('\\Flagged' = any(m.flags)) as flagged, bool_or(m.has_attachments) as att,
                   array_agg(distinct coalesce(nullif(m.from_name, ''), m.from_addr)) as names
            from messages m join folders f on f.id = m.folder_id
-           where f.account_id = (select account_id from folders where id = $1) and m.thread_id = any($2::bigint[]) and ${hiddenFolders}
+           where f.account_id = (select account_id from folders where id = $1) and m.thread_id = any($2::bigint[]) and ${hiddenFolders} and ${READABLE_SQL}
            group by m.thread_id`, [req.params.id, threadIds, req.params.id]);
         const byThread = new Map(stats.map((st) => [String(st.thread_id), st]));
         items = page.map((r) => {
@@ -184,7 +184,7 @@ export async function mailRoutes(app: FastifyInstance) {
   app.get<{ Params: { threadId: string }; Querystring: { folderId: string } }>("/api/threads/:threadId", async (req) => {
     const { rows } = await pool.query(
       `select m.*, f.id as fid, f.name as fname from messages m join folders f on f.id = m.folder_id
-       where m.thread_id = $1 and f.account_id = (select account_id from folders where id = $2) and ${hiddenFolders}
+       where m.thread_id = $1 and f.account_id = (select account_id from folders where id = $2) and ${hiddenFolders} and ${READABLE_SQL}
        order by m.date asc, m.id asc`, [req.params.threadId, req.query.folderId, req.query.folderId]);
     return rows.map((r) => ({ ...listItem(r), folderId: String(r.fid), folderName: r.fname }));
   });

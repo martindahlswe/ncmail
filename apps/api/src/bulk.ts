@@ -1,3 +1,4 @@
+import { READABLE_SQL } from "./acl.ts";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { pool } from "./db.ts";
@@ -46,12 +47,12 @@ export async function bulkRoutes(app: FastifyInstance) {
       if (!b.folderId) throw httpError(400, "folderId is required for scope=folder");
       ({ rows } = await pool.query(
         `select ${cols} from messages m join folders f on f.id = m.folder_id
-         where m.folder_id = $1 ${b.unreadOnly ? "and not ('\\Seen' = any(m.flags))" : ""} limit ${MAX_ROWS + 1}`, [b.folderId]));
+         where m.folder_id = $1 and ${READABLE_SQL} ${b.unreadOnly ? "and not ('\\Seen' = any(m.flags))" : ""} limit ${MAX_ROWS + 1}`, [b.folderId]));
     } else {
       if (b.threadIds.length && !b.folderId) throw httpError(400, "folderId is required with threadIds");
       ({ rows } = await pool.query(
         `select ${cols} from messages m join folders f on f.id = m.folder_id
-         where m.id = any($1::bigint[]) or (m.folder_id = $2 and m.thread_id = any($3::bigint[])) limit ${MAX_ROWS + 1}`,
+         where (m.id = any($1::bigint[]) or (m.folder_id = $2 and m.thread_id = any($3::bigint[]))) and ${READABLE_SQL} limit ${MAX_ROWS + 1}`,
         [b.messageIds, b.folderId ?? null, b.threadIds]));
     }
     if (rows.length > MAX_ROWS) throw httpError(400, `Too many messages at once (limit ${MAX_ROWS})`);

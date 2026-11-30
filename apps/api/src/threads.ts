@@ -1,3 +1,4 @@
+import { READABLE_SQL } from "./acl.ts";
 import { bgPool as pool } from "./db.ts"; // runs from sync and the startup backfill
 
 /**
@@ -128,7 +129,7 @@ export async function assignThreads(accountId: string, messageIds: string[]) {
         `select m.thread_id, m.subject, m.date, m.from_addr, m.to_addrs, m.cc_addrs, m.base_subject
            from messages m join folders f on f.id = m.folder_id
           where (m.base_subject = any($2::text[]) or (m.base_subject = any($7::text[]) and m.subject ~* $8))
-            and f.account_id = $1 and m.thread_id is not null and not (m.id = any($3::bigint[]))
+            and f.account_id = $1 and m.thread_id is not null and not (m.id = any($3::bigint[])) and ${READABLE_SQL}
             and m.date between $4::timestamptz - make_interval(days => $6) and $5::timestamptz + make_interval(days => $6)
           limit 5000`,
         [accountId, anyFor, msgs.map((m) => m.id),

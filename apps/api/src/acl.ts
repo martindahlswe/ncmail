@@ -27,8 +27,12 @@ export const supportsAcl = (client: ImapFlow) => client.capabilities?.has("ACL")
 
 /** Rights that do not include reading the messages (null means the server did not say, or a personal folder: readable). */
 export const lacksRead = (rights: string | null | undefined) => rights != null && !rights.includes("r");
-/** SQL condition on folders (alias `f`): its mail may be shown. Mail of a folder you can no longer read is not served. */
-export const READABLE_SQL = "(f.rights is null or strpos(f.rights, 'r') > 0)";
+/**
+ * SQL condition on folders (alias `f`): its mail may be shown. Mail of a folder you can no longer read is not served.
+ * Unknown rights count as readable only for your own folders and for someone else's that can still be opened: a shared
+ * folder the server now lists only as a parent (not selectable) was taken back, even though it reports no rights.
+ */
+export const READABLE_SQL = "((f.rights is null and (coalesce(f.namespace, 'personal') = 'personal' or f.selectable)) or strpos(f.rights, 'r') > 0)";
 /** The server refused because of missing rights (RFC 5530 NOPERM). */
 export const isNoPerm = (e: any) => {
   const code = e?.serverResponseCode ?? e?.response?.attributes?.[0]?.section?.[0]?.value;
