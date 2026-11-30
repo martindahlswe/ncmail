@@ -1,3 +1,7 @@
+import { createRequire } from "node:module";
+const addressparser: (s: string, o?: { flatten?: boolean }) => { address?: string }[] = createRequire(import.meta.url)("nodemailer/lib/addressparser");
+/** The first address of a From header, read the way nodemailer and mailparser read it (a <...> inside a comment does not count). */
+export const fromAddress = (v: string) => addressparser(v, { flatten: true })[0]?.address ?? "";
 import { addrOf, type Protocol, type SecurityInfo, type StoredKey } from "./types.ts";
 import {
   assemblePgpEncrypted, assembleSigned, assembleSmimeEnveloped, entityOf, headerValue, parseContentType, parseHeaders, partBody,
@@ -84,13 +88,17 @@ const join = (outer: Header[], part: Buffer) => Buffer.concat([Buffer.from(outer
  * Open a protected message: decrypt it if it is encrypted, check any signature, and return the message to show
  * (the inner content, with the outer headers) together with what was found. Plain messages come back unchanged.
  */
-export async function inspectSecure(owner: string, raw: Buffer, depth = 0): Promise<{ inner: Buffer; security: SecurityInfo }> {
+/**
+ * `sender` is the address the reader shows for this message (the mail server's envelope From): a signature is judged against
+ * exactly that address. Without it the From header is read with the same parser that reads addresses everywhere else.
+ */
+export async function inspectSecure(owner: string, raw: Buffer, depth = 0, sender?: string): Promise<{ inner: Buffer; security: SecurityInfo }> {
   const { head, body } = splitMessage(raw);
   const hs = parseHeaders(head);
   const kind = secureKindOf(headerValue(hs, "content-type"));
   if (!kind || depth > 2) return { inner: raw, security: {} };
   const outer = hs.filter((h) => !/^content-/i.test(h.name));
-  const from = addrOf(headerValue(hs, "from") ?? "");
+  const from = (sender ?? fromAddress(headerValue(hs, "from") ?? "")).trim().toLowerCase();
   const { params } = parseContentType(headerValue(hs, "content-type"));
 
   try {
@@ -101,14 +109,14 @@ export async function inspectSecure(owner: string, raw: Buffer, depth = 0): Prom
       const sigBody = partBody(parts[1]!).body;
       const signature = kind === "pgp-signed" ? await pgpVerify(parts[0]!, sigBody.toString("utf8"), known.filter((k) => k.kind === "pgp"), from)
         : readSigned(sigBody).verify(parts[0]!, known.filter((k) => k.kind === "smime"), from);
-      const nested = await inspectSecure(owner, join(outer, parts[0]!), depth + 1);
+      const nested = await inspectSecure(owner, join(outer, parts[0]!), depth + 1, from);
       return { inner: nested.inner, security: { ...nested.security, signature } };
     }
     if (kind === "smime-opaque-signed") {
       const cms = readSigned(partBody(Buffer.concat([Buffer.from(hs.filter((h) => /^content-/i.test(h.name)).map((h) => h.raw).join("\r\n") + "\r\n\r\n", "latin1"), body])).body);
       const known = (await knownKeys(owner)).filter((k) => k.kind === "smime");
       const signature = cms.verify(null, known, from);
-      const nested = await inspectSecure(owner, join(outer, cms.content ?? Buffer.alloc(0)), depth + 1);
+      const nested = await inspectSecure(owner, join(outer, cms.content ?? Buffer.alloc(0)), depth + 1, from);
       return { inner: nested.inner, security: { ...nested.security, signature } };
     }
     if (kind === "pgp-encrypted") {
@@ -116,14 +124,14 @@ export async function inspectSecure(owner: string, raw: Buffer, depth = 0): Prom
       if (parts.length < 2) throw new Error("the encrypted part is missing");
       const r = await pgpDecrypt(partBody(parts[1]!).body.toString("utf8"), await privateKeys(owner, "pgp"), (await knownKeys(owner)).filter((k) => k.kind === "pgp"), from);
       if (!("data" in r)) return { inner: raw, security: { encryption: r.info } };
-      const nested = await inspectSecure(owner, join(outer, r.data), depth + 1);
+      const nested = await inspectSecure(owner, join(outer, r.data), depth + 1, from);
       return { inner: nested.inner, security: { encryption: r.info, signature: nested.security.signature ?? r.signature, ...(nested.security.encryption ? {} : {}) } };
     }
     // smime-encrypted
     const der = partBody(Buffer.concat([Buffer.from(hs.filter((h) => /^content-/i.test(h.name)).map((h) => h.raw).join("\r\n") + "\r\n\r\n", "latin1"), body])).body;
     const plain = smimeDecrypt(der, await privateKeys(owner, "smime"));
     if (plain === "no-key") return { inner: raw, security: { encryption: { protocol: "smime", status: "no-key", message: "This message is encrypted for a certificate you do not have." } } };
-    const nested = await inspectSecure(owner, join(outer, plain), depth + 1);
+    const nested = await inspectSecure(owner, join(outer, plain), depth + 1, from);
     // CMS enveloped data carries no integrity check: only a valid signature by the sender vouches for what was decrypted
     const sig = nested.security.signature;
     const authenticated = sig?.status === "valid" && !!from && !!sig.signer?.emails.includes(from);
