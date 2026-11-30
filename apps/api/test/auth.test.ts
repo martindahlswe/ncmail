@@ -279,6 +279,24 @@ describe("checks follow the route the request reaches, however its path is spell
   });
 });
 
+describe("the session cookie over HTTPS", () => {
+  it("is named with the __Host- prefix, so only this exact host can set it", async () => {
+    const secure = await startApi(4115, { NCMAIL_AUTH: "nextcloud", NEXTCLOUD_URL: "http://127.0.0.1:9", NCMAIL_HANDOFF_PUBLIC_KEY: ncs.publicKey, NCMAIL_COOKIE_SECURE: "1" }, "ncmail_auth_test");
+    try {
+      const r = await fetch(`${secure.url}/api/auth/handoff`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ token: ncs.token("alice") }) });
+      const set = r.headers.get("set-cookie") ?? "";
+      expect(set).toMatch(/^__Host-ncmail_session=[^;]+; Path=\/; HttpOnly;/);
+      expect(set).toMatch(/; Secure; Partitioned/);
+      expect(set).not.toMatch(/Domain=/i);
+      const me = await (await fetch(`${secure.url}/api/auth/me`, { headers: { cookie: set.split(";")[0]! } })).json() as any;
+      expect(me.user).toBe("alice");
+      // the plain name is not read in this mode: a cookie planted under it by a sibling subdomain does nothing
+      const plain = `ncmail_session=${set.split(";")[0]!.split("=")[1]}`;
+      expect((await (await fetch(`${secure.url}/api/auth/me`, { headers: { cookie: plain } })).json() as any).user).toBeNull();
+    } finally { await secure.stop(); }
+  });
+});
+
 describe("a user removed from Nextcloud", () => {
   it("leaves nothing behind for a later user with the same id", async () => {
     const dave = await login("dave");
@@ -302,6 +320,18 @@ describe("a user removed from Nextcloud", () => {
     expect((await call("/nextcloud", { cookie: again })).data.connected).toBe(false);
     expect((await call("/idle", { cookie: again })).data).toEqual([]);
     expect((await call("/accounts", { cookie: alice })).data.map((a: any) => a.id)).toEqual([acctId]); // others are untouched
+  });
+  it("refuses a sign-in token that was minted before the user was removed", async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const held = ncs.token("erin", { iat: now - 5, exp: now + 55 }); // kept unused by the browser while the admin removes the user
+    expect((await fromNextcloud("POST", "/internal/user-deleted", { uid: "erin" })).status).toBe(200);
+    const r = await handoff(held);
+    expect(r.status).toBe(401);
+    expect(r.setCookie).toBe("");
+    // a token minted afterwards is a new user who was given the same id: allowed, and they start empty
+    await new Promise((res) => setTimeout(res, 1100));
+    const again = await login("erin");
+    expect((await call("/accounts", { cookie: again })).data).toEqual([]);
   });
   it("keeps everything when the user only signs out", async () => {
     expect((await fromNextcloud("POST", "/internal/logout", { uid: "alice" })).status).toBe(200);

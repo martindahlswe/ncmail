@@ -58,7 +58,9 @@ export function isApiRequest(req: FastifyRequest): boolean {
 /** Development only: lets the app be opened on its own (without Nextcloud's frame). Never in production. */
 export const standaloneAllowed = () => process.env.NCMAIL_ALLOW_STANDALONE === "1";
 const nc = () => (process.env.NEXTCLOUD_URL ?? "").replace(/\/+$/, "");
-const COOKIE = "ncmail_session";
+/** Over HTTPS the cookie name carries the __Host- prefix: browsers then refuse it unless it is Secure, host-only and for /, so a sibling subdomain cannot plant one. */
+const cookieName = (req: FastifyRequest) => (isSecure(req) ? "__Host-ncmail_session" : "ncmail_session");
+const sessionCookie = (req: FastifyRequest) => cookies(req.headers.cookie)[cookieName(req)];
 /** How long a session lasts without a fresh token from Nextcloud. */
 const TTL_S = Math.max(2, Number(process.env.NCMAIL_SESSION_MINUTES ?? 15)) * 60;
 const INTERNAL = randomUUID(); // lets the server call its own routes on behalf of an owner (never leaves this process)
@@ -91,7 +93,7 @@ const safeDecode = (v: string) => { try { return decodeURIComponent(v); } catch 
 const isSecure = (req: FastifyRequest) => process.env.NCMAIL_COOKIE_SECURE === "1" || req.protocol === "https";
 /** Framed by Nextcloud on another site, the cookie must be SameSite=None (and Secure, so HTTPS) and partitioned to that site. Same-site development keeps Lax. */
 const setCookie = (req: FastifyRequest, id: string | null) =>
-  `${COOKIE}=${id ?? ""}; Path=/; HttpOnly; Max-Age=${id ? TTL_S : 0}; ${isSecure(req) ? "SameSite=None; Secure; Partitioned" : "SameSite=Lax"}`;
+  `${cookieName(req)}=${id ?? ""}; Path=/; HttpOnly; Max-Age=${id ? TTL_S : 0}; ${isSecure(req) ? "SameSite=None; Secure; Partitioned" : "SameSite=Lax"}`;
 
 // ---- failed sign-ins are limited per address ----
 const failures = new Map<string, { n: number; reset: number }>();
@@ -122,7 +124,7 @@ function crossOrigin(req: FastifyRequest): boolean {
   if (o === "null") return true;
   // Browsers send at least one of the two with every request that changes something; a session cookie without either is not
   // trusted to come from the app.
-  if (!sfs && !o) return authOn() && !!cookies(req.headers.cookie)[COOKIE] && !directLocal(req);
+  if (!sfs && !o) return authOn() && !!(cookies(req.headers.cookie)["ncmail_session"] || cookies(req.headers.cookie)["__Host-ncmail_session"]) && !directLocal(req);
   return !!o && hostOf(String(o)) !== req.host; // req.host follows X-Forwarded-Host only from a trusted proxy
 }
 
@@ -134,7 +136,7 @@ export function installAuth(app: FastifyInstance) {
   app.decorateRequest("owner", "");
   if (authOn() && standaloneAllowed() && process.env.NODE_ENV === "production") throw new Error("NCMAIL_ALLOW_STANDALONE=1 is for development only and cannot be used with NODE_ENV=production");
 
-  setInterval(() => { pool.query("delete from sessions where expires_at < now()").catch(() => {}); pool.query("delete from handoff_used where exp < now()").catch(() => {}); for (const [k, f] of failures) if (f.reset < Date.now()) failures.delete(k); }, 600_000).unref();
+  setInterval(() => { pool.query("delete from sessions where expires_at < now()").catch(() => {}); pool.query("delete from handoff_used where exp < now()").catch(() => {}); pool.query("delete from deleted_owners where at < now() - interval '1 day'").catch(() => {}); for (const [k, f] of failures) if (f.reset < Date.now()) failures.delete(k); }, 600_000).unref();
 
   app.addHook("onRequest", async (req, reply) => {
     // The page itself is only served into Nextcloud's frame (a visit to the address in a browser tab gets a pointer to Nextcloud).
@@ -162,7 +164,7 @@ export function installAuth(app: FastifyInstance) {
       }
       return;
     }
-    const uid = await sessionOwner(cookies(req.headers.cookie)[COOKIE]);
+    const uid = await sessionOwner(sessionCookie(req));
     if (uid) { req.owner = uid; return; }
     if (PUBLIC.some((p) => p.test(route))) return;
     reply.code(401).send({ error: "Please sign in", code: "auth" });
@@ -176,15 +178,20 @@ export function installAuth(app: FastifyInstance) {
     const { token } = z.object({ token: z.string().min(10).max(4096) }).parse(req.body);
     let c;
     try { c = await verifyHandoff(token); } catch (e) { noteFailure(`ip:${req.ip}`); throw e; }
-    await endSession(cookies(req.headers.cookie)[COOKIE]); // the old session is replaced, not extended
+    // a user removed from Nextcloud cannot come back with a token minted before the removal; a token minted after it is a new
+    // user who was given the same id, who starts empty
+    const { rows: [gone] } = await pool.query("select extract(epoch from at) as at from deleted_owners where owner = $1", [c.uid]);
+    if (gone && c.iat < Math.floor(Number(gone.at))) return reply.code(401).send({ error: "This sign-in is no longer valid. Open Mail from Nextcloud again.", code: "auth" });
+    if (gone) await pool.query("delete from deleted_owners where owner = $1", [c.uid]);
+    await endSession(sessionCookie(req)); // the old session is replaced, not extended
     const id = await createSession(c.uid, c);
     reply.header("set-cookie", setCookie(req, id));
     return { authRequired: true, user: c.uid, name: c.name, email: c.email, lang: c.lang, expiresInSeconds: TTL_S };
   });
-  app.post("/api/auth/logout", async (req, reply) => { await endSession(cookies(req.headers.cookie)[COOKIE]); reply.header("set-cookie", setCookie(req, null)); return { ok: true }; });
+  app.post("/api/auth/logout", async (req, reply) => { await endSession(sessionCookie(req)); reply.header("set-cookie", setCookie(req, null)); return { ok: true }; });
   app.get("/api/auth/me", async (req) => {
     if (!authOn()) return { authRequired: false, user: null };
-    const id = cookies(req.headers.cookie)[COOKIE];
+    const id = sessionCookie(req);
     const uid = await sessionOwner(id);
     const base = { authRequired: true, nextcloud: nc(), nextcloudOrigin: new URL(nc()).origin, standalone: standaloneAllowed(), sessionSeconds: TTL_S };
     if (!uid) return { ...base, user: null };

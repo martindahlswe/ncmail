@@ -253,6 +253,10 @@ const SCHEMA = `
     alter table sessions add column if not exists lang text not null default '';
     -- one-time sign-in tokens and signed requests already seen from Nextcloud
     create table if not exists handoff_used (jti text primary key, exp timestamptz not null);
+    -- a user removed from Nextcloud: when it happened. Sign-in tokens minted before it are refused, and work that was
+    -- already under way for that user (a request, a contacts sync) does not recreate their data afterwards. A sign-in
+    -- with a token minted later (a new user given the same id) clears it.
+    create table if not exists deleted_owners (owner text primary key, at timestamptz not null);
     -- bodies cached by an older parser are fetched again (v3: protected mail, v4: List-Unsubscribe, v5: DKIM coverage of it,
     -- v6: List-Post and read-receipt requests)
     delete from message_bodies where coalesce((headers->>'v')::int, 0) < 6;
