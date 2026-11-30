@@ -46,6 +46,9 @@ All notable changes to NCMail are documented here. The format follows
   header written `From :`, could make a signature by someone else show as valid. A signature from a certificate meant
   for something other than email (a website's, say) or made with SHA-1 is no longer shown as valid, and certificate
   addresses are read from the certificate's structure instead of its printed name.
+- Shared folders: a folder someone else shares that the server now lists only as a parent (not openable) no longer shows
+  its earlier mirrored mail, a failed rights check keeps the last known rights, and conversations, conversation counts
+  and bulk actions leave out mail of shared folders you can no longer read.
 
 ## [0.2.0] - 2026-11-29
 
