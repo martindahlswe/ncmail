@@ -175,7 +175,8 @@ describe("a shared folder the server lists but will not open", { timeout: 150_00
     expect((await messages(kept.id)).map((m: any) => m.subject)).toEqual(["Already mirrored"]);
     // opening it shows why, in words (not imapflow's "Command failed")
     await syncFolder(kept.id).catch(() => {});
-    const err = (await viewer.folders()).find((f: any) => f.path === "Shared/u40/Kept").syncError;
+    // under load the sync may still be running when the helper returns: wait for its error to be recorded
+    const err = await waitFor(async () => (await viewer.folders()).find((f: any) => f.path === "Shared/u40/Kept")?.syncError, { what: "the folder's error", timeout: 30_000 });
     expect(err).toMatch(/internal error with this folder/);
     expect(err).not.toMatch(/Command failed/);
     onDisk(`chmod 700 ${brokenCur("Kept")} ${brokenCur("Empty")}`);
