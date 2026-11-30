@@ -21,10 +21,23 @@ export function passedDkim(s: string): string[] {
     .map((r) => (prop(r, "header\\.d") || (prop(r, "header\\.i").split("@").pop() ?? "")).replace(/\.$/, ""));
 }
 
-/** The topmost Authentication-Results (the receiving server's own) plus Received-SPF as a fallback. */
+/**
+ * The receiving server's authserv-ids (NCMAIL_AUTHSERV_ID, comma separated, e.g. "mx.example.com"). When set, only an
+ * Authentication-Results header carrying one of them is believed; a sender can put any header into its own message, and
+ * mail servers that add no results of their own would otherwise leave a planted one on top.
+ */
+const trustedAuthserv = () => (process.env.NCMAIL_AUTHSERV_ID ?? "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
+/** The authserv-id of one Authentication-Results value: the first token, before any version number (RFC 8601). */
+export const authservId = (v: string) => v.replace(/\([^()]*\)/g, " ").split(";")[0]!.trim().split(/\s+/)[0]!.toLowerCase();
+
+/**
+ * The receiving server's Authentication-Results: the first one with a trusted authserv-id when NCMAIL_AUTHSERV_ID is set,
+ * otherwise the topmost one. Received-SPF is a fallback for the SPF result only (it never confirms a domain on its own).
+ */
 export function parseAuth(ar: unknown, receivedSpf: unknown): AuthResult {
-  const first = (Array.isArray(ar) ? ar[0] : ar);
-  const s = typeof first === "string" ? first : (first as any)?.value ?? "";
+  const values = (Array.isArray(ar) ? ar : ar === undefined || ar === null ? [] : [ar]).map((v) => (typeof v === "string" ? v : (v as any)?.value ?? ""));
+  const trusted = trustedAuthserv();
+  const s = trusted.length ? values.find((v) => trusted.includes(authservId(v))) ?? "" : values[0] ?? "";
   const rs = typeof receivedSpf === "string" ? receivedSpf : Array.isArray(receivedSpf) ? String(receivedSpf[0] ?? "") : "";
   const spf = word(s, "spf") || (rs.match(/^\s*([a-z]+)/i)?.[1]?.toLowerCase() ?? "");
   return {

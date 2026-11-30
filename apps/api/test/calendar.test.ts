@@ -56,8 +56,14 @@ const ics = (o: { uid: string; method?: string; seq?: number; summary?: string; 
   `ORGANIZER;CN=Olivia Organizer:mailto:${o.organizer ?? "olivia@example.org"}`, `ATTENDEE;CN=Me;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:${U}`,
   ...(o.status ? [`STATUS:${o.status}`] : []), "END:VEVENT", "END:VCALENDAR", ""].join("\r\n");
 
-async function receive(subject: string, icsText: string, from = "Olivia <olivia@example.org>") {
-  const raw = await new MailComposer({ from, to: U, subject, text: "You are invited", icalEvent: { method: icsText.match(/METHOD:(\w+)/)![1]!, content: icsText } }).compile().build();
+/**
+ * Deliver an invitation. `dmarc` is what the receiving server wrote about the From domain ("pass" by default, as for
+ * genuine mail from the organizer; null for no Authentication-Results at all).
+ */
+async function receive(subject: string, icsText: string, from = "Olivia <olivia@example.org>", dmarc: string | null = "pass") {
+  const domain = from.match(/@([^>]+)>?$/)![1]!.toLowerCase();
+  const headers = dmarc ? { "Authentication-Results": `mx.test.example; dmarc=${dmarc} header.from=${domain}` } : undefined;
+  const raw = await new MailComposer({ from, to: U, subject, text: "You are invited", headers, icalEvent: { method: icsText.match(/METHOD:(\w+)/)![1]!, content: icsText } }).compile().build();
   await imap(U, (c) => c.append("INBOX", raw));
   await syncFolder((await acct.folder("INBOX")).id);
 }
@@ -192,6 +198,17 @@ describe("invitations by mail", () => {
     await receive("Updated again: Planning", ics({ uid: "evt-1@test", seq: 2, summary: "Planning meeting (moved again)" }), "Olivia <Olivia@Example.org>");
     const o = await waitFor(async () => (objectFor("evt-1%40test")?.includes("(moved again)") ? objectFor("evt-1%40test") : undefined), { what: "the organizer's update" });
     expect(o).toContain("PARTSTAT=ACCEPTED");
+  });
+
+  it("does not apply an update that only claims to come from the organizer", async () => {
+    // the From line says Olivia, but the receiving server found it forged (or wrote nothing at all)
+    const path = `${CAL}evt-1%40test.ics`;
+    const before = store.get(path)!, putsBefore = puts;
+    await receive("Updated: Planning", ics({ uid: "evt-1@test", seq: 50, summary: "Planning (forged)" }), "Olivia <olivia@example.org>", "fail");
+    await receive("Cancelled: Planning", ics({ uid: "evt-1@test", seq: 50, method: "CANCEL" }), "Olivia <olivia@example.org>", null);
+    await sleep(2000);
+    expect(store.get(path)).toBe(before);
+    expect(puts).toBe(putsBefore);
   });
 
   it("leaves a cancellation from someone else to the button", async () => {

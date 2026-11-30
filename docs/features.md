@@ -67,7 +67,7 @@ A leading `-` negates an operator. Search covers mail you have synced and, when 
 
 ## Trust
 
-**Phishing cues** appear above a message when something looks wrong: the receiving server's SPF / DKIM / DMARC verdict (from its Authentication-Results header), a sender domain that imitates one you correspond with or a well-known brand, a display name that contains someone else's address or belongs to a contact who uses another address, and links whose text names a different site than they go to (outlined in red, and they ask before opening). People you have written to are not second-guessed. The checks are hints, not proof.
+**Phishing cues** appear above a message when something looks wrong: the receiving server's SPF / DKIM / DMARC verdict (from its Authentication-Results header; set `NCMAIL_AUTHSERV_ID` so only the receiving server's own header is believed), a sender domain that imitates one you correspond with or a well-known brand, a display name that contains someone else's address or belongs to a contact who uses another address, and links whose text names a different site than they go to (outlined in red, and they ask before opening). People you have written to are not second-guessed. The checks are hints, not proof.
 
 **Images from senders you trust:** remote images are blocked until you choose **Load images** under the message. Next to it, **Always from (address)** or **Always from everyone at (domain)** loads them automatically from then on, also when printing. The list is kept per Nextcloud user (on every device) and can be seen and cleared under Settings > General > Speed and privacy. It never applies to mail in Junk, to a message that failed the sender checks (SPF / DKIM / DMARC above), or to encrypted mail that is not verified.
 
@@ -88,7 +88,7 @@ Opened inside Nextcloud, Mail is connected to your Nextcloud automatically (Next
 
 ## Calendar invitations
 
-Settings > (account) > Calendar connects a Nextcloud calendar (address, user, app password). Invitations that arrive in the inbox are added to it as tentative entries with your answer left open; you accept or decline in the Calendar app, and Nextcloud sends the reply to the organizer (it needs working outgoing mail in Nextcloud). Updates and cancellations are applied automatically only when they are sent by the event's organizer (others can still be applied with the button), and entries you delete are not re-added. Alarms and attachments in an invitation are not copied to the calendar. The message shows the invitation with an "Add to calendar" button when needed.
+Settings > (account) > Calendar connects a Nextcloud calendar (address, user, app password). Invitations that arrive in the inbox are added to it as tentative entries with your answer left open; you accept or decline in the Calendar app, and Nextcloud sends the reply to the organizer (it needs working outgoing mail in Nextcloud). Updates and cancellations are applied automatically only when they are sent by the event's organizer and the receiving server confirmed the sender (DMARC, or an aligned DKIM or SPF pass); others can still be applied with the button, and entries you delete are not re-added. Alarms and attachments in an invitation are not copied to the calendar. The message shows the invitation with an "Add to calendar" button when needed.
 
 Your answer in the calendar is carried back (checked every minute, when you open the message, and on Refresh): any answer marks the invitation as read, declining also moves it to Archive, and the message banner shows what you answered.
 

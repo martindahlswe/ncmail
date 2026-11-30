@@ -25,6 +25,11 @@ All notable changes to NCMail are documented here. The format follows
   listed for it. Linking a calendar through the Nextcloud connection no longer copies the Nextcloud app password; it is
   looked up when needed and only ever sent to Nextcloud. After a calendar is relinked, invitations recorded in the old
   calendar are no longer checked with the new credentials.
+- Calendar updates and cancellations are applied automatically only when the receiving server confirmed the organizer's
+  address (DMARC, or an aligned DKIM or SPF pass). Before, a forged From line was enough to move or cancel an accepted
+  meeting in someone's calendar. An invitation that mixes different events is no longer imported.
+- New `NCMAIL_AUTHSERV_ID`: the authserv-id of your receiving mail server. When set, only its own Authentication-Results
+  header is believed, so a header planted by the sender cannot pass as the server's verdict.
 
 ## [0.2.0] - 2026-11-29
 

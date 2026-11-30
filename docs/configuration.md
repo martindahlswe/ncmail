@@ -95,6 +95,7 @@ The file is re-read when it changes; a mistake in it is logged and ignored.
 | --- | --- | --- |
 | `NCMAIL_INITIAL_SYNC_MONTHS` | `24` | How far back the first sync of a folder goes (`0` = everything). Can be changed per account in the settings. Older mail stays on the server, and search still finds it. |
 | `NCMAIL_MAX_HEAVY_SYNCS` | `2` | Big imports that run at the same time; the rest wait and the folder says so. While other users wait, one user holds at most one of these slots. |
+| `NCMAIL_AUTHSERV_ID` | | The authserv-id your receiving mail server writes into `Authentication-Results` (e.g. `mx.example.com`; comma-separate several). When set, only those headers are believed for phishing cues, trusted image senders and calendar updates; a sender can put any header into its own message. Without it, the topmost header is used, which is right only if your server always adds its own. |
 | `NCMAIL_MAX_MESSAGE_MB` | `100` | The largest message NCMail reads from a mail server to show, download or forward it. Larger messages get a clear error (open them in another mail app). |
 | `NCMAIL_HEAVY_DEADLINE_MS` | `600000` | How long one big import may hold a slot (10 minutes). Past it the connection is closed and the slot freed; what was imported stays and the next sync continues. |
 | `NCMAIL_IMAP_MAX_AGE_MS` | `120000` | How long a pooled IMAP connection is reused before it is replaced. Servers keep some state per connection (for example which folders were shared with you), so connections are renewed even while in use. |
