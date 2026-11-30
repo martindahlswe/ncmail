@@ -1,3 +1,4 @@
+import { formatRecipient, parseRecipient } from "./recipients.ts";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { pool } from "./db.ts";
@@ -390,7 +391,12 @@ export async function mailRoutes(app: FastifyInstance) {
   });
 
   // ---- send ----
-  const addr = z.string().min(3);
+  // exactly one address per recipient, in a canonical form (recipients.ts); anything else is refused, not guessed at
+  const addr = z.string().min(3).max(998).transform((s, ctx) => {
+    const r = parseRecipient(s);
+    if (!r) { ctx.addIssue({ code: "custom", message: `"${s.slice(0, 80)}" is not a single email address` }); return z.NEVER; }
+    return formatRecipient(r);
+  });
   const sendSchema = z.object({
     identityId: z.string().uuid().optional(),
     draftUid: z.number().int().optional(),

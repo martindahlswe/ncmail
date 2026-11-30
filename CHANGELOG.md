@@ -39,6 +39,9 @@ All notable changes to NCMail are documented here. The format follows
 - Release pipeline: the Nextcloud app is signed in an image pinned by digest (`scripts/sign/Dockerfile`, kept current by
   Dependabot) with no network, and only in the job a maintainer approved; the signing secrets are documented as
   `release` environment secrets.
+- Each recipient must be exactly one email address. A crafted entry such as `x <evil@example.com> <friend@example.org>`
+  used to show as `friend@example.org` in the composer but went to `evil@example.com`; the composer now marks it invalid
+  and the server refuses it. Reopened drafts quote display names.
 
 ## [0.2.0] - 2026-11-29
 
