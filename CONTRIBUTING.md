@@ -142,8 +142,8 @@ Key design points:
 3. Check that the pull request is merged and that `main` carries the new version (`node -p "require('./package.json').version"`), then tag the merge commit and push the tag: `git tag -a v0.2.0 -m "NCMail 0.2.0" && git push origin v0.2.0`. Release tags cannot be moved or deleted, so a tag on the wrong commit means skipping that version.
 4. The **Release** workflow checks that the tag is on `main` and that the tag, the version and the changelog agree, runs the tests, builds the container image for
    amd64 and arm64, pushes it to `ghcr.io/martindahlswe/ncmail`, and creates a **draft** GitHub Release with the Nextcloud app
-   archive (and its checksum) attached. The image job runs in the `release` environment and waits for a maintainer to
-   approve it; the draft is only published by hand. Check the draft and publish it.
+   archive (and its checksum) attached. Image, signing and draft run in one job in the `release` environment, which waits for
+   a maintainer to approve it; the draft is only published by hand. Check the draft and publish it.
 5. Once the app is in the Nextcloud App Store, upload the published release there by hand: **Actions > App Store > Run workflow** with the tag ([docs/app-store.md](docs/app-store.md), which also covers the one-time certificate and secrets). The release workflow signs the app archive when those secrets are set.
 
 `pnpm package:nextcloud-app` builds the app archive locally (`dist/ncmail-<version>.tar.gz`); `pnpm docker:build` builds the image.

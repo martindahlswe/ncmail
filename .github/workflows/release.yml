@@ -40,14 +40,16 @@ jobs:
       - run: pnpm test:up
       - run: pnpm test
 
+  # One job behind the release environment: the image, and the signed app archive in a draft release. The app's signing key
+  # is only handed to steps that run after a maintainer approved this job (one approval per release).
   image:
-    name: Container image
+    name: Container image and draft release
     needs: verify
     runs-on: ubuntu-latest
     environment: release
-    timeout-minutes: 45
+    timeout-minutes: 60
     permissions:
-      contents: read
+      contents: write
       packages: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -80,18 +82,6 @@ jobs:
           sbom: true
           cache-from: type=gha
           cache-to: type=gha,mode=max
-
-  release:
-    name: Draft release
-    needs: image
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: .nvmrc

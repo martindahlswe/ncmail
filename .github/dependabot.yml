@@ -28,9 +28,10 @@ updates:
       interval: monthly
     cooldown:
       default-days: 7
-  # Base images are pinned by digest next to their tag; Dependabot updates the digest (and the tag) together
+  # Base images are pinned by digest next to their tag; Dependabot updates the digest (and the tag) together. scripts/sign
+  # holds the image that signs the Nextcloud app (it receives the signing key, so it is pinned the same way)
   - package-ecosystem: docker
-    directory: /
+    directories: ["/", "/scripts/sign"]
     schedule:
       interval: monthly
     cooldown:
