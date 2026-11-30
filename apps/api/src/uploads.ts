@@ -1,3 +1,4 @@
+import { contentDisposition } from "./disposition.ts";
 import type { FastifyInstance } from "fastify";
 import multipart from "@fastify/multipart";
 import { chmodSync, createReadStream, createWriteStream, existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -178,7 +179,7 @@ export async function uploadRoutes(app: FastifyInstance) {
   app.get<{ Params: { id: string } }>("/api/uploads/:id", async (req, reply) => {
     const u = getUpload(req.params.id, req.owner);
     if (!u) return reply.code(404).send({ error: "Not found" });
-    return reply.type(u.contentType).header("content-disposition", `attachment; filename="${u.filename.replace(/[\r\n"]/g, "_")}"`).header("x-content-type-options", "nosniff").send(openUpload(u));
+    return reply.type("application/octet-stream").header("content-disposition", contentDisposition("attachment", u.filename)).header("x-content-type-options", "nosniff").send(openUpload(u));
   });
 
   app.delete<{ Params: { id: string } }>("/api/uploads/:id", async (req, reply) => {

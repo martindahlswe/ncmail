@@ -7,6 +7,12 @@ All notable changes to NCMail are documented here. The format follows
 ## [Unreleased]
 
 ### Security
+- Smaller hardening: downloaded attachments and uploads are always sent as plain bytes (`application/octet-stream`)
+  instead of the type the sender chose, and file names outside ASCII now download with their exact name (RFC 5987)
+  instead of failing. Links in mail without an explicit `http`, `https`, `mailto` or `tel` scheme (relative or
+  protocol-relative ones that could point into the app) are dropped and only their text kept. The signature preview
+  has its own content policy. The internal search limit can no longer be zero or negative, and the deploy compose
+  file pins its Postgres image by digest.
 - Filter (ManageSieve) servers can no longer hang or crash the service. A reply with a negative or malformed literal length
   made the parser loop forever, and an endless reply was buffered without limit and parsed in quadratic time, blocking
   every user. Literal lengths are now parsed strictly, a reply may hold at most 2 MB, it is parsed in linear time, and it

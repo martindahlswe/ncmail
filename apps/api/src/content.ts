@@ -45,9 +45,16 @@ export function sanitizeEmailHtml(html: string, opts: { allowRemote?: boolean } 
     },
     allowedStyles: { "*": Object.fromEntries(STYLE_PROPS.map((p) => [p, [allowRemote ? SAFE_VALUE : SAFE_LOCAL_VALUE]])) },
     allowedSchemes: ["http", "https", "mailto", "tel"],
+    allowProtocolRelative: false,
     allowedSchemesByTag: { img: ["http", "https", "data"] },
     transformTags: {
-      a: sanitizeHtml.simpleTransform("a", { target: "_blank", rel: "noopener noreferrer" }),
+      // links only with an explicit scheme: a relative ("/api/...") or protocol-relative ("//host") href would point into this
+      // app or at a host the link check cannot see, without any warning
+      a: (tag, attribs) => {
+        const { href, ...rest } = attribs;
+        const keep = href !== undefined && /^\s*(https?:|mailto:|tel:)/i.test(href);
+        return { tagName: tag, attribs: { ...rest, ...(keep ? { href } : {}), target: "_blank", rel: "noopener noreferrer" } };
+      },
       img: (tag, attribs) => {
         if (REMOTE_SRC.test(attribs.src ?? "")) {
           hasRemoteImages = true;

@@ -66,7 +66,8 @@ describe("reading a message", () => {
     const r = await fetch(`${API_URL}/api/messages/${row.id}/attachments/${m.attachments[0].idx}`);
     expect(r.status).toBe(200);
     expect(await r.text()).toBe("a,b\n1,2\n");
-    expect(r.headers.get("content-disposition")).toMatch(/^attachment; filename="report\.csv"/);
+    expect(r.headers.get("content-disposition")).toMatch(/^attachment; filename="report\.csv"; filename\*=UTF-8''report\.csv$/);
+    expect(r.headers.get("content-type")).toBe("application/octet-stream"); // never the sender's type on a download
     expect(r.headers.get("x-content-type-options")).toBe("nosniff");
   });
 

@@ -24,7 +24,7 @@ services:
     # no core dumps: a crash must not write decrypted mail or keys from memory to disk
     ulimits: { core: 0 }
   postgres:
-    image: postgres:17
+    image: postgres:17@sha256:87c8b42f423b45d5247e6aa8fdb2e7762fec164c68a50fe3eb07e7bfcaf4dbcf
     restart: unless-stopped
     environment:
       POSTGRES_USER: ncmail

@@ -173,6 +173,7 @@ describe("source and attachments", () => {
       const a = atts.find((x) => x.filename === name);
       const r = await fetch(`${API_URL}/api/messages/${id}/attachments/${a.idx}?inline=1`);
       expect(r.headers.get("content-disposition"), name).toMatch(/^attachment/);
+      expect(r.headers.get("content-type"), name).toBe("application/octet-stream");
     }
   });
 });
