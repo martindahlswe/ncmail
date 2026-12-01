@@ -152,3 +152,23 @@ test("looks up the mail servers when someone adds their own account", async ({ p
   await expect(page.getByRole("spinbutton", { name: "Outgoing mail (SMTP) port" })).toHaveValue("587");
   await expect(page.getByRole("textbox", { name: "Incoming mail (IMAP) username" })).toHaveValue("pat@posteo.example");
 });
+
+test("searches as you type and keeps the results until new ones arrive", async ({ page }) => {
+  const box = page.getByRole("searchbox", { name: "Search mail" });
+  await box.fill("Lunch");
+  await expect(page.getByRole("heading", { name: "Results" })).toBeVisible();
+  await expect(row(page, "Lunch on Friday?")).toBeVisible();
+  await expect(row(page, "Invoice 1042")).toHaveCount(0);
+  // the next search answers slowly: the old results stay on screen meanwhile, then the new ones replace them
+  let release = () => {};
+  const held = new Promise<void>((r) => { release = r; });
+  await page.route("**/api/accounts/*/search?q=Holiday*", async (route) => { await held; await route.continue().catch(() => {}); });
+  await box.fill("Holiday");
+  await expect(page.getByText("Searching…")).toBeVisible();
+  await expect(row(page, "Lunch on Friday?")).toBeVisible();
+  release();
+  await expect(row(page, "Holiday plans")).toBeVisible();
+  await expect(row(page, "Lunch on Friday?")).toHaveCount(0);
+  await page.getByRole("button", { name: "Close search" }).click();
+  await expect(row(page, "Invoice 1042")).toBeVisible();
+});

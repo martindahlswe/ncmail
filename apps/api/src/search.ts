@@ -6,6 +6,7 @@ import { withImap } from "./mail.ts";
 import { indexCounts } from "./bodyindex.ts";
 import { importUids } from "./sync.ts";
 import { LIST_COLS } from "./routes.ts";
+import { publish } from "./events.ts";
 
 /**
  * Search.
@@ -147,9 +148,61 @@ const PULL_PER_FOLDER = 40;
 const PULL_TOTAL = 100;          // at most this many older messages are added by one search
 const PULL_BUDGET_MS = 10_000;
 /** The mail server answers older-mail searches for everybody; a few at a time keeps one busy day from slowing it down. */
-let pullers = 0; const pullQueue: (() => void)[] = [];
-const pullEnter = async () => { if (pullers < (Number(process.env.NCMAIL_MAX_OLDER_SEARCHES) || 4)) { pullers++; return; } await new Promise<void>((r) => pullQueue.push(r)); };
-const pullLeave = () => { const n = pullQueue.shift(); if (n) n(); else pullers--; };
+let pullers = 0; const pullQueue: { acct: string; key: string; go: (ok: boolean) => void }[] = [];
+/** Waits for a turn; false when a newer search replaced this one meanwhile (it never takes a turn then). */
+const pullEnter = (acct: string, key: string) => new Promise<boolean>((go) => {
+  if (pullers < (Number(process.env.NCMAIL_MAX_OLDER_SEARCHES) || 4)) { pullers++; go(true); } else pullQueue.push({ acct, key, go });
+});
+const pullLeave = () => { const n = pullQueue.shift(); if (n) n.go(true); else pullers--; };
+const dropWaiting = (acct: string) => {
+  for (let i = pullQueue.length - 1; i >= 0; i--) { const w = pullQueue[i]!; if (w.acct === acct && latestPull.get(acct) !== w.key) { pullQueue.splice(i, 1); w.go(false); } }
+};
+
+/**
+ * The older-mail pull runs in the background: a search answers from the mirror at once, and an event ("search") tells the
+ * browser when the pull is done, so it asks again and gets the added matches and the notes. Search runs as you type, so only
+ * each account's newest search is pulled: an older one that has not started is dropped, one that is running stops at the next
+ * folder. An account runs one pull at a time, so a stream of keystrokes takes at most one turn from everybody else.
+ * A finished pull is remembered for a minute: the same search again does not ask the server again, and gets its notes.
+ */
+interface Pull { done: boolean; dropped: boolean; notes: string[]; partial: boolean; at: number; settled: Promise<void> }
+const PULL_KEEP_MS = 60_000;
+const pulls = new Map<string, Pull>();             // by search key: waiting, running, or finished a moment ago
+const latestPull = new Map<string, string>();      // account -> key of its newest search
+const acctTail = new Map<string, Promise<void>>(); // account -> the pull that runs (or waits) last
+
+function startPull(acct: string, key: string, q: string, onlyFolder: string | undefined, bodies: boolean): Pull {
+  latestPull.set(acct, key);
+  dropWaiting(acct);
+  const now = Date.now();
+  for (const [k, p] of pulls) if (p.done && now - p.at > PULL_KEEP_MS) pulls.delete(k);
+  const have = pulls.get(key);
+  if (have && !have.dropped) return have;
+  const p: Pull = { done: false, dropped: false, notes: [], partial: false, at: now, settled: Promise.resolve() };
+  pulls.set(key, p);
+  const stale = () => latestPull.get(acct) !== key;
+  const run: Promise<void> = (acctTail.get(acct) ?? Promise.resolve()).then(async () => {
+    if (stale()) { p.dropped = true; return; }
+    try {
+      const older = await pullOlder(acct, key, q, onlyFolder, bodies, stale);
+      if (older.stopped) { p.dropped = true; return; }
+      if (older.capped) p.notes.push(`Older mail matches too. The newest ${PULL_TOTAL} were added to your results: narrow the search (a sender, a date) to see the rest.`);
+      if (older.partial) { p.partial = true; p.notes.push("Searched part of the older mail on the server before the time limit. Narrow the search with in: or a date."); }
+    } catch (e: any) { p.notes.push(`Could not search older mail on the server (${e.message}). Results cover the mail already loaded.`); }
+  }).finally(() => {
+    if (acctTail.get(acct) === run) acctTail.delete(acct);
+    if (p.dropped) { if (pulls.get(key) === p) pulls.delete(key); return; }
+    p.done = true; p.at = Date.now();
+    publish({ type: "search", accountId: acct, q, folderId: onlyFolder, text: bodies });
+  });
+  acctTail.set(acct, run); p.settled = run;
+  return p;
+}
+/** The browser gave up on a search before it was answered (a newer one replaced it): it does not want that pull either. */
+function abandonPull(acct: string, key: string) {
+  if (latestPull.get(acct) !== key) return;
+  latestPull.delete(acct); dropWaiting(acct);
+}
 interface Crit { base: Record<string, unknown>; free: string[]; inFolders: string[]; hasAttachment: boolean }
 
 function imapCriteria(q: string): Crit {
@@ -175,8 +228,8 @@ function imapCriteria(q: string): Crit {
   return out;
 }
 
-async function pullOlder(accountId: string, q: string, onlyFolder?: string, bodies = false): Promise<{ pulled: number; capped: boolean; partial: boolean }> {
-  const res = { pulled: 0, capped: false, partial: false };
+async function pullOlder(accountId: string, key: string, q: string, onlyFolder: string | undefined, bodies: boolean, stale: () => boolean) {
+  const res = { pulled: 0, capped: false, partial: false, stopped: false };
   const crit = imapCriteria(q);
   const { rows } = await pool.query(
     `select id, path, name, special_use, account_id, window_start, unsynced_older from folders where account_id = $1 and selectable and window_start is not null ${onlyFolder ? "and id = $2" : ""}`,
@@ -188,9 +241,10 @@ async function pullOlder(accountId: string, q: string, onlyFolder?: string, bodi
   if (!folders.length || (!Object.keys(crit.base).length && !crit.free.length)) return res; // nothing the server could narrow down
   const cfg = await loadAccount(accountId);
   const started = Date.now();
-  await pullEnter();
+  if (!(await pullEnter(accountId, key)) || stale()) { res.stopped = true; return res; }
   try { await withImap(cfg.imap, async (c) => {
     for (const f of folders.sort((a, b) => (b.unsynced_older ?? 0) - (a.unsynced_older ?? 0))) {
+      if (stale()) { res.stopped = true; break; } // a newer search replaced this one
       if (res.pulled >= PULL_TOTAL) { res.capped = true; break; }
       if (Date.now() - started > PULL_BUDGET_MS) { res.partial = true; break; }
       const lock = await c.getMailboxLock(f.path, { readOnly: true });
@@ -203,9 +257,9 @@ async function pullOlder(accountId: string, q: string, onlyFolder?: string, bodi
           const word = term ? (bodies ? { text: term } : { or: [{ subject: term }, { from: term }, { to: term }, { cc: term }] }) : {};
           const found = new Set((await c.search({ ...crit.base, ...word, before } as any, { uid: true })) || []);
           hits = hits ? hits.filter((u) => found.has(u)) : [...found];
-          if (!hits.length) break;
+          if (!hits.length || stale()) break;
         }
-        if (!hits?.length) continue;
+        if (!hits?.length || stale()) continue;
         const have = new Set((await pool.query("select uid from messages where folder_id = $1 and date < $2", [f.id, f.window_start])).rows.map((r) => Number(r.uid)));
         const fresh = hits.filter((u) => !have.has(u)).sort((a, b) => b - a);
         if (fresh.length > PULL_PER_FOLDER) res.capped = true;
@@ -217,6 +271,7 @@ async function pullOlder(accountId: string, q: string, onlyFolder?: string, bodi
       } finally { lock.release(); }
     }
   }); } finally { pullLeave(); }
+  if (stale()) res.stopped = true; // replaced before the last folder was done: not remembered as complete
   return res;
 }
 
@@ -225,7 +280,7 @@ const TEXT_RESULT_CAP = 300;
 
 export async function searchRoutes(app: FastifyInstance) {
   app.get<{ Params: { id: string }; Querystring: { q?: string; scope?: string; folderId?: string; text?: string; limit?: string; beforeDate?: string; beforeId?: string } }>(
-    "/api/accounts/:id/search", async (req) => {
+    "/api/accounts/:id/search", async (req, reply) => {
       const q = (req.query.q ?? "").trim();
       if (!q) return { items: [], next: null, total: 0, partial: false, notes: [] };
       checkQuery(q);
@@ -239,16 +294,22 @@ export async function searchRoutes(app: FastifyInstance) {
       else if (!parsed.hasIn) where.push("(f.special_use is null or f.special_use not in ('\\Trash', '\\Junk'))");
 
       // ---- older mail that is not mirrored yet: search the server and bring the newest matches in ----
+      // (in the background: the mirror answers now; server text search asks the server anyway, so it waits for the pull first)
       let partial = false;
       const notes = [...parsed.notes];
-      if (!req.query.beforeDate) {
-        try {
-          const older = await pullOlder(req.params.id, q, req.query.scope === "folder" ? req.query.folderId : undefined, req.query.text === "1");
-          if (older.capped) notes.push(`Older mail matches too. The newest ${PULL_TOTAL} were added to your results: narrow the search (a sender, a date) to see the rest.`);
-          if (older.partial) { partial = true; notes.push("Searched part of the older mail on the server before the time limit. Narrow the search with in: or a date."); }
-        } catch (e: any) { notes.push(`Could not search older mail on the server (${e.message}). Results cover the mail already loaded.`); }
-      }
       const useServer = req.query.text === "1" && parsed.freeTerms.length > 0;
+      let pull: Pull | undefined;
+      if (!req.query.beforeDate) {
+        const onlyFolder = req.query.scope === "folder" ? req.query.folderId : undefined, bodies = req.query.text === "1";
+        const key = JSON.stringify([req.params.id, q, onlyFolder ?? null, bodies]);
+        pull = startPull(req.params.id, key, q, onlyFolder, bodies);
+        let gone = false;
+        reply.raw.on("close", () => { if (!reply.raw.writableFinished) { gone = true; abandonPull(req.params.id, key); } });
+        if (useServer) {
+          await pull.settled;
+          if (gone) return { items: [], next: null, total: 0, partial: false, notes: [] }; // nobody is waiting for the answer
+        }
+      }
       let serverPaging = false;
       if (useServer) {
         // Free terms are answered by the server (it sees bodies), so no local header-only conditions were generated.
@@ -280,6 +341,10 @@ export async function searchRoutes(app: FastifyInstance) {
         serverPaging = true;
       }
 
+      // A pull that finished before the query below is in these results, with its notes; one still running is said to be.
+      const pulling = !!pull && !pull.done && !pull.dropped;
+      if (pull?.done) { notes.splice(parsed.notes.length, 0, ...pull.notes); partial ||= pull.partial; }
+
       // ---- count (capped) + page ----
       const base = `from messages m join folders f on f.id = m.folder_id where ${where.join(" and ")}`;
       const { rows: [{ n }] } = await pool.query(`select count(*)::int as n from (select 1 ${base} limit 1001) x`, params);
@@ -306,7 +371,7 @@ export async function searchRoutes(app: FastifyInstance) {
       return {
         items,
         next: !serverPaging && rows.length > limit ? { date: last.date.toISOString(), id: last.id } : null,
-        total: n, capped: n > 1000, partial, notes,
+        total: n, capped: n > 1000, partial, notes, pulling,
         index: await (async () => {
           const { rows: [a] } = await pool.query("select index_bodies from accounts where id = $1", [req.params.id]);
           if (!a?.index_bodies) return { enabled: false, indexed: 0, total: 0 };

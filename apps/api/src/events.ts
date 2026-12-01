@@ -4,6 +4,8 @@ import { ownerOf } from "./auth.ts";
 
 /** Pushed to every connected browser whenever a sync finished (from IDLE, polling, or a user action). */
 export type ServerEvent = { type: "sync"; accountId: string; folderId?: string } | { type: "outbox"; accountId: string }
+  /** The older-mail pull of this search is done: ask again for the added matches and its notes. */
+  | { type: "search"; accountId: string; q: string; folderId?: string; text: boolean }
 
 const bus = new EventEmitter();
 bus.setMaxListeners(200);
