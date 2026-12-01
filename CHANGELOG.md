@@ -70,6 +70,25 @@ All notable changes to NCMail are documented here. The format follows
   message opens. Pages loaded further down are kept for the session, so going back to a folder does not load them again.
 - At startup the Nextcloud connection is asked once instead of twice, labels and saved searches load together, and
   whether a sender is in your contacts is asked once per address instead of on every message you open.
+- The app no longer waits for the theme before drawing: it renders at once and the Nextcloud theme applies when it
+  arrives (on repeat visits it is attached from the browser cache straight away, as before).
+- Signing in through Nextcloud takes fewer round trips one after another: the Nextcloud page asks for the sign-in token
+  while the frame is still loading, and the app asks who is signed in before React starts. While Nextcloud vouches for
+  the user, an outline of the app (header, folders, list placeholders) shows instead of an empty page.
+- When Nextcloud vouches for a different user than the one the browser's old session belonged to, the requests the app
+  started early with the old session, and everything already kept in memory, are discarded, not only the copy stored
+  in the browser, so the previous user's account list or messages can never show.
+- The composer and the rich-text editor (about 430 KB) load when you are about to write (pointing at or focusing
+  New message, Reply or Forward, or pressing c, r, a, f or l), and Settings when you point at it, instead of for every
+  visit a few seconds after start.
+- Settings no longer bundles the validation library (zod) for the provider presets: 156 KB down to 70 KB.
+- React and the list virtualiser are in their own `vendor` chunk, which stays cached across releases; rarely used
+  dialogs (message source, attachment preview, pick a time, Nextcloud file picker, create a task/event, share a folder,
+  keyboard shortcuts, scheduled messages) load the first time they open. The main chunk is 131 KB instead of 408 KB.
+- The build writes brotli and gzip copies of the assets, and the server sends those as they are instead of compressing
+  each asset again on every request.
+- Hovering a folder prefetches its list in your chosen order and conversation setting, and the list primed at start
+  uses them too, so neither is wasted when you sort by something other than date.
 
 ## [0.4.0] - 2026-11-30
 

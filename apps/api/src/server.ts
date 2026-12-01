@@ -334,6 +334,7 @@ const webDist = process.env.WEB_DIST ?? fileURLToPath(new URL("../../web/dist", 
 if (existsSync(webDist)) {
   await app.register(fastifyStatic, {
     root: webDist, // resolved per request, so a rebuild is picked up without restarting
+    preCompressed: true, // the build writes .br/.gz copies of the assets: sent as they are (compress leaves a response with content-encoding alone)
     setHeaders: (res, path) => { res.header("cache-control", path.includes("/assets/") ? "public, max-age=31536000, immutable" : "no-cache"); },
   });
   app.setNotFoundHandler((req, reply) => {
