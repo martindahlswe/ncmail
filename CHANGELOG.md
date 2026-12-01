@@ -51,6 +51,25 @@ All notable changes to NCMail are documented here. The format follows
 - Dates in the list and folder lists for "Move to" are formatted and sorted with formatters made once, instead of new
   ones for every row and comparison.
 - Messages without links skip the phishing-link check, which parsed the whole body.
+- Syncs tell open browsers only when something changed (new or removed mail, flags, counts, folders, a sync error that
+  went away). Before, every background cycle, push and folder open made every open tab reload the folder list and the
+  message list. The server writes each event only to its owner's open streams.
+- Opening a folder no longer syncs it when it was synced in the last 20 seconds (`NCMAIL_FOLDER_FRESH_SECONDS`), or
+  when it is an inbox the push (IDLE) connection keeps up to date. Refresh and Try again still always sync.
+- New mail pushed by the server is synced on the push connection itself, which is signed in already, instead of on a
+  pooled connection that has usually closed by then and has to connect and sign in again. A sync that reopens a folder
+  leaves it with UNSELECT where the server has it, not CLOSE, which also removed messages marked deleted by another
+  connection that was about to move or delete them itself.
+- The message list polls only while live updates are down, and not at all while the tab is hidden (it reloads once
+  when the tab is shown again). A burst of change events reloads the open list once, and the list no longer reloads
+  the folder list itself when the same event already does.
+- Opening an unread message updates the folder's unread count at once instead of reloading the folder list (and, in
+  conversation view, the whole list); the server's change event confirms it.
+- j / k and the arrow keys load the next and previous messages in the background, as hovering does.
+- Opening a folder reads one more page ahead once the browser is idle, instead of 300 rows at once while the first
+  message opens. Pages loaded further down are kept for the session, so going back to a folder does not load them again.
+- At startup the Nextcloud connection is asked once instead of twice, labels and saved searches load together, and
+  whether a sender is in your contacts is asked once per address instead of on every message you open.
 
 ## [0.4.0] - 2026-11-30
 

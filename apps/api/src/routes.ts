@@ -8,6 +8,7 @@ import { READABLE_SQL } from "./acl.ts";
 import { loadAccount } from "./accounts.ts";
 import { downloadRaw, withImap } from "./mail.ts";
 import { defaultSyncMonths, isQueued, isRetrying, isSyncing, loadOlder, syncAccount, syncFolder, syncStatus, withFolderFlags } from "./sync.ts";
+import { isIdleHealthy } from "./idle.ts";
 import { parseSource, sanitizeEmailHtml, type AttachmentMeta } from "./content.ts";
 import { prepareMail, deliverPrepared } from "./send.ts";
 import { MAX_HTML } from "./inlineImages.ts";
@@ -29,7 +30,9 @@ import { unsubscribeOffer } from "./listunsub.ts";
 import { receiptFor } from "./receipts.ts";
 import { imagesTrustable } from "./imagesenders.ts";
 
-const ORDER = ["\\Inbox", "\\Drafts", "\\Sent", "\\Archive", "\\Junk", "\\Trash"];
+/** Opening a folder synced less than this long ago does not sync it again. */
+const FRESH_SECONDS = Number(process.env.NCMAIL_FOLDER_FRESH_SECONDS) || 20;
+const ORDER = ["\\Inbox","\\Drafts", "\\Sent", "\\Archive", "\\Junk", "\\Trash"];
 
 /** A message of one of `owner`'s accounts; another user's message is "not found". */
 export async function loadMessage(id: string, owner: string) {
@@ -83,7 +86,15 @@ export async function mailRoutes(app: FastifyInstance) {
     return { added };
   });
 
-  app.post<{ Params: { id: string } }>("/api/folders/:id/sync", async (req, reply) => {
+  // ?ifStale=1 (opening a folder): nothing to do when the folder was synced moments ago, or for an inbox the IDLE connection
+  // keeps up to date. Without it (Refresh, Try again) the folder is always synced.
+  app.post<{ Params: { id: string }; Querystring: { ifStale?: string } }>("/api/folders/:id/sync", async (req, reply) => {
+    if (req.query.ifStale === "1") {
+      const { rows: [f] } = await pool.query(
+        `select account_id, special_use, sync_error is null and last_synced_at is not null as ok,
+           last_synced_at > now() - make_interval(secs => $2) as recent from folders where id = $1`, [req.params.id, FRESH_SECONDS]);
+      if (f?.ok && (f.recent || (f.special_use === "\\Inbox" && isIdleHealthy(String(f.account_id))))) return { started: false };
+    }
     syncFolder(req.params.id).catch((e) => app.log.error(e, "folder sync failed"));
     reply.code(202);
     return { started: true };

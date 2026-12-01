@@ -112,6 +112,66 @@ describe("live updates from the server (IMAP IDLE)", () => {
   });
 });
 
+/** The live-update stream as a browser sees it: the events received so far. */
+async function listen() {
+  const ctrl = new AbortController();
+  const res = await fetch(`${API_URL}/api/events`, { signal: ctrl.signal });
+  const reader = res.body!.getReader();
+  const events: any[] = [];
+  const pump = (async () => {
+    const dec = new TextDecoder();
+    try {
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) return;
+        for (const line of dec.decode(value).split("\n")) if (line.startsWith("data: ")) events.push(JSON.parse(line.slice(6)));
+      }
+    } catch { /* aborted */ }
+  })();
+  await sleep(300);
+  return { events, stop: async () => { ctrl.abort(); await pump; } };
+}
+
+describe("events only for changes", () => {
+  it("a sync that finds nothing new tells no browser, one that finds mail does", async () => {
+    await createMailbox(U, "Quiet");
+    await api(`/accounts/${acct.id}/sync`, { method: "POST" });
+    const quiet = await waitFor(() => acct.folder("Quiet"), { what: "the new folder" });
+    await syncFolder(quiet.id);
+    const s = await listen();
+    try {
+      const mine = () => s.events.filter((e) => e.folderId === quiet.id);
+      await syncFolder(quiet.id);
+      await syncFolder(quiet.id);
+      await sleep(500);
+      expect(mine()).toEqual([]);
+      await deliver(U, "Quiet", { subject: "Breaks the silence", date: at(300) });
+      await syncFolder(quiet.id);
+      await waitFor(async () => mine().length > 0, { what: "an event for the folder" });
+      expect(mine()[0]).toMatchObject({ type: "sync", accountId: acct.id });
+    } finally { await s.stop(); }
+  });
+
+  it("opening a folder synced moments ago does not sync it again; Refresh (no ifStale) always does", async () => {
+    const quiet = await acct.folder("Quiet");
+    await syncFolder(quiet.id);
+    await deliver(U, "Quiet", { subject: "Delivered after the sync", date: at(301) });
+    expect(await api(`/folders/${quiet.id}/sync?ifStale=1`, { method: "POST" })).toEqual({ started: false });
+    await sleep(300);
+    expect((await messages(quiet.id)).some((m) => m.subject === "Delivered after the sync")).toBe(false);
+    await syncFolder(quiet.id); // what Refresh and Try again send
+    expect((await messages(quiet.id)).some((m) => m.subject === "Delivered after the sync")).toBe(true);
+  });
+
+  it("opening a folder last synced a while ago syncs it", async () => {
+    const quiet = await acct.folder("Quiet");
+    await deliver(U, "Quiet", { subject: "Waiting for the next open", date: at(302) });
+    await dbQuery("ncmail_test", "update folders set last_synced_at = now() - interval '1 minute' where id = $1", [quiet.id]);
+    expect(await api(`/folders/${quiet.id}/sync?ifStale=1`, { method: "POST" })).toEqual({ started: true });
+    await waitFor(async () => (await messages(quiet.id)).some((m) => m.subject === "Waiting for the next open"), { what: "the message to arrive" });
+  });
+});
+
 describe("folders", () => {
   it("shows nested folders with their path and delimiter, and marks container-only parents as not selectable", async () => {
     await createMailbox(U, "Clients");
