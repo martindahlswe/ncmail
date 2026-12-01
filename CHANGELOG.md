@@ -26,6 +26,13 @@ All notable changes to NCMail are documented here. The format follows
   instead of at every start, recorded in a new `data_migrations` table.
 - The body index progress shown in search is cached for 30 seconds instead of counting every message on each search.
 - The request connection pool size can be set with `NCMAIL_DB_POOL` (default 20, up from the driver's 10).
+- Downloading or saving an attachment fetches only that attachment's MIME part from the mail server instead of the
+  whole message (up to 100 MB) and parsing it. Signed or encrypted mail, parts of attached messages, and any part that
+  does not come back as described still go through the full parse.
+- Opening a large message (over 2 MB) that is not cached yet fetches only its text and inline pictures; the other
+  attachments are listed from the server's message structure, with their size estimated, and downloaded when asked for.
+- The sanitised HTML of a message is kept, sealed, in the body cache, so opening it again skips the sanitiser (about
+  8 ms per 130 KB of HTML). A sanitiser change bumps its version and older copies are made again on the next open.
 
 ## [0.4.0] - 2026-11-30
 

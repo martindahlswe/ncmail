@@ -68,10 +68,24 @@ export function sanitizeEmailHtml(html: string, opts: { allowRemote?: boolean } 
   return { html: out, hasRemoteImages: hasRemoteImages || styleLoadsRemote(out) };
 }
 
+/**
+ * Bumped whenever sanitizeEmailHtml (or anything it uses) changes what it returns: the sanitised HTML kept with a cached body
+ * (see safeHtml) is only used while it carries this version, older copies are sanitised again when opened.
+ */
+export const SANITIZE_VERSION = 1;
+export interface SafeHtml { v: number; html: string; hasRemoteImages: boolean }
+/** The reader's sanitised HTML for a cached body (which is never signed or encrypted, so remote images are kept for the CSP to hold back). */
+export const safeHtml = (html: string): SafeHtml => ({ v: SANITIZE_VERSION, ...sanitizeEmailHtml(html, { allowRemote: true }) });
+
 /** Bumped when the cached headers gain something (v6: List-Post, read-receipt request); older bodies are fetched again. */
 export const HEADERS_VERSION = 6;
 
-export interface AttachmentMeta { idx: number; filename: string; contentType: string; size: number; inline: boolean }
+/**
+ * One attachment of a parsed message. `idx` is its place among mailparser's attachments (what the download URLs name);
+ * `part` its IMAP part number (mailparser numbers parts as the server does), so it can be fetched alone (parts.ts);
+ * `approx` marks a size estimated from the server's structure because the content was not downloaded.
+ */
+export interface AttachmentMeta { idx: number; filename: string; contentType: string; size: number; inline: boolean; part?: string; approx?: boolean }
 
 /** Parse a raw RFC822 source into what we cache: html (cid images inlined as data URIs), text, attachment list. */
 export async function parseSource(source: NodeJS.ReadableStream | Buffer) {
@@ -95,7 +109,7 @@ export async function parseSource(source: NodeJS.ReadableStream | Buffer) {
       }
     }
     if (/pkcs7-signature|pgp-signature/i.test(a.contentType)) inline = true; // the signature itself is not an attachment
-    attachments.push({ idx, filename: a.filename ?? `attachment-${idx + 1}`, contentType: a.contentType, size: a.size, inline });
+    attachments.push({ idx, filename: a.filename ?? `attachment-${idx + 1}`, contentType: a.contentType, size: a.size, inline, ...(a.partId ? { part: a.partId } : {}) });
   });
   const ct: any = p.headers.get("content-type");
   const secure = ct ? secureKindOf(`${ct.value}; ${Object.entries(ct.params ?? {}).map(([k, v]) => `${k}="${v}"`).join("; ")}`) : null;
