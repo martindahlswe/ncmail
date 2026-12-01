@@ -11,7 +11,8 @@ permissions:
 # Where the jobs run: the repository variable CI_RUNNER, as JSON (for example ["self-hosted","Linux","X64"]). Without it,
 # GitHub's ubuntu-24.04 (pinned: Playwright's browser builds only support some Ubuntu releases, and ubuntu-latest moves
 # without notice). A self-hosted runner is one persistent machine: jobs take turns on it, and each job removes the
-# containers it starts. Release and App Store always run on GitHub's machines (signing key, build provenance).
+# containers it starts. Release and App Store always run on GitHub's machines (signing key, build provenance), and so does
+# the secret scan.
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -213,7 +214,9 @@ jobs:
 
   secrets:
     name: Secret scan
-    runs-on: ${{ fromJSON(vars.CI_RUNNER || '"ubuntu-24.04"') }}
+    # always on GitHub's machines: the gitleaks action expects a fresh machine (it leaves files in /tmp that make the next run
+    # on a persistent self-hosted runner fail), and the scan needs nothing a self-hosted runner adds
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
