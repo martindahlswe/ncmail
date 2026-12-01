@@ -58,8 +58,11 @@ test("writes and sends a message", async ({ page }) => {
   const subject = `Browser test ${Date.now().toString(36)}`;
   await page.getByRole("button", { name: "New message" }).click();
   const to = page.getByRole("textbox", { name: "To" });
-  await to.fill("pat@example.net");
-  await to.press("Enter");
+  // the address must have become a recipient before going on (WebKit has lost the very first keystrokes into a fresh composer)
+  await expect(async () => {
+    if (!(await page.locator(".rcpt-chip").count())) { await to.fill("pat@example.net"); await to.press("Enter"); }
+    await expect(page.locator(".rcpt-chip", { hasText: "pat@example.net" })).toBeVisible({ timeout: 1000 });
+  }).toPass({ timeout: 10_000 });
   await page.getByRole("textbox", { name: "Subject" }).fill(subject);
   await page.locator(".ProseMirror").click();
   await page.keyboard.type("Hello from the browser tests.");
