@@ -1,21 +1,36 @@
 import { pool } from "./db.ts";
 import { loadAccount } from "./accounts.ts";
 import { withImap } from "./mail.ts";
-import { parseSource } from "./content.ts";
+import { parseSource, safeHtml, SANITIZE_VERSION, type SafeHtml } from "./content.ts";
 import { isSealed, seal, unseal } from "./crypto.ts";
 
-type Body = Awaited<ReturnType<typeof parseSource>>["cache"];
+/** A parsed body, with its HTML already sanitised for the reader (`safe`, see safeHtml; sanitising takes milliseconds per open). */
+type Body = Awaited<ReturnType<typeof parseSource>>["cache"] & { safe?: SafeHtml };
 
 /**
  * Cache a parsed message body (what the reader shows), so opening the message later is a database read.
  * The body is stored encrypted, bound to its message (see crypto.ts); only the parser version stays readable, so outdated
- * caches can be dropped in SQL.
+ * caches can be dropped in SQL. The sanitised HTML is kept with it, sealed the same way.
  */
 export async function storeBody(messageId: string, cache: Body) {
-  const sealed = seal("body", JSON.stringify(cache), String(messageId));
+  const body: Body = { ...cache, ...(cache.html ? { safe: cache.safe?.v === SANITIZE_VERSION ? cache.safe : safeHtml(cache.html) } : {}) };
+  const sealed = seal("body", JSON.stringify(body), String(messageId));
   await pool.query(
     `insert into message_bodies (message_id, headers, sealed) values ($1, $2, $3) on conflict (message_id) do nothing`,
     [messageId, JSON.stringify({ v: (cache.headers as any).v }), sealed]);
+  return body;
+}
+
+/**
+ * The sanitised HTML of a cached body. Made again (and stored again) when the copy is missing or from an older sanitiser.
+ * Mutates `body` so the caller sees the new copy.
+ */
+export async function safeHtmlOf(messageId: string, body: Body): Promise<SafeHtml | null> {
+  if (!body.html) return null;
+  if (body.safe?.v === SANITIZE_VERSION) return body.safe;
+  body.safe = safeHtml(body.html);
+  await pool.query("update message_bodies set sealed = $2 where message_id = $1", [messageId, seal("body", JSON.stringify(body), String(messageId))]).catch(() => {});
+  return body.safe;
 }
 
 /** A cached body, or undefined when there is none (or it cannot be read, for example after SECRET_KEY was lost). */

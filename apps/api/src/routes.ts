@@ -1,18 +1,20 @@
 import { contentDisposition } from "./disposition.ts";
 import { formatRecipient, parseRecipient } from "./recipients.ts";
 import type { FastifyInstance } from "fastify";
+import type { ImapFlow } from "imapflow";
 import { z } from "zod";
 import { pool } from "./db.ts";
 import { READABLE_SQL } from "./acl.ts";
 import { loadAccount } from "./accounts.ts";
 import { downloadRaw, withImap } from "./mail.ts";
 import { defaultSyncMonths, isQueued, isRetrying, isSyncing, loadOlder, syncAccount, syncFolder, syncStatus, withFolderFlags } from "./sync.ts";
-import { parseSource, sanitizeEmailHtml } from "./content.ts";
+import { parseSource, sanitizeEmailHtml, type AttachmentMeta } from "./content.ts";
 import { prepareMail, deliverPrepared } from "./send.ts";
 import { MAX_HTML } from "./inlineImages.ts";
 import { queueOutbox } from "./outbox.ts";
 import { attachmentInput, MAX_ATTACHMENTS } from "./uploads.ts";
-import { loadBody, storeBody } from "./bodies.ts";
+import { loadBody, safeHtmlOf, storeBody } from "./bodies.ts";
+import { downloadAttachments, LARGE_MESSAGE_BYTES, lightBody } from "./parts.ts";
 import { resolveIdentity } from "./identities.ts";
 import { deleteDraft } from "./drafts.ts";
 import { inspectSecure } from "./secure/protect.ts";
@@ -205,17 +207,36 @@ export async function mailRoutes(app: FastifyInstance) {
     });
   };
 
+  /** Run `fn` with the message's folder open on the mail server. */
+  const inFolder = async <T>(m: any, fn: (c: ImapFlow) => Promise<T>): Promise<T> => {
+    const cfg = await loadAccount(m.account_id);
+    return withImap(cfg.imap, async (c) => {
+      const lock = await c.getMailboxLock(m.folder_path);
+      try { return await fn(c); } finally { lock.release(); }
+    });
+  };
+
+  /**
+   * The parsed body of a message: the cached copy; else, for a large message, one put together from its text parts only
+   * (parts.ts); else the whole message, downloaded (`raw`) and parsed. Bodies of signed or encrypted mail are never cached.
+   */
+  const bodyOf = async (m: any): Promise<{ body: any; raw?: Buffer }> => {
+    const cached = await loadBody(m.id);
+    if (cached) return { body: cached };
+    if (Number(m.size) > LARGE_MESSAGE_BYTES) {
+      // a server that answers the part requests oddly is no reason to fail: the full download below still works
+      const light = await inFolder(m, (c) => lightBody(c, m.uid)).catch(() => undefined);
+      if (light) return { body: await storeBody(String(m.id), light) };
+    }
+    const raw = await fetchRaw(m);
+    const { cache } = await parseSource(raw);
+    return { body: (cache.headers as any).secure ? cache : await storeBody(String(m.id), cache), raw };
+  };
+
   app.get<{ Params: { id: string } }>("/api/messages/:id", async (req) => {
     const m = await loadMessage(req.params.id, req.owner);
-    let body: any = await loadBody(m.id);
+    let { body, raw } = await bodyOf(m);
     let security: SecurityInfo | undefined;
-    let raw: Buffer | undefined;
-    if (!body) {
-      raw = await fetchRaw(m);
-      const { cache } = await parseSource(raw);
-      if (!(cache.headers as any).secure) await storeBody(String(m.id), cache);
-      body = { html: cache.html, text: cache.text, attachments: cache.attachments, headers: cache.headers };
-    }
     if (body.headers?.secure) {
       // Signed or encrypted: never cached (what you see is the decrypted text, which must not be kept in the database)
       raw ??= await fetchRaw(m);
@@ -230,7 +251,8 @@ export async function mailRoutes(app: FastifyInstance) {
     }
     // S/MIME encryption alone does not protect integrity: without the sender's valid signature, no remote content is loaded
     const unverified = security?.encryption?.status === "decrypted" && security.encryption.authenticated === false;
-    const safe = body.html ? sanitizeEmailHtml(body.html, { allowRemote: !unverified }) : null;
+    // a cached body keeps its sanitised HTML (sanitising costs milliseconds per open); decrypted or signed content is never cached
+    const safe = security ? (body.html ? sanitizeEmailHtml(body.html, { allowRemote: !unverified }) : null) : await safeHtmlOf(String(m.id), body);
     const auth = body.headers?.auth ?? null;
     const fromDomain = String(m.from_addr ?? "").split("@")[1]?.toLowerCase() ?? "";
     const failedChecks = auth ? authWarnings(auth, fromDomain) : [];
@@ -248,7 +270,7 @@ export async function mailRoutes(app: FastifyInstance) {
       // whether "always show images from this sender" may apply to this message
       imagesTrustable: imagesTrustable({ folderSpecial: m.folder_special, authWarnings: failedChecks.length, unverified, authenticated: senderAuthenticated(auth, fromDomain) }),
       html: safe?.html ?? null, hasRemoteImages: !unverified && (safe?.hasRemoteImages ?? false), remoteBlocked: unverified && (safe?.hasRemoteImages ?? false),
-      text: body.text, attachments: (body.attachments as any[]).filter((a) => !a.inline),
+      text: body.text, attachments: (body.attachments as AttachmentMeta[]).filter((a) => !a.inline).map(({ part: _p, approx: _a, ...a }) => a),
       // the signer's certificate itself stays on the server; the client only needs to know it can be kept
       hasInvite: (body.attachments as any[]).some((a) => /calendar|ics/i.test(a.contentType) || /\.ics$/i.test(a.filename ?? "")),
       security: security ? { ...security, signature: security.signature ? { ...security.signature, signerData: undefined, canSave: !!security.signature.signerData } : undefined } : null,
@@ -290,13 +312,36 @@ export async function mailRoutes(app: FastifyInstance) {
     return { headers, source: text.length > LIMIT ? text.slice(0, LIMIT) : text, truncated: text.length > LIMIT, size: raw.length };
   });
 
+  /**
+   * Attachments of a message by idx, or "all" (every one that is not an inline picture). When the cached body says which MIME
+   * part each is, only those parts are downloaded (parts.ts); otherwise, for signed or encrypted mail, and whenever a part does
+   * not come back as the parse described it, the whole message is downloaded and parsed.
+   */
+  const attachmentsOf = async (m: any, owner: string, which: number | "all") => {
+    const { body, raw } = await bodyOf(m);
+    const metas = body.attachments as AttachmentMeta[];
+    const want = which === "all" ? metas.filter((a) => !a.inline) : metas[which] ? [metas[which]] : [];
+    if (!raw && !body.headers?.secure && want.length) {
+      const contents = await inFolder(m, (c) => downloadAttachments(c, m.uid, want)).catch((e) => { if (e?.statusCode) throw e; return undefined; });
+      if (contents) return want.map((a, i) => ({ idx: a.idx, filename: a.filename, contentType: a.contentType, content: contents[i]! }));
+    }
+    const source = raw ?? await fetchRaw(m);
+    let { parsed, cache } = await parseSource(source);
+    if ((cache.headers as any).secure) ({ parsed } = await parseSource((await inspectSecure(owner, source, 0, m.from_addr ?? "")).inner));
+    const meta = cache.attachments;
+    const idxs = which === "all" ? parsed.attachments.map((_, i) => i).filter((i) => !meta[i]?.inline) : [which];
+    return idxs.map((i) => {
+      const a = parsed.attachments[i];
+      if (!a) throw Object.assign(new Error("No such attachment"), { statusCode: 404 });
+      return { idx: i, filename: a.filename ?? `attachment-${i + 1}`, contentType: a.contentType, content: a.content };
+    });
+  };
+
   app.get<{ Params: { id: string; idx: string } }>("/api/messages/:id/attachments/:idx", async (req, reply) => {
     const m = await loadMessage(req.params.id, req.owner);
-    let { parsed, cache } = await parseSource(await fetchRaw(m));
-    if ((cache.headers as any).secure) ({ parsed } = await parseSource((await inspectSecure(req.owner, await fetchRaw(m), 0, m.from_addr ?? "")).inner));
-    const a = parsed.attachments[Number(req.params.idx)];
+    const [a] = await attachmentsOf(m, req.owner, Number(req.params.idx));
     if (!a) return reply.code(404).send({ error: "No such attachment" });
-    const name = a.filename ?? "attachment";
+    const name = a.filename;
     // Preview: only kinds that cannot run script in this page are shown inline (no SVG, HTML ...); everything else downloads.
     const previewable = /^(image\/(png|jpe?g|gif|webp|bmp|avif)|application\/pdf|text\/(plain|csv|markdown)|audio\/(mpeg|mp4|ogg|wav|webm)|video\/(mp4|webm|ogg))$/i.test(a.contentType.split(";")[0]!.trim());
     if ((req.query as any).inline === "1" && previewable) {
@@ -314,15 +359,9 @@ export async function mailRoutes(app: FastifyInstance) {
     const { folder } = z.object({ folder: z.string().default("/") }).parse(req.body);
     const l = await requireNcLink(req.owner);
     const m = await loadMessage(req.params.id, req.owner);
-    let { parsed, cache } = await parseSource(await fetchRaw(m));
-    if ((cache.headers as any).secure) ({ parsed } = await parseSource((await inspectSecure(req.owner, await fetchRaw(m), 0, m.from_addr ?? "")).inner));
-    const meta = cache.attachments as { idx: number; inline: boolean }[];
-    const want = req.params.idx === "all" ? parsed.attachments.map((_, i) => i).filter((i) => !meta[i]?.inline) : [Number(req.params.idx)];
     const saved: string[] = [];
-    for (const i of want) {
-      const a = parsed.attachments[i];
-      if (!a) throw Object.assign(new Error("No such attachment"), { statusCode: 404 });
-      saved.push(await putFile(l, folder, a.filename ?? `attachment-${i + 1}`, a.content, a.contentType));
+    for (const a of await attachmentsOf(m, req.owner, req.params.idx === "all" ? "all" : Number(req.params.idx))) {
+      saved.push(await putFile(l, folder, a.filename, a.content, a.contentType));
     }
     return { saved };
   });
