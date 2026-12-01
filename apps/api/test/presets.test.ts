@@ -10,7 +10,7 @@ import { testNextcloud } from "./handoff.ts";
 import { parseAutoconfig } from "../src/discover.ts";
 
 /** Mail servers set up by an administrator: offered to the user, enforced when locked, trusted even on a private network. */
-const U = user(37);
+const U = user(8); // its own mail user: test files run in parallel
 const ncs = testNextcloud();
 let locked: { url: string; stop: () => Promise<void> }, open: { url: string; stop: () => Promise<void> };
 let cookie = "", cookie2 = "";
