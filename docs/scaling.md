@@ -1,7 +1,7 @@
 # Big mailboxes and many users
 
 - The first sync of a folder brings in the last 24 months (Settings > account > Sync and search, or `NCMAIL_INITIAL_SYNC_MONTHS`; 0 = everything). Older mail stays on the server: **search still finds it** (it searches the server and adds the newest matches), the list ends with "Load 5,000 more", and "Load them all now" is in the settings.
-- Big imports run `NCMAIL_MAX_HEAVY_SYNCS` at a time (default 2); the rest wait and the folder says so. Turns are fair between users: while someone else waits, one user holds at most one slot. Older-mail searches run `NCMAIL_MAX_OLDER_SEARCHES` at a time (default 4).
+- Big imports run `NCMAIL_MAX_HEAVY_SYNCS` at a time (default 2); the rest wait and the folder says so. Turns are fair between users: while someone else waits, one user holds at most one slot. Older-mail searches run `NCMAIL_MAX_OLDER_SEARCHES` at a time (default 4), in the background of the search that asked; an account runs one at a time, and only for its newest search (one replaced while typing is dropped or stopped).
 - One service instance per database is the supported setup: it serves many users, and two instances on one database can work against each other (see [deployment.md](deployment.md#run-the-service)). Give that one instance more CPU and memory, and keep PostgreSQL on fast storage, rather than adding instances.
 
 ## Measured

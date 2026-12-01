@@ -33,6 +33,15 @@ All notable changes to NCMail are documented here. The format follows
   attachments are listed from the server's message structure, with their size estimated, and downloaded when asked for.
 - The sanitised HTML of a message is kept, sealed, in the body cache, so opening it again skips the sanitiser (about
   8 ms per 130 KB of HTML). A sanitiser change bumps its version and older copies are made again on the next open.
+- Search answers from the mail already loaded at once instead of waiting up to 10 seconds for the mail server to search
+  older mail. That search now runs in the background ("Looking for older mail on the server…"), and the results grow
+  when it is done. Only each account's newest search is sent to the server: one replaced while you type is dropped
+  or stopped, so typing no longer queues searches that hold up everyone else's. The same search within a minute does
+  not ask the server again. Server text search ("Search message text") still waits for it, as before.
+- Typing in the search box no longer redraws the folder list and the message list on every key; the folder tree and
+  message list redraw only when what they show changes.
+- A new search cancels the one still running, and the previous results stay on screen (dimmed, "Searching…") until
+  the new ones arrive, instead of blanking the list.
 
 ## [0.4.0] - 2026-11-30
 

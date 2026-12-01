@@ -58,8 +58,13 @@ describe("the first sync window", () => {
 
 describe("search covers all mail", () => {
   it("finds an older message by its subject without it having been loaded", async () => {
-    const r = await api<any>(`/accounts/${acct}/search?q=${encodeURIComponent("zebra")}&scope=all`);
+    const search = () => api<any>(`/accounts/${acct}/search?q=${encodeURIComponent("zebra")}&scope=all`);
+    // the answer comes from the mirror right away; the server is asked in the background, and asking again shows what it added
+    const first = await search();
+    if (first.pulling) expect(first.items).toEqual([]);
+    const r = await waitFor(async () => { const x = await search(); return !x.pulling && x.items.length ? x : false; }, { what: "older matches" });
     expect(r.items.map((i: any) => i.subject)).toEqual(["old zebra report"]);
+    expect(r.notes).toEqual([]);
     // only the match is brought in (the background sync may already have counted it): the rest stays on the server
     expect((await folder(inbox)).olderOnServer).toBeGreaterThanOrEqual(9);
   });
