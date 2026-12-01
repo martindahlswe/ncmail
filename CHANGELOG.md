@@ -58,8 +58,8 @@ All notable changes to NCMail are documented here. The format follows
   when it is an inbox the push (IDLE) connection keeps up to date. Refresh and Try again still always sync.
 - New mail pushed by the server is synced on the push connection itself, which is signed in already, instead of on a
   pooled connection that has usually closed by then and has to connect and sign in again. A sync that reopens a folder
-  leaves it with UNSELECT where the server has it, not CLOSE, which also removed messages marked deleted by another
-  connection that was about to move or delete them itself.
+  leaves it with UNSELECT where the server has it (and reopens it read-only where it does not), never CLOSE, which also
+  removed messages marked deleted by another connection that was about to move or delete them itself.
 - The message list polls only while live updates are down, and not at all while the tab is hidden (it reloads once
   when the tab is shown again). A burst of change events reloads the open list once, and the list no longer reloads
   the folder list itself when the same event already does.

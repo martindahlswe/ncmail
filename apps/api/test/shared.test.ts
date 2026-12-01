@@ -136,15 +136,15 @@ describe("public folders", { timeout: 150_000 }, () => {
  * every SELECT and STATUS with [SERVERBUG].
  */
 describe("a shared folder the server lists but will not open", { timeout: 150_000 }, () => {
-  const OWNER2 = user(40), VIEWER = user(39);
+  const OWNER2 = user(41), VIEWER = user(42), O2 = OWNER2.split("@")[0]; // users of their own: test files run in parallel (39 and 40 belong to other files)
   let viewer: Acct;
   const onDisk = (cmd: string) => execFileSync("docker", ["exec", "ncmail-test-dovecot-1", "sh", "-c", cmd]);
-  const brokenCur = (box: string) => `/srv/vmail/u40/Maildir/.${box}/cur`;
+  const brokenCur = (box: string) => `/srv/vmail/${O2}/Maildir/.${box}/cur`;
   /** Unreadable messages and no index to answer from: Dovecot still lists the folder but refuses SELECT and STATUS. */
   // (a folder never opened may not have its cur directory yet: it is made, as Dovecot would, before being locked)
   // the messages are made unreadable first and the index removed after: in the other order a background sync in between
   // could let Dovecot rebuild the index from the still-readable messages, and the folder would look healthy for good
-  const breakBox = (...boxes: string[]) => onDisk(boxes.map((b) => `mkdir -p ${brokenCur(b)} && chown vmail:vmail ${brokenCur(b)} && chmod 000 ${brokenCur(b)} && rm -f /srv/vmail/u40/Maildir/.${b}/dovecot.index*`).join(" && "));
+  const breakBox = (...boxes: string[]) => onDisk(boxes.map((b) => `mkdir -p ${brokenCur(b)} && chown vmail:vmail ${brokenCur(b)} && chmod 000 ${brokenCur(b)} && rm -f /srv/vmail/${O2}/Maildir/.${b}/dovecot.index*`).join(" && "));
 
   beforeAll(async () => {
     await resetMailbox(OWNER2); await resetMailbox(VIEWER);
@@ -152,8 +152,8 @@ describe("a shared folder the server lists but will not open", { timeout: 150_00
     await deliver(OWNER2, "Kept", { subject: "Already mirrored", text: "stays" });
     await imap(OWNER2, async (c) => { await setAcl(c, "Empty", VIEWER, "lrs"); await setAcl(c, "Kept", VIEWER, "lrs"); });
     viewer = await addAccount(VIEWER);
-    await until(viewer, (fs) => fs.some((f) => f.path === "Shared/u40/Empty") && fs.find((f) => f.path === "Shared/u40/Kept"), "both shared folders listed");
-    const kept = (await viewer.folders()).find((f: any) => f.path === "Shared/u40/Kept");
+    await until(viewer, (fs) => fs.some((f) => f.path === `Shared/${O2}/Empty`) && fs.find((f) => f.path === `Shared/${O2}/Kept`), "both shared folders listed");
+    const kept = (await viewer.folders()).find((f: any) => f.path === `Shared/${O2}/Kept`);
     await syncFolder(kept.id);
     await waitFor(async () => (await messages(kept.id)).length === 1 || undefined, { what: "Kept mirrored" });
   }, 90_000);
@@ -165,22 +165,22 @@ describe("a shared folder the server lists but will not open", { timeout: 150_00
 
   it("leaves it out of the folder list while it holds no mail, and brings it back once it opens", async () => {
     breakBox("Empty");
-    await until(viewer, (fs) => !fs.some((f) => f.path === "Shared/u40/Empty") || undefined, "the broken empty folder hidden");
+    await until(viewer, (fs) => !fs.some((f) => f.path === `Shared/${O2}/Empty`) || undefined, "the broken empty folder hidden");
     onDisk(`chmod 700 ${brokenCur("Empty")}`);
-    await until(viewer, (fs) => fs.some((f) => f.path === "Shared/u40/Empty") || undefined, "the folder back once it opens");
+    await until(viewer, (fs) => fs.some((f) => f.path === `Shared/${O2}/Empty`) || undefined, "the folder back once it opens");
   });
 
   it("keeps showing one whose mail is already mirrored", async () => {
     breakBox("Kept", "Empty");
     // once the empty one is hidden, the same checks have run on Kept
-    await until(viewer, (fs) => !fs.some((f) => f.path === "Shared/u40/Empty") || undefined, "the broken empty folder hidden");
-    const kept = (await viewer.folders()).find((f: any) => f.path === "Shared/u40/Kept");
+    await until(viewer, (fs) => !fs.some((f) => f.path === `Shared/${O2}/Empty`) || undefined, "the broken empty folder hidden");
+    const kept = (await viewer.folders()).find((f: any) => f.path === `Shared/${O2}/Kept`);
     expect(kept).toBeTruthy();
     expect((await messages(kept.id)).map((m: any) => m.subject)).toEqual(["Already mirrored"]);
     // opening it shows why, in words (not imapflow's "Command failed")
     await syncFolder(kept.id).catch(() => {});
     // under load the sync may still be running when the helper returns: wait for its error to be recorded
-    const err = await waitFor(async () => (await viewer.folders()).find((f: any) => f.path === "Shared/u40/Kept")?.syncError, { what: "the folder's error", timeout: 30_000 });
+    const err = await waitFor(async () => (await viewer.folders()).find((f: any) => f.path === `Shared/${O2}/Kept`)?.syncError, { what: "the folder's error", timeout: 30_000 });
     expect(err).toMatch(/internal error with this folder/);
     expect(err).not.toMatch(/Command failed/);
     onDisk(`chmod 700 ${brokenCur("Kept")} ${brokenCur("Empty")}`);
