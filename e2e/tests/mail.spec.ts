@@ -58,8 +58,11 @@ test("writes and sends a message", async ({ page }) => {
   const subject = `Browser test ${Date.now().toString(36)}`;
   await page.getByRole("button", { name: "New message" }).click();
   const to = page.getByRole("textbox", { name: "To" });
-  await to.fill("pat@example.net");
-  await to.press("Enter");
+  // the address must have become a recipient before going on (WebKit has lost the very first keystrokes into a fresh composer)
+  await expect(async () => {
+    if (!(await page.locator(".rcpt-chip").count())) { await to.fill("pat@example.net"); await to.press("Enter"); }
+    await expect(page.locator(".rcpt-chip", { hasText: "pat@example.net" })).toBeVisible({ timeout: 1000 });
+  }).toPass({ timeout: 10_000 });
   await page.getByRole("textbox", { name: "Subject" }).fill(subject);
   await page.locator(".ProseMirror").click();
   await page.keyboard.type("Hello from the browser tests.");
@@ -69,6 +72,57 @@ test("writes and sends a message", async ({ page }) => {
     const r = await (await fetch(`${MAILPIT}/api/v1/search?query=${encodeURIComponent(`subject:"${subject}"`)}`)).json() as { messages: { To: { Address: string }[] }[] };
     return r.messages?.[0]?.To?.[0]?.Address ?? null;
   }, { timeout: 20_000 }).toBe("pat@example.net");
+});
+
+async function drafts() {
+  const [acct] = await api<{ id: string }[]>("/accounts");
+  const folder = (await api<any[]>(`/accounts/${acct!.id}/folders`)).find((f) => f.specialUse === "\\Drafts");
+  return { account: acct!.id, items: (await api<{ items: any[] }>(`/folders/${folder.id}/messages?threads=0`)).items };
+}
+async function startDraft(page: Page, subject: string) {
+  await page.getByRole("button", { name: "New message" }).click();
+  const composer = page.getByRole("dialog", { name: "New message" });
+  await composer.getByRole("textbox", { name: "Subject" }).fill(subject);
+  await composer.locator(".ProseMirror").click();
+  await page.keyboard.type("Not finished yet.");
+  return composer;
+}
+
+test("closes an untouched message without asking", async ({ page }) => {
+  await page.getByRole("button", { name: "New message" }).click();
+  await expect(page.getByRole("dialog", { name: "New message" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog", { name: "New message" })).toHaveCount(0);
+  await expect(page.getByRole("dialog", { name: "Save this draft?" })).toHaveCount(0);
+});
+
+test("asks on closing a written message, and Discard leaves no draft", async ({ page }) => {
+  const subject = `Discarded draft ${Date.now().toString(36)}`;
+  const composer = await startDraft(page, subject);
+  await expect(composer.getByText(/^Draft saved/)).toBeVisible({ timeout: 15_000 }); // autosave made a copy on the server
+  await page.keyboard.press("Escape");
+  const ask = page.getByRole("dialog", { name: "Save this draft?" });
+  await expect(ask).toBeVisible();
+  // Esc in the question only closes the question
+  await page.keyboard.press("Escape");
+  await expect(ask).toHaveCount(0);
+  await expect(composer).toBeVisible();
+  await composer.getByRole("button", { name: "Close", exact: true }).click();
+  await ask.getByRole("button", { name: "Discard" }).click();
+  await expect(composer).toHaveCount(0);
+  await page.waitForTimeout(1500);
+  await expect.poll(async () => (await drafts()).items.some((m) => m.subject === subject)).toBe(false);
+});
+
+test("Save draft on closing keeps the message in Drafts", async ({ page }) => {
+  const subject = `Kept draft ${Date.now().toString(36)}`;
+  const composer = await startDraft(page, subject);
+  await page.keyboard.press("Escape");
+  await page.getByRole("dialog", { name: "Save this draft?" }).getByRole("button", { name: "Save draft" }).click();
+  await expect(composer).toHaveCount(0);
+  await expect.poll(async () => (await drafts()).items.some((m) => m.subject === subject), { timeout: 15_000 }).toBe(true);
+  const d = await drafts();
+  for (const m of d.items.filter((m) => m.subject === subject)) await fetch(`${API}/accounts/${d.account}/drafts/${m.uid}`, { method: "DELETE" });
 });
 
 test("deletes a message and brings it back with Undo", async ({ page }) => {
