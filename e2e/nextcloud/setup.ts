@@ -23,6 +23,12 @@ export default async function setup(_: FullConfig) {
     if (Date.now() - t0 > 360_000) { console.error(docker("logs", "--tail", "60", CONTAINER)); throw new Error(`Nextcloud ${NC_VERSION} did not finish installing`); }
     await sleep(2000);
   }
+  // occ answers before the web server does: wait until Nextcloud is served over HTTP too (connections are reset until then)
+  for (;;) {
+    try { const r = await fetch(`${NC_URL}/status.php`); if (r.ok && (await r.json()).installed) break; } catch { /* not serving yet */ }
+    if (Date.now() - t0 > 360_000) { console.error(docker("logs", "--tail", "60", CONTAINER)); throw new Error(`Nextcloud ${NC_VERSION} is installed but not served at ${NC_URL}`); }
+    await sleep(1000);
+  }
   console.log(`[nextcloud] installed: ${JSON.parse(occ("status", "--output=json")).versionstring}`);
   occ("config:system:set", "allow_local_remote_servers", "--type=boolean", "--value=true");
   for (const app of ["firstrunwizard", "nextcloud_announcements", "recommendations", "dashboard"]) { try { occ("app:disable", app); } catch { /* not installed */ } }
