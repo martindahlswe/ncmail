@@ -6,6 +6,12 @@ All notable changes to NCMail are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+- The service no longer opens more IMAP connections at once for one mail login than the server allows (Dovecot: 10,
+  Gmail: 15). Under load, syncs, previews and calendar checks could overlap and have their logins refused, which failed
+  whatever asked for them. Pooled connections are now capped per login (`NCMAIL_IMAP_MAX_CONNECTIONS`, default 6);
+  past the cap a request waits for a connection to come free.
+
 ### Changed
 - Closing the composer (Esc, the X or a click outside) no longer saves the draft silently: it asks whether to save it,
   discard it or keep writing. A message you did not change closes without asking. Discarding a draft you reopened puts
