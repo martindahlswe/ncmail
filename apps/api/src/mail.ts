@@ -124,27 +124,41 @@ const closeQuietly = (c: ImapFlow) => c.logout().catch(() => c.close());
 const LOST = new Set(["NoConnection", "EConnectionClosed", "StateLogout", "ECONNRESET", "EPIPE"]);
 export const isConnectionLost = (e: any) => LOST.has(e?.code);
 
+// Mail servers refuse logins past a per-user limit (Dovecot: 10 per user and address, Gmail: 15), and the refused ones fail
+// whatever asked for them. Pooled connections per login are capped below that: past the cap a request waits for one to be
+// handed back. The cap is soft: after SLOT_WAIT_MS it opens one anyway, so work that holds a connection while it asks for
+// another can never wait forever.
+const MAX_CONNECTIONS = () => Number(process.env.NCMAIL_IMAP_MAX_CONNECTIONS) || 6;
+const SLOT_WAIT_MS = 10_000;
+const openCount = new Map<string, number>();
+const slotWaiters = new Map<string, (() => void)[]>();
+const wakeOne = (key: string) => slotWaiters.get(key)?.shift()?.();
+const waitForSlot = (key: string, ms: number) => new Promise<void>((resolve) => {
+  const list = slotWaiters.get(key) ?? [];
+  const done = () => { clearTimeout(t); const i = list.indexOf(done); if (i >= 0) list.splice(i, 1); resolve(); };
+  const t = setTimeout(done, ms);
+  list.push(done); slotWaiters.set(key, list);
+});
+
 export async function withImap<T>(cfg: ServerConfig, fn: (c: ImapFlow) => Promise<T>, opts: { fresh?: boolean } = {}): Promise<T> {
   const key = poolKey(cfg);
-  const idle = opts.fresh ? [] : idlePool.get(key) ?? [];
   let c: ImapFlow | undefined;
-  for (let p = idle.pop(); p; p = idle.pop()) {
-    clearTimeout(p.timer);
-    if (!p.c.usable || Date.now() - (born.get(p.c) ?? 0) > MAX_AGE_MS()) { closeQuietly(p.c); continue; }
-    try {
-      // NOOP (about 1 ms) proves the connection still works: servers and firewalls drop quiet connections without telling
-      // the client, and the next command would fail. With a mailbox open it also brings the session's view of it up to date
-      // (the server only reports changes when a command runs, so a message added elsewhere would be unknown to it).
-      await p.c.noop();
-      if (!p.c.usable) throw new Error("closed");
-      c = p.c;
-      break;
-    } catch { p.c.close(); }
+  for (const deadline = Date.now() + SLOT_WAIT_MS; ;) {
+    c = opts.fresh ? undefined : await takeIdle(key);
+    if (c || (openCount.get(key) ?? 0) < MAX_CONNECTIONS() || Date.now() >= deadline) break;
+    await waitForSlot(key, deadline - Date.now());
   }
   if (!c) {
-    c = imapClient(cfg, await guardedLookup(cfg.host, "mail server", undefined, { kind: "imap", port: cfg.port }));
-    c.on("error", () => {});
-    await c.connect();
+    // the slot is taken before anything is awaited, or requests arriving together would all see room for themselves
+    openCount.set(key, (openCount.get(key) ?? 0) + 1);
+    let released = false;
+    const release = () => { if (released) return; released = true; openCount.set(key, Math.max(0, (openCount.get(key) ?? 1) - 1)); wakeOne(key); };
+    try {
+      c = imapClient(cfg, await guardedLookup(cfg.host, "mail server", undefined, { kind: "imap", port: cfg.port }));
+      c.on("error", () => {});
+      c.once("close", release);
+      await c.connect();
+    } catch (e) { release(); c?.close(); throw e; }
     born.set(c, Date.now());
   }
   let healthy = true;
@@ -163,10 +177,29 @@ export async function withImap<T>(cfg: ServerConfig, fn: (c: ImapFlow) => Promis
       c.once("close", () => { clearTimeout(entry.timer); const i = list.indexOf(entry); if (i >= 0) list.splice(i, 1); });
       list.push(entry);
       idlePool.set(key, list);
+      wakeOne(key); // someone waiting can take it
     } else {
-      closeQuietly(c);
+      closeQuietly(c); // its "close" wakes a waiter
     }
   }
+}
+
+/** A warm connection from the pool that still works, or undefined. */
+async function takeIdle(key: string): Promise<ImapFlow | undefined> {
+  const idle = idlePool.get(key) ?? [];
+  for (let p = idle.pop(); p; p = idle.pop()) {
+    clearTimeout(p.timer);
+    if (!p.c.usable || Date.now() - (born.get(p.c) ?? 0) > MAX_AGE_MS()) { closeQuietly(p.c); continue; }
+    try {
+      // NOOP (about 1 ms) proves the connection still works: servers and firewalls drop quiet connections without telling
+      // the client, and the next command would fail. With a mailbox open it also brings the session's view of it up to date
+      // (the server only reports changes when a command runs, so a message added elsewhere would be unknown to it).
+      await p.c.noop();
+      if (!p.c.usable) throw new Error("closed");
+      return p.c;
+    } catch { p.c.close(); }
+  }
+  return undefined;
 }
 
 /**

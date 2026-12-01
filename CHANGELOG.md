@@ -6,6 +6,12 @@ All notable changes to NCMail are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+- The service no longer opens more IMAP connections at once for one mail login than the server allows (Dovecot: 10,
+  Gmail: 15). Under load, syncs, previews and calendar checks could overlap and have their logins refused, which failed
+  whatever asked for them. Pooled connections are now capped per login (`NCMAIL_IMAP_MAX_CONNECTIONS`, default 6);
+  past the cap a request waits for a connection to come free.
+
 ### Changed
 - Closing the composer (Esc, the X or a click outside) no longer saves the draft silently: it asks whether to save it,
   discard it or keep writing. A message you did not change closes without asking. Discarding a draft you reopened puts
@@ -58,8 +64,8 @@ All notable changes to NCMail are documented here. The format follows
   when it is an inbox the push (IDLE) connection keeps up to date. Refresh and Try again still always sync.
 - New mail pushed by the server is synced on the push connection itself, which is signed in already, instead of on a
   pooled connection that has usually closed by then and has to connect and sign in again. A sync that reopens a folder
-  leaves it with UNSELECT where the server has it, not CLOSE, which also removed messages marked deleted by another
-  connection that was about to move or delete them itself.
+  leaves it with UNSELECT where the server has it (and reopens it read-only where it does not), never CLOSE, which also
+  removed messages marked deleted by another connection that was about to move or delete them itself.
 - The message list polls only while live updates are down, and not at all while the tab is hidden (it reloads once
   when the tab is shown again). A burst of change events reloads the open list once, and the list no longer reloads
   the folder list itself when the same event already does.

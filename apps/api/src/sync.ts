@@ -257,7 +257,14 @@ const FINAL_ANALYZE = 1000;      // ...and again at the end of any sync that add
  * marked \Deleted, which could remove a message another connection has just marked, before that one finishes its move or
  * delete; the IDLE connection syncs right after such a flag change.)
  */
-const deselect = (client: ImapFlow) => (client as any).run("CLOSE", { unselect: true }).catch(() => {}) as Promise<unknown>;
+export async function deselect(client: ImapFlow) {
+  const box = client.mailbox as any;
+  if (!box) return;
+  if (client.capabilities.has("UNSELECT")) { await (client as any).run("CLOSE", { unselect: true }).catch(() => {}); return; }
+  // Without UNSELECT, CLOSE would be the expunge this avoids: opening the same mailbox again read-only (EXAMINE) brings its
+  // counts up to date and removes nothing (selecting a mailbox leaves the previous one without expunging it).
+  await client.mailboxOpen(box.path, { readOnly: true }).catch(() => {});
+}
 
 async function syncFolderWith(client: ImapFlow, f: FolderRow) {
   // A pooled connection may still have this mailbox selected from an earlier use. An idle IMAP connection is not told about

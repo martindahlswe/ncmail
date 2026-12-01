@@ -1,4 +1,5 @@
 import { beforeAll, describe, expect, it } from "vitest";
+import { deselect } from "../src/sync.ts";
 
 // crypto.ts reads the key lazily; set it before the first use.
 process.env.SECRET_KEY = Buffer.alloc(32, 9).toString("base64");
@@ -1430,5 +1431,26 @@ describe("second security review", async () => {
       const r = await probe("smtp", { host: "127.0.0.1", port: (srv.address() as any).port, security: "none" });
       expect(r).toMatchObject({ ok: false, message: expect.stringMatching(/far more than/) });
     } finally { srv.close(); }
+  });
+});
+
+describe("leaving a mailbox without expunging it", () => {
+  const fake = (caps: string[]) => {
+    const calls: string[] = [];
+    return { calls, client: {
+      mailbox: { path: "INBOX" }, capabilities: new Map(caps.map((c) => [c, true])),
+      run: async (cmd: string, o: any) => { calls.push(`${cmd}${o?.unselect ? ":unselect" : ""}`); },
+      mailboxOpen: async (path: string, o: any) => { calls.push(`open ${path}${o?.readOnly ? " read-only" : ""}`); },
+    } as any };
+  };
+  it("uses UNSELECT where the server has it", async () => {
+    const f = fake(["IMAP4rev1", "UNSELECT"]);
+    await deselect(f.client);
+    expect(f.calls).toEqual(["CLOSE:unselect"]);
+  });
+  it("never sends CLOSE (which expunges) to a server without UNSELECT: it reopens the mailbox read-only instead", async () => {
+    const f = fake(["IMAP4rev1"]);
+    await deselect(f.client);
+    expect(f.calls).toEqual(["open INBOX read-only"]);
   });
 });
