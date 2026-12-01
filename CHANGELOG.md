@@ -6,6 +6,11 @@ All notable changes to NCMail are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+- Mail inside Nextcloud could stay on its loading screen and then say the session had ended: since 0.5.0 the frame can
+  be ready before Nextcloud's page listens for it, and its first request for a sign-in token was lost. It now asks again
+  every second until Nextcloud answers.
+
 ## [0.5.0] - 2026-12-01
 
 ### Fixed
