@@ -9,15 +9,24 @@
 	const csrf = () => document.head.dataset.requesttoken || ''
 	const send = (msg) => frame.contentWindow && frame.contentWindow.postMessage(msg, origin)
 
-	async function sendToken() {
+	const fetchToken = async () => {
 		try {
 			const r = await fetch(wrap.dataset.tokenUrl, { headers: { requesttoken: csrf(), 'OCS-APIRequest': 'true' }, credentials: 'same-origin' })
-			if (!r.ok) throw new Error(String(r.status))
-			const j = await r.json()
-			send({ type: 'ncmail:token', token: j.token })
-		} catch (e) {
-			send({ type: 'ncmail:no-session' }) // the Nextcloud session has ended: Mail ends with it
-		}
+			return r.ok ? (await r.json()).token || null : null
+		} catch (e) { return null }
+	}
+	// The frame's first hello needs a token: ask for it now, while the frame is still loading, instead of after it asks. It stays in
+	// this page and is only ever posted to the frame (at the Mail origin, below) once that says hello. A token lasts a minute and is
+	// usable once, so this one is used for one answer only, and only while it is less than half a minute old.
+	let early = { at: Date.now(), token: fetchToken() }
+	const fresh = (e) => Date.now() - e.at < 30000
+	async function sendToken() {
+		const e = early
+		early = null
+		let token = e && fresh(e) ? await e.token : null
+		if (token && !fresh(e)) token = null
+		if (!token) token = await fetchToken()
+		send(token ? { type: 'ncmail:token', token } : { type: 'ncmail:no-session' }) // no token: the Nextcloud session has ended, Mail ends with it
 	}
 	function sendTheme() {
 		const themes = (document.body.dataset.themes || '').split(',')
