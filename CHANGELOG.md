@@ -42,6 +42,15 @@ All notable changes to NCMail are documented here. The format follows
   message list redraw only when what they show changes.
 - A new search cancels the one still running, and the previous results stay on screen (dimmed, "Searching…") until
   the new ones arrive, instead of blanking the list.
+- Scrolling the message list redraws only the rows that come into view, not the whole list, the toolbar and the open
+  message, and no longer draws synchronously inside each scroll event.
+- The background refresh (every 30 seconds and on every change event) keeps the list as it is when nothing changed,
+  and redraws only the rows that did.
+- Typing in the composer no longer reconfigures the editor and copies the whole message into the composer on every
+  key; the text is read when it is needed (autosave, send, close).
+- Dates in the list and folder lists for "Move to" are formatted and sorted with formatters made once, instead of new
+  ones for every row and comparison.
+- Messages without links skip the phishing-link check, which parsed the whole body.
 
 ## [0.4.0] - 2026-11-30
 
