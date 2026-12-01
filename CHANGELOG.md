@@ -6,6 +6,14 @@ All notable changes to NCMail are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+- Closing the composer (Esc, the X or a click outside) no longer saves the draft silently: it asks whether to save it,
+  discard it or keep writing. A message you did not change closes without asking. Discarding a draft you reopened puts
+  it back as it was last saved.
+
+### Added
+- A **Save draft** button in the composer saves the message now and keeps it open.
+
 ### Performance
 - Nextcloud's global search, and the `to:` and `cc:` search operators, narrow the candidates through the search index
   instead of reading every message (about 0.5 s down to a few ms at 70,000 messages; results are unchanged).
