@@ -8,6 +8,10 @@ on:
 permissions:
   contents: read
 
+# Where the jobs run: the repository variable CI_RUNNER, as JSON (for example ["self-hosted","Linux","X64"]). Without it,
+# GitHub's ubuntu-24.04 (pinned: Playwright's browser builds only support some Ubuntu releases, and ubuntu-latest moves
+# without notice). A self-hosted runner is one persistent machine: jobs take turns on it, and each job removes the
+# containers it starts. Release and App Store always run on GitHub's machines (signing key, build provenance).
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -15,7 +19,7 @@ concurrency:
 jobs:
   checks:
     name: Typecheck, audit and tests
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.CI_RUNNER || '"ubuntu-24.04"') }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -44,8 +48,7 @@ jobs:
 
   browser:
     name: Browser tests (Chromium, Firefox, WebKit)
-    # pinned: Playwright's browser builds only support some Ubuntu releases, and ubuntu-latest moves without notice
-    runs-on: ubuntu-24.04
+    runs-on: ${{ fromJSON(vars.CI_RUNNER || '"ubuntu-24.04"') }}
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -77,8 +80,7 @@ jobs:
 
   nextcloud:
     name: Nextcloud ${{ matrix.nextcloud }}
-    # pinned: Playwright's browser builds only support some Ubuntu releases
-    runs-on: ubuntu-24.04
+    runs-on: ${{ fromJSON(vars.CI_RUNNER || '"ubuntu-24.04"') }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -121,7 +123,7 @@ jobs:
 
   upgrade:
     name: Upgrade from the previous release
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.CI_RUNNER || '"ubuntu-24.04"') }}
     timeout-minutes: 20
     permissions:
       contents: read
@@ -151,7 +153,7 @@ jobs:
 
   nextcloud-app:
     name: Nextcloud app
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.CI_RUNNER || '"ubuntu-24.04"') }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -161,7 +163,10 @@ jobs:
         with:
           node-version-file: .nvmrc
       - name: PHP syntax check
-        run: find integration/nextcloud-app -name '*.php' -print0 | xargs -0 -n1 php -l
+        run: |
+          # GitHub's machines have PHP; a self-hosted runner may not, so the official PHP image checks it there
+          if command -v php >/dev/null; then php=(php); else php=(docker run --rm -v "$PWD:/w:ro" -w /w php:8.4-cli@sha256:150f2510d8d74a01a9dffa2fcaf1ec59050b9b8d6cf5c29ffa32b668f4fa0f01 php); fi
+          find integration/nextcloud-app -name '*.php' -print0 | xargs -0 -n1 "${php[@]}" -l
       - name: info.xml is valid for the App Store
         run: |
           command -v xmllint >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq libxml2-utils; }
@@ -176,7 +181,7 @@ jobs:
 
   image:
     name: Container image
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.CI_RUNNER || '"ubuntu-24.04"') }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -192,19 +197,23 @@ jobs:
           cache-to: type=gha,mode=max
       - name: Start it and check it answers
         run: |
-          docker network create ci
+          docker rm -f ncmail-ci-app ncmail-ci-db 2>/dev/null || true; docker network rm ncmail-ci 2>/dev/null || true # a run that was cut short
+          docker network create ncmail-ci
           # same image as testing/docker-compose.yml, where Dependabot keeps the digest current
-          docker run -d --network ci --name db -e POSTGRES_PASSWORD=ncmail -e POSTGRES_USER=ncmail -e POSTGRES_DB=ncmail postgres:17@sha256:87c8b42f423b45d5247e6aa8fdb2e7762fec164c68a50fe3eb07e7bfcaf4dbcf
-          until docker exec db pg_isready -U ncmail -d ncmail; do sleep 1; done
-          docker run -d --network ci --name app -p 4000:4000 \
-            -e DATABASE_URL=postgres://ncmail:ncmail@db:5432/ncmail -e SECRET_KEY="$(openssl rand -base64 32)" -e NCMAIL_AUTH=off ncmail:ci
+          docker run -d --network ncmail-ci --name ncmail-ci-db -e POSTGRES_PASSWORD=ncmail -e POSTGRES_USER=ncmail -e POSTGRES_DB=ncmail postgres:17@sha256:87c8b42f423b45d5247e6aa8fdb2e7762fec164c68a50fe3eb07e7bfcaf4dbcf
+          until docker exec ncmail-ci-db pg_isready -U ncmail -d ncmail; do sleep 1; done
+          docker run -d --network ncmail-ci --name ncmail-ci-app -p 127.0.0.1:4000:4000 \
+            -e DATABASE_URL=postgres://ncmail:ncmail@ncmail-ci-db:5432/ncmail -e SECRET_KEY="$(openssl rand -base64 32)" -e NCMAIL_AUTH=off ncmail:ci
           for i in $(seq 1 40); do curl -fs http://127.0.0.1:4000/api/health && exit 0; sleep 2; done
-          docker logs app
+          docker logs ncmail-ci-app
           exit 1
+      - name: Remove its containers
+        if: always()
+        run: docker rm -f ncmail-ci-app ncmail-ci-db 2>/dev/null; docker network rm ncmail-ci 2>/dev/null || true
 
   secrets:
     name: Secret scan
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.CI_RUNNER || '"ubuntu-24.04"') }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
