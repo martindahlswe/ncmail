@@ -38,8 +38,10 @@ export async function waitFor<T>(fn: () => Promise<T | false | undefined | null>
 export async function imap<T>(u: string, fn: (c: ImapFlow) => Promise<T>): Promise<T> {
   const c = new ImapFlow({ host: IMAP_HOST, port: IMAP_PORT, secure: false, doSTARTTLS: false, auth: { user: u, pass: TEST_PASSWORD }, logger: false });
   c.on("error", () => {});
-  await c.connect();
-  try { return await fn(c); } finally { await c.logout().catch(() => {}); }
+  // imapflow says only "Command failed": add what the server answered and to which command, so a failure says why
+  const explain = (e: any) => { if (e?.responseText) e.message = `${e.message}: ${e.responseText} (${String(e.executedCommand ?? "").slice(0, 80)})`; return e; };
+  try { await c.connect(); } catch (e) { throw explain(e); }
+  try { return await fn(c); } catch (e) { throw explain(e); } finally { await c.logout().catch(() => {}); }
 }
 
 const SPECIAL = new Set(["INBOX", "Drafts", "Sent", "Trash", "Junk", "Archive"]);
