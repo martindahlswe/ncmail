@@ -29,6 +29,14 @@ test("Mail in the menu opens the app, signed in as the Nextcloud user", async ({
   expect(me).toMatchObject({ authRequired: true, user: ADMIN.user });
 });
 
+test("signs in even when Nextcloud's script runs after the frame is ready", async ({ page }) => {
+  // the frame is in the page itself and can say hello before Nextcloud's (deferred) script listens: it must ask again
+  await page.route("**/custom_apps/ncmail/js/embed.js*", async (route) => { await new Promise((r) => setTimeout(r, 2500)); await route.continue(); });
+  await signIn(page);
+  await page.goto("/apps/ncmail/");
+  await expect(addAccount(page)).toBeVisible({ timeout: 30_000 });
+});
+
 test("the admin Mail page talks to the service through signed calls", async ({ page }) => {
   await signIn(page);
   await page.goto("/settings/admin/ncmail");
