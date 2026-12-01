@@ -1,4 +1,3 @@
-import { EventEmitter } from "node:events";
 import type { FastifyInstance } from "fastify";
 import { ownerOf } from "./auth.ts";
 
@@ -7,9 +6,25 @@ export type ServerEvent = { type: "sync"; accountId: string; folderId?: string }
   /** The older-mail pull of this search is done: ask again for the added matches and its notes. */
   | { type: "search"; accountId: string; q: string; folderId?: string; text: boolean }
 
-const bus = new EventEmitter();
-bus.setMaxListeners(200);
-export const publish = (e: ServerEvent) => bus.emit("event", e);
+/**
+ * Open streams by owner. An event is resolved to its account's owner once (cached) and written only to that owner's streams,
+ * instead of every open stream looking at every event.
+ */
+const listeners = new Map<string, Set<(e: ServerEvent) => void>>();
+const owners = new Map<string, Promise<string>>(); // account -> owner (an account never changes hands)
+const ownerCached = (accountId: string) => {
+  let o = owners.get(accountId);
+  if (!o) {
+    if (owners.size > 10_000) owners.clear();
+    o = ownerOf(accountId).catch(() => { owners.delete(accountId); return "\u0000"; }); // a failed lookup is not remembered
+    owners.set(accountId, o);
+  }
+  return o;
+};
+export const publish = (e: ServerEvent) => {
+  if (!listeners.size) return;
+  void ownerCached(e.accountId).then((o) => { for (const l of listeners.get(o) ?? []) l(e); });
+};
 
 /** Open live-update streams per user (each holds a socket and a bus listener); more tabs than this get a 429. */
 const maxStreams = () => { const n = Number(process.env.NCMAIL_MAX_EVENT_STREAMS); return Number.isFinite(n) && n > 0 ? Math.floor(n) : 10; };
@@ -42,18 +57,15 @@ export async function eventRoutes(app: FastifyInstance) {
       "x-accel-buffering": "no", // keep proxies (nginx) from buffering the stream
     });
     write("retry: 3000\n\n");
-    const owners = new Map<string, string>();
-    const send = async (e: ServerEvent) => { // only events about this user's own accounts
-      let o = owners.get(e.accountId);
-      if (o === undefined) { o = await ownerOf(e.accountId).catch(() => "\u0000"); owners.set(e.accountId, o); }
-      if (o === owner) write(`data: ${JSON.stringify(e)}\n\n`);
-    };
-    bus.on("event", send);
+    const send = (e: ServerEvent) => write(`data: ${JSON.stringify(e)}\n\n`); // (only events about this user's own accounts reach it)
+    const mine = listeners.get(owner) ?? new Set();
+    mine.add(send); listeners.set(owner, mine);
     const keepAlive = setInterval(() => write(": keep-alive\n\n"), 25_000);
     const done = () => {
       if (closed) return;
       closed = true;
-      bus.off("event", send);
+      mine.delete(send);
+      if (!mine.size && listeners.get(owner) === mine) listeners.delete(owner);
       clearInterval(keepAlive);
       const n = openStreams(owner) - 1;
       if (n > 0) streams.set(owner, n); else streams.delete(owner);

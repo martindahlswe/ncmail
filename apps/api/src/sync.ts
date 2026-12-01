@@ -236,25 +236,34 @@ async function recordArrivals(folderId: string, afterUid: number) {
      on conflict do nothing`, [folderId, afterUid]);
 }
 
-async function updateFlags(folderId: string, rows: { uid: number; flags: string[] }[]) {
-  if (!rows.length) return;
-  await pool.query(
+/** Write flags the server reported; returns how many messages really changed (a full flags pass reports every message). */
+async function updateFlags(folderId: string, rows: { uid: number; flags: string[] }[]): Promise<number> {
+  if (!rows.length) return 0;
+  const { rowCount } = await pool.query(
     `update messages m set flags = array(select jsonb_array_elements_text(t.flags))
      from jsonb_to_recordset($2::jsonb) as t(uid bigint, flags jsonb)
-     where m.folder_id = $1 and m.uid = t.uid`,
+     where m.folder_id = $1 and m.uid = t.uid and m.flags is distinct from array(select jsonb_array_elements_text(t.flags))`,
     [folderId, JSON.stringify(rows)],
   );
+  return rowCount ?? 0;
 }
 
 const CHUNK = 500;
 const EARLY_ANALYZE = 2000;      // analyze once this many rows arrived during one sync...
 const FINAL_ANALYZE = 1000;      // ...and again at the end of any sync that added at least this many
 
+/**
+ * Leave the selected mailbox without removing anything: UNSELECT where the server has it. (CLOSE also expunges every message
+ * marked \Deleted, which could remove a message another connection has just marked, before that one finishes its move or
+ * delete; the IDLE connection syncs right after such a flag change.)
+ */
+const deselect = (client: ImapFlow) => (client as any).run("CLOSE", { unselect: true }).catch(() => {}) as Promise<unknown>;
+
 async function syncFolderWith(client: ImapFlow, f: FolderRow) {
   // A pooled connection may still have this mailbox selected from an earlier use. An idle IMAP connection is not told about
   // new mail until a command runs, so its cached counts (and Dovecot's STATUS for a selected mailbox) can be stale and new
   // mail would look like "nothing changed". Closing the mailbox first makes the SELECT below return the current numbers.
-  if ((client.mailbox as any)?.path === f.path) await client.mailboxClose().catch(() => {});
+  if ((client.mailbox as any)?.path === f.path) await deselect(client);
   const lock = await client.getMailboxLock(f.path);
   try {
     const mb = client.mailbox as any;
@@ -315,12 +324,14 @@ async function syncFolderWith(client: ImapFlow, f: FolderRow) {
       if (!useModseq || modseqNow !== f.highestmodseq) await withFolderFlags(f.id, async () => {
         const opts: any = { uid: true };
         if (useModseq) opts.changedSince = BigInt(f.highestmodseq!);
+        // CHANGEDSINCE lists only messages whose flags changed on the server (perhaps by this app, whose other tabs still need
+        // to hear of it); a full pass lists every message, so there only the ones that differ from the mirror count
         for await (const m of client.fetch("1:*", { uid: true, flags: true }, opts)) {
           changes.push({ uid: m.uid, flags: [...(m.flags ?? [])].map(clean) });
-          changed = true;
-          if (changes.length >= 1000) { await updateFlags(f.id, changes.splice(0)); }
+          if (useModseq) changed = true;
+          if (changes.length >= 1000 && await updateFlags(f.id, changes.splice(0))) changed = true;
         }
-        await updateFlags(f.id, changes);
+        if (await updateFlags(f.id, changes)) changed = true;
       });
     }
 
@@ -343,13 +354,18 @@ async function syncFolderWith(client: ImapFlow, f: FolderRow) {
     if (inserted > 0 && f.special_use === "\\Inbox" && f.uidnext && hadMessages) await recordArrivals(f.id, maxUid);
     // The unread count is the mirror's. Counted again when this sync changed the mirror, and always while older mail is left
     // on the server: the folder-list sync puts the server's count (which includes that mail) there in between.
-    await pool.query(
-      `update folders set uidvalidity = $2, uidnext = $3, highestmodseq = $4, last_synced_at = now(), sync_error = null,
+    // (and whether anything the folder list shows moved: counts, the sync position, an error that is now gone)
+    const { rows: [moved] } = await pool.query(
+      `with o as (select uidvalidity, uidnext, total, unseen, window_start, unsynced_older, sync_error from folders where id = $1)
+       update folders f set uidvalidity = $2, uidnext = $3, highestmodseq = $4, last_synced_at = now(), sync_error = null,
          total = $5, window_start = $6, unsynced_older = $7,
-         unseen = case when $8 then (select count(*) from messages where folder_id = $1 and not ('\\Seen' = any(flags))) else unseen end
-       where id = $1`,
+         unseen = case when $8 then (select count(*) from messages where folder_id = $1 and not ('\\Seen' = any(flags))) else f.unseen end
+       from o where f.id = $1
+       returning (o.uidvalidity, o.uidnext, o.total, o.unseen, o.window_start, o.unsynced_older, o.sync_error)
+         is distinct from (f.uidvalidity, f.uidnext, f.total, f.unseen, f.window_start, f.unsynced_older, f.sync_error) as moved`,
       [f.id, uidValidity, String(mb.uidNext), modseqNow, mb.exists, windowStart, older, changed || inserted > 0 || windowStart != null],
     );
+    return changed || inserted > 0 || !!moved?.moved;
   } finally {
     lock.release();
   }
@@ -362,26 +378,29 @@ async function syncFolderWith(client: ImapFlow, f: FolderRow) {
  * folder-list sync and comes back as soon as it opens.
  */
 const PROBE_BUDGET = 20; // STATUS commands per folder-list sync for these checks
+/** (Both return whether the folder's state changed: it may appear in or drop out of the folder list.) */
 async function markAvailable(folderId: string) {
-  await pool.query("update folders set unavailable_at = null where id = $1 and unavailable_at is not null", [folderId]);
+  return !!(await pool.query("update folders set unavailable_at = null where id = $1 and unavailable_at is not null", [folderId])).rowCount;
 }
 async function markUnavailable(folderId: string) {
-  await pool.query("update folders set unavailable_at = coalesce(unavailable_at, now()) where id = $1", [folderId]);
+  return !!(await pool.query("update folders set unavailable_at = now() where id = $1 and unavailable_at is null", [folderId])).rowCount;
 }
 /** The server refused (a NO or BAD answer), as opposed to a lost connection or a timeout. */
 const refused = (e: any) => !isConnectionLost(e) && (!!e?.responseStatus || !!e?.serverResponseCode || /Command failed/i.test(String(e?.message ?? "")));
 async function probeShared(client: ImapFlow, folders: { id: string; path: string }[]) {
+  let changed = false;
   for (const f of folders.slice(0, PROBE_BUDGET)) {
     try {
       // imapflow answers a refused STATUS with false (it throws only for a folder that is gone or a lost connection)
       const st = await client.status(f.path, { messages: true });
-      if (st) await markAvailable(f.id);
-      else if (client.usable) await markUnavailable(f.id);
+      if (st) changed = await markAvailable(f.id) || changed;
+      else if (client.usable) changed = await markUnavailable(f.id) || changed;
     } catch (e) {
       if (isConnectionLost(e)) throw e;
-      if (refused(e)) await markUnavailable(f.id);
+      if (refused(e)) changed = await markUnavailable(f.id) || changed;
     }
   }
+  return changed;
 }
 
 /** Servers without LIST-STATUS (RFC 5819) need one STATUS command per folder, so those are refreshed in a bounded, tiered way. */
@@ -389,7 +408,9 @@ const STATUS_BUDGET = Number(process.env.NCMAIL_STATUS_BUDGET) || 60; // at most
 const STATUS_RECHECK_MIN = 15;            // quiet folders are re-checked at most this often (minutes)
 const hasListStatus = (client: ImapFlow) => client.capabilities.has("LIST-STATUS") && !process.env.NCMAIL_NO_LIST_STATUS;
 
-async function refreshStatusTiered(client: ImapFlow, accountId: string) {
+/** Returns whether anything the folder list shows changed. */
+async function refreshStatusTiered(client: ImapFlow, accountId: string): Promise<boolean> {
+  let changed = false;
   // Hot folders (special-use, or opened/synced in the last day) every cycle; the rest oldest-first within the budget.
   const { rows } = await pool.query(
     `select id, path, namespace from folders
@@ -403,16 +424,21 @@ async function refreshStatusTiered(client: ImapFlow, accountId: string) {
     try {
       const st = await client.status(f.path, { messages: true, unseen: true });
       if (!st) { // the server refused (imapflow answers false); the next list tries again
-        if (f.namespace !== "personal" && client.usable) await markUnavailable(f.id);
+        if (f.namespace !== "personal" && client.usable) changed = await markUnavailable(f.id) || changed;
         continue;
       }
-      await pool.query("update folders set total = $2, unseen = $3, status_checked_at = now() where id = $1", [f.id, st.messages ?? 0, st.unseen ?? 0]);
-      if (f.namespace !== "personal") await markAvailable(f.id);
+      const { rows: [r] } = await pool.query(
+        `with o as (select total, unseen from folders where id = $1)
+         update folders f set total = $2, unseen = $3, status_checked_at = now() from o where f.id = $1
+         returning (o.total, o.unseen) is distinct from (f.total, f.unseen) as moved`, [f.id, st.messages ?? 0, st.unseen ?? 0]);
+      if (r?.moved) changed = true;
+      if (f.namespace !== "personal") changed = await markAvailable(f.id) || changed;
     } catch (e) {
       // a folder that vanished is picked up by the next list; someone else's that will not open is marked (see probeShared)
-      if (f.namespace !== "personal" && refused(e)) await markUnavailable(f.id);
+      if (f.namespace !== "personal" && refused(e)) changed = await markUnavailable(f.id) || changed;
     }
   }
+  return changed;
 }
 
 /**
@@ -451,12 +477,12 @@ export function syncFolderList(client: ImapFlow, accountId: string) {
   return withAccountLock(accountId, () => syncFolderListNow(client, accountId));
 }
 
-/** syncFolderList for code that already holds the account's lock. */
-export async function syncFolderListNow(client: ImapFlow, accountId: string) {
+/** syncFolderList for code that already holds the account's lock. Returns whether anything the folder list shows changed. */
+export async function syncFolderListNow(client: ImapFlow, accountId: string): Promise<boolean> {
   const inline = hasListStatus(client); // one LIST command that also returns every folder's counts
   // A pooled connection may still have a mailbox selected, and the server's STATUS for a selected mailbox can be stale (it is
   // only brought up to date when a command runs on it): close it first, or old counts would overwrite fresh ones.
-  if (inline && client.mailbox) await client.mailboxClose().catch(() => {});
+  if (inline && client.mailbox) await deselect(client);
   const list = await client.list(inline
     ? { statusQuery: { messages: true, unseen: true, uidNext: true, uidValidity: true, highestModseq: true } }
     : {});
@@ -490,31 +516,36 @@ export async function syncFolderListNow(client: ImapFlow, accountId: string) {
                namespace = n.namespace, shared_owner = n.shared_owner, rights = n.new_rights
              from n where f.id = n.id
                and (f.name, f.delimiter, f.special_use, f.selectable, f.total, f.unseen, f.namespace, f.shared_owner, f.rights)
-                   is distinct from (n.name, n.delimiter, n.special_use, n.selectable, n.new_total, n.new_unseen, n.namespace, n.shared_owner, n.new_rights)),
+                   is distinct from (n.name, n.delimiter, n.special_use, n.selectable, n.new_total, n.new_unseen, n.namespace, n.shared_owner, n.new_rights)
+             returning f.id),
      ins as (insert into folders (account_id, path, name, delimiter, special_use, selectable, total, unseen, status_checked_at, namespace, shared_owner, rights)
              select $1, t.path, t.name, t.delimiter, t.special_use, t.selectable, coalesce(t.total, 0), coalesce(t.unseen, 0),
                     case when t.total is null then null else now() end, t.namespace, t.shared_owner, t.rights
              from t where not exists (select 1 from n where n.path = t.path)
              on conflict (account_id, path) do nothing
-             returning id, path)
-     select id, path from n union all select id, path from ins`,
+             returning id, path),
+     touched as (select (select count(*) from upd) + (select count(*) from ins) as n) -- folders written or added
+     select id, path, (select n from touched) as touched from n union all select id, path, (select n from touched) from ins`,
     [accountId, JSON.stringify(entries)]));
   const idOf = new Map(saved.map((r) => [r.path as string, String(r.id)]));
+  let changed = Number(saved[0]?.touched ?? 0) > 0;
   for (const e of entries) {
     const id = idOf.get(e.path);
     if (!id) continue;
     // still listed, but no longer readable (or now only a parent of other shared folders): the mirror must not keep what
     // the owner took back
-    if (e.namespace !== "personal" && (lacksRead(e.rights) || !e.selectable)) await forgetFolderMail(id);
+    if (e.namespace !== "personal" && (lacksRead(e.rights) || !e.selectable)) changed = await forgetFolderMail(id) || changed;
     if (e.namespace !== "personal" && e.selectable && !lacksRead(e.rights)) {
       // with LIST-STATUS a folder the server gave no counts for is checked here; without it, refreshStatusTiered checks them
-      if (inline && e.listed) await markAvailable(id);
+      if (inline && e.listed) changed = await markAvailable(id) || changed;
       else if (inline) probe.push({ id, path: e.path });
     }
   }
-  await probeShared(client, probe);
-  await pool.query("delete from folders where account_id = $1 and not (path = any($2::text[]))", [accountId, entries.map((e) => e.path)]);
-  if (!inline) await refreshStatusTiered(client, accountId);
+  if (await probeShared(client, probe)) changed = true;
+  const { rowCount: gone } = await pool.query("delete from folders where account_id = $1 and not (path = any($2::text[]))", [accountId, entries.map((e) => e.path)]);
+  if (gone) changed = true;
+  if (!inline && await refreshStatusTiered(client, accountId)) changed = true;
+  return changed;
 }
 
 /** Folder list + INBOX. Other folders sync when opened. */
@@ -522,25 +553,35 @@ export function syncAccount(accountId: string) {
   return once(`a:${accountId}`, async () => {
     const cfg = await loadAccount(accountId);
     await withImapRetry(cfg.imap, async (client, lastTry) => {
-      await syncFolderList(client, accountId);
+      const listChanged = await syncFolderList(client, accountId);
       const { rows } = await pool.query(
         "select id, path, account_id, special_use, uidvalidity, highestmodseq, uidnext, window_start, unsynced_older from folders where account_id = $1 and special_use = '\\Inbox'", [accountId]);
-      if (rows[0]) await syncFolderSafe(client, rows[0], lastTry);
-      publish({ type: "sync", accountId, folderId: rows[0]?.id });
+      const inboxChanged = rows[0] ? await syncFolderSafe(client, rows[0], lastTry) : false;
+      // browsers reload the folder list (and the open list) on this: only when there is something new to see
+      if (listChanged || inboxChanged) publish({ type: "sync", accountId, folderId: rows[0]?.id });
       kickIndexer(accountId);
       prefetchRecentBodies(accountId);
     });
   });
 }
 
-export function syncFolder(folderId: string) {
+/**
+ * `on`: a connection the caller holds, signed in and ready (the IDLE watcher's own, which has the folder selected), used
+ * instead of a pooled one: a push minutes after the last action then needs no new connection and login. If that connection
+ * turns out to be gone, the sync runs on a pooled one after all.
+ */
+export function syncFolder(folderId: string, on?: ImapFlow) {
   return once(`f:${folderId}`, async () => {
     const { rows } = await pool.query("select id, path, account_id, special_use, uidvalidity, highestmodseq, uidnext, window_start, unsynced_older from folders where id = $1", [folderId]);
     const f = rows[0];
     if (!f) return;
     const cfg = await loadAccount(f.account_id);
-    await withImapRetry(cfg.imap, (client, lastTry) => syncFolderSafe(client, f, lastTry));
-    publish({ type: "sync", accountId: f.account_id, folderId: String(f.id) });
+    const pooled = () => withImapRetry(cfg.imap, (client, lastTry) => syncFolderSafe(client, f, lastTry));
+    const changed = on?.usable
+      ? await syncFolderSafe(on, f, false).catch((e) => { if (isConnectionLost(e)) return pooled(); throw e; })
+      : await pooled();
+    // browsers reload the folder list and the open list on this: only when there is something new to see
+    if (changed) publish({ type: "sync", accountId: f.account_id, folderId: String(f.id) });
     kickIndexer(f.account_id);
     prefetchRecentBodies(f.account_id);
   });
@@ -571,16 +612,19 @@ function oneSyncPerFolder<T>(folderId: string, fn: () => Promise<T>): Promise<T>
   return run;
 }
 
-/** `lastTry` false: a lost connection is not recorded as the folder's error, because the sync is about to run again. */
-async function syncFolderSafe(client: ImapFlow, f: FolderRow, lastTry = true) {
+/**
+ * `lastTry` false: a lost connection is not recorded as the folder's error, because the sync is about to run again.
+ * Returns whether anything a browser shows changed (messages, flags, counts, the folder's error or availability).
+ */
+async function syncFolderSafe(client: ImapFlow, f: FolderRow, lastTry = true): Promise<boolean> {
   try {
     // the folder's sync position is read again once it is this sync's turn: the one before may have moved it
-    await oneSyncPerFolder(f.id, async () => {
+    const changed = await oneSyncPerFolder(f.id, async () => {
       const { rows: [cur] } = await pool.query("select uidvalidity, highestmodseq, uidnext, window_start, unsynced_older from folders where id = $1", [f.id]);
-      await syncFolderWith(client, cur ? { ...f, ...cur } : f);
+      return syncFolderWith(client, cur ? { ...f, ...cur } : f);
     });
     lostStreak.delete(String(f.id));
-    await markAvailable(f.id);
+    return await markAvailable(f.id) || changed;
   } catch (e: any) {
     if (refused(e) && (await pool.query("select 1 from folders where id = $1 and namespace <> 'personal'", [f.id])).rowCount) await markUnavailable(f.id);
     if (!lastTry && isConnectionLost(e)) throw e;
@@ -604,11 +648,12 @@ async function syncFolderSafe(client: ImapFlow, f: FolderRow, lastTry = true) {
  * Remove a folder's mirrored mail (headers, cached bodies and body index cascade) and its sync position, so it is
  * mirrored afresh if access comes back. `sharedOnly` limits this to folders outside your personal namespace.
  */
-async function forgetFolderMail(folderId: string, sharedOnly = false) {
+async function forgetFolderMail(folderId: string, sharedOnly = false): Promise<boolean> {
   const { rowCount } = await pool.query(
     `update folders set uidvalidity = null, uidnext = null, highestmodseq = null, window_start = null, unsynced_older = 0, unseen = 0
       where id = $1 ${sharedOnly ? "and namespace <> 'personal'" : ""}`, [folderId]);
-  if (rowCount) await retryOnDeadlock(() => pool.query("delete from messages where folder_id = $1", [folderId]));
+  // (returns whether mirrored mail went: the folder's list and counts changed)
+  return !!rowCount && !!(await retryOnDeadlock(() => pool.query("delete from messages where folder_id = $1", [folderId]))).rowCount;
 }
 
 /** How often the background refresh runs per account: rarely while IDLE is healthy (it already delivers INBOX changes), often otherwise. */

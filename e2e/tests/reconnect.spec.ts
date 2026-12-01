@@ -43,7 +43,8 @@ test("a folder that could not be updated shows a warning with Try again, which c
   // fixed only once Try again is pressed: a folder list refreshed in the background must not take the button away first
   state.broken = false;
   await expect(warning).toHaveCount(0);
-  expect(state.syncs).toBeGreaterThan(0);
+  // (counts only syncs asked for explicitly: opening the folder asks with ?ifStale=1, which the server may skip)
+  await expect.poll(() => state.syncs).toBeGreaterThan(0);
 });
 
 test("coming back to the tab after a while checks again before showing anything", async ({ page }) => {
@@ -61,7 +62,7 @@ test("coming back to the tab after a while checks again before showing anything"
   const before = state.syncs;
   await setHidden(page, false);
   await expect(warning).toHaveCount(0); // checked again quietly, nothing to show
-  expect(state.syncs).toBeGreaterThan(before);
+  await expect.poll(() => state.syncs).toBeGreaterThan(before);
 
   // away again, and this time the problem is still there afterwards: then the warning is shown
   state.broken = true;

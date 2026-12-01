@@ -8,7 +8,10 @@ import { syncAccount, syncFolder } from "./sync.ts";
 /**
  * One long-lived IMAP connection per account sits in IDLE on the INBOX. The server announces changes
  * (EXISTS / EXPUNGE / FLAGS), we run the normal incremental sync, and sync publishes an event to the
- * browsers. Connections reconnect with backoff and do a catch-up sync each time they (re)establish.
+ * browsers when something changed. That sync runs on this connection itself (ImapFlow leaves IDLE for the commands and goes
+ * back to it afterwards): it is signed in already, whereas a pooled connection is closed after a minute without use, so a
+ * push later would first have to connect and log in again. Connections reconnect with backoff and do a catch-up sync each
+ * time they (re)establish.
  * Servers without IDLE are covered by the periodic background sync.
  */
 
@@ -38,7 +41,7 @@ function watch(accountId: string, log: Log): Watcher {
     timer = setTimeout(async () => {
       if (running) { again = true; return; }
       running = true;
-      try { do { again = false; await syncFolder(folderId); } while (again); }
+      try { do { again = false; await syncFolder(folderId, client ?? undefined); } while (again); }
       catch (e) { log.error(e, "idle-triggered sync failed"); }
       finally { running = false; }
     }, 300);
