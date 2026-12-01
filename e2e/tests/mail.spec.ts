@@ -66,12 +66,17 @@ test("writes and sends a message", async ({ page }) => {
   await page.getByRole("textbox", { name: "Subject" }).fill(subject);
   await page.locator(".ProseMirror").click();
   await page.keyboard.type("Hello from the browser tests.");
-  await page.getByRole("button", { name: "Send", exact: true }).click();
-  // the test SMTP server (Mailpit) receives it
+  await page.getByRole("button", { name: "Send", exact: true }).click(); // at once: the body is read from the editor when sending
+  // the test SMTP server (Mailpit) receives it, with all of the text
+  let id = "";
   await expect.poll(async () => {
-    const r = await (await fetch(`${MAILPIT}/api/v1/search?query=${encodeURIComponent(`subject:"${subject}"`)}`)).json() as { messages: { To: { Address: string }[] }[] };
+    const r = await (await fetch(`${MAILPIT}/api/v1/search?query=${encodeURIComponent(`subject:"${subject}"`)}`)).json() as { messages: { ID: string; To: { Address: string }[] }[] };
+    id = r.messages?.[0]?.ID ?? "";
     return r.messages?.[0]?.To?.[0]?.Address ?? null;
   }, { timeout: 20_000 }).toBe("pat@example.net");
+  const sent = await (await fetch(`${MAILPIT}/api/v1/message/${id}`)).json() as { Text: string; HTML: string };
+  expect(sent.Text).toContain("Hello from the browser tests.");
+  expect(sent.HTML).toContain("Hello from the browser tests.");
 });
 
 async function drafts() {
@@ -122,6 +127,9 @@ test("Save draft on closing keeps the message in Drafts", async ({ page }) => {
   await expect(composer).toHaveCount(0);
   await expect.poll(async () => (await drafts()).items.some((m) => m.subject === subject), { timeout: 15_000 }).toBe(true);
   const d = await drafts();
+  // closed right after typing: the saved copy still has all of the text
+  const saved = await api<{ text: string; html: string | null }>(`/messages/${d.items.find((m) => m.subject === subject).id}`);
+  expect(saved.text).toContain("Not finished yet.");
   for (const m of d.items.filter((m) => m.subject === subject)) await fetch(`${API}/accounts/${d.account}/drafts/${m.uid}`, { method: "DELETE" });
 });
 
