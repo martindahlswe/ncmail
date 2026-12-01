@@ -44,6 +44,7 @@ In Nextcloud, the app has two settings: `occ config:app:set ncmail url --value=h
 | `NCMAIL_MAX_ACCOUNTS` | `20` | Mail accounts one user may add (`0` = no limit). Adding one more is refused with a message; existing accounts are not affected. |
 | `NCMAIL_MAX_EVENT_STREAMS` | `10` | Live-update connections (open Mail windows or tabs) per user. A window beyond this works normally but gets no live updates; it tries again every minute. A window that reads updates too slowly is disconnected and reconnects. |
 | `NCMAIL_STATEMENT_TIMEOUT_MS` | `30000` | Longest a single database statement made for a request may run before Postgres cancels it (`0` = no limit); the request then answers 503. Searches are also limited to 30 words or operators and 1,000 characters. |
+| `NCMAIL_DB_POOL` | `20` | Database connections the service keeps for requests. Background work has its own 5 on top, so one instance uses at most this plus 5 of Postgres' `max_connections` (100 by default). Raise it for many simultaneous users; lower it when Postgres is shared and short of connections. |
 | `NCMAIL_BACKGROUND_STATEMENT_TIMEOUT_MS` | `0` | The same for background work (syncs, the body index, migrations, removing an account), which uses its own pool of up to 5 database connections. `0` = no limit. |
 | `NCMAIL_BODY_CACHE_DAYS` | `90` | How long cached message bodies are kept (`0` = forever). They are fetched again when opened. |
 

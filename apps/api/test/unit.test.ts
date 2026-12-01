@@ -894,6 +894,17 @@ describe("statement timeout setting", async () => {
   });
 });
 
+describe("database pool size setting", async () => {
+  const { poolSize } = await import("../src/db.ts");
+  it("reads a whole number from 1 up and falls back on anything else", () => {
+    expect(poolSize(undefined, 20)).toBe(20);
+    expect(poolSize("", 20)).toBe(20);
+    expect(poolSize("40", 20)).toBe(40);
+    expect(poolSize("1", 20)).toBe(1);
+    for (const v of ["0", "-3", "2.5", "lots"]) expect(poolSize(v, 20)).toBe(20);
+  });
+});
+
 describe("heavy-sync gate fairness", async () => {
   const { Gate } = await import("../src/sync.ts");
   const tick = () => new Promise((r) => setTimeout(r, 0));

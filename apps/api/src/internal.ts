@@ -113,11 +113,13 @@ export async function internalRoutes(app: FastifyInstance) {
     const q = String(req.query.q ?? "").trim().slice(0, 200);
     if (!q) return { items: [] };
     const like = `%${q.replace(/[\\%_]/g, "\\$&")}%`;
+    // search_text (lower-cased subject, sender and recipients) narrows the candidates through its trigram index first; the
+    // subject/sender match then decides. Without it every message of the user is read (about 0.5 s at 70,000 messages).
     const { rows } = await pool.query(
       `select m.id, m.subject, m.from_name, m.from_addr, m.date, f.account_id, f.id as folder_id
          from messages m join folders f on f.id = m.folder_id join accounts a on a.id = f.account_id
         where a.owner = $1 and (f.special_use is null or f.special_use not in ('\\Trash', '\\Junk')) and ${READABLE_SQL}
-          and (m.subject ilike $2 or m.from_name ilike $2 or m.from_addr ilike $2)
+          and m.search_text like lower($2) and (m.subject ilike $2 or m.from_name ilike $2 or m.from_addr ilike $2)
         order by m.date desc limit $3`, [uid, like, Math.max(1, Math.min(Math.trunc(Number(req.query.limit)) || 10, 25))]);
     return { items: rows.map((r) => ({ id: String(r.id), accountId: r.account_id, folderId: String(r.folder_id), subject: r.subject, from: r.from_name || r.from_addr, date: r.date })) };
   });

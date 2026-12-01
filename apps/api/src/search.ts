@@ -1,10 +1,11 @@
 import type { FastifyInstance } from "fastify";
-import { bgPool, pool } from "./db.ts";
+import { bgPool, pool, runOnce } from "./db.ts";
 import { READABLE_SQL } from "./acl.ts";
 import { loadAccount } from "./accounts.ts";
 import { withImap } from "./mail.ts";
 import { indexCounts } from "./bodyindex.ts";
 import { importUids } from "./sync.ts";
+import { LIST_COLS } from "./routes.ts";
 
 /**
  * Search.
@@ -14,6 +15,8 @@ import { importUids } from "./sync.ts";
  *    maps the hits back to local rows, and applies the same operators on top.
  */
 
+/** search_text is cut off at 16,000 bytes (sync.ts toRow); a partial index (db.ts messages_search_long) finds the longer ones. */
+export const SEARCH_TEXT_LONG = 15000;
 const escapeLike = (s: string) => s.replace(/[\\%_]/g, (c) => `\\${c}`);
 const like = (s: string) => `%${escapeLike(s.toLowerCase())}%`;
 
@@ -76,8 +79,14 @@ export function parseQuery(q: string, params: unknown[], opts: { skipFree?: bool
       // search_text starts with the subject and the sender (lowercased), so it narrows these through its trigram index first:
       // without it, from: reads every message (about 1 s at 500,000 messages, 30 ms with it)
       case "from": { const p = add(like(raw)); wrap(`(${neg ? "" : `m.search_text like ${p} and `}(lower(m.from_name) like ${p} or lower(m.from_addr) like ${p}))`); break; }
-      case "to": wrap(`lower(m.to_addrs::text) like ${add(like(raw))}`); break;
-      case "cc": wrap(`lower(m.cc_addrs::text) like ${add(like(raw))}`); break;
+      // Recipients are in search_text too (names and addresses), so to:/cc: narrow through it the same way (140 ms -> a few ms
+      // at 70,000 messages). Except: text with quotes or backslashes (escaped in the JSON the match runs on), and the rare
+      // message whose search_text was cut off at SEARCH_TEXT_LONG (hundreds of recipients), which is always checked.
+      case "to": case "cc": {
+        const p = add(like(raw)), match = `lower(m.${op}_addrs::text) like ${p}`;
+        wrap(neg || /["\\]/.test(raw) ? match : `((m.search_text like ${p} or octet_length(m.search_text) > ${SEARCH_TEXT_LONG}) and ${match})`);
+        break;
+      }
       case "subject": { const p = add(like(raw)); wrap(neg ? `lower(m.subject) like ${p}` : `(m.search_text like ${p} and lower(m.subject) like ${p})`); break; }
       case "has":
         if (raw.toLowerCase().startsWith("attach")) wrap("m.has_attachments"); else out.notes.push(`Unknown has:${raw}`);
@@ -114,7 +123,8 @@ export function parseQuery(q: string, params: unknown[], opts: { skipFree?: bool
   return out;
 }
 
-export async function backfillSearchText(log: { info: (...a: any[]) => void }) {
+/** search_text for mail stored before the column existed (once: sync fills it for every new message). */
+export const backfillSearchText = (log: { info: (...a: any[]) => void }) => runOnce("search-text-backfill", async () => {
   let total = 0;
   for (;;) {
     const { rowCount } = await bgPool.query(
@@ -126,7 +136,7 @@ export async function backfillSearchText(log: { info: (...a: any[]) => void }) {
     total += rowCount;
   }
   if (total) log.info({ total }, "built search index for existing messages");
-}
+});
 
 /**
  * Search covers ALL mail, not just what is mirrored. The first sync only mirrors recent mail, so for folders that still
@@ -282,7 +292,7 @@ export async function searchRoutes(app: FastifyInstance) {
       }
       pageParams.push(serverPaging ? TEXT_RESULT_CAP : limit + 1);
       const { rows } = await pool.query(
-        `select m.*, f.id as fid, f.name as fname from messages m join folders f on f.id = m.folder_id
+        `select ${LIST_COLS}, f.id as fid, f.name as fname from messages m join folders f on f.id = m.folder_id
          where ${pageWhere.join(" and ")} order by m.date desc, m.id desc limit $${pageParams.length}`, pageParams);
 
       const page = serverPaging ? rows : rows.slice(0, limit);

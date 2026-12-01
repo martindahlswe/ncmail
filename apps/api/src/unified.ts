@@ -1,6 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import { pool } from "./db.ts";
-import { listItem } from "./routes.ts";
+import { LIST_COLS, listItem } from "./routes.ts";
 
 /** One list of the INBOX of every account the user has, newest first. */
 export async function unifiedRoutes(app: FastifyInstance) {
@@ -20,7 +20,7 @@ export async function unifiedRoutes(app: FastifyInstance) {
     const filter = q.filter === "unread" ? "and not ('\\Seen' = any(m.flags))" : q.filter === "starred" ? "and '\\Flagged' = any(m.flags)" : q.filter === "attachments" ? "and m.has_attachments" : "";
     const cursor = cur ? `and (m.date, m.id) ${asc ? ">" : "<"} ($2::timestamptz, $3::bigint)` : "";
     // each inbox answers from its own (folder, date, id) index; the few results are then merged
-    const parts = boxes.map((b) => `(select m.*, ${Number(b.id)}::bigint as fid from messages m where m.folder_id = ${Number(b.id)} ${filter} ${cursor} order by m.date ${dir}, m.id ${dir} limit $1)`);
+    const parts = boxes.map((b) => `(select ${LIST_COLS}, ${Number(b.id)}::bigint as fid from messages m where m.folder_id = ${Number(b.id)} ${filter} ${cursor} order by m.date ${dir}, m.id ${dir} limit $1)`);
     const { rows } = await pool.query(`select * from (${parts.join(" union all ")}) u order by date ${dir}, id ${dir} limit $1`, args);
     const page = rows.slice(0, limit);
     const by = new Map(boxes.map((b) => [String(b.id), b]));

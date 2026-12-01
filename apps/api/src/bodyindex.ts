@@ -28,11 +28,26 @@ const running = new Set<string>();
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const SCOPE = `f.selectable and (f.special_use is null or f.special_use not in ('\\Trash', '\\Junk')) and ${READABLE_SQL}`;
 
+/**
+ * How much of an account is indexed. Counting reads every message of the account, and searches and the 30-second indexer
+ * tick ask for it, so the answer is kept for a while: until the indexer stores more, new mail arrives, or 30 s pass.
+ */
+const COUNTS_TTL_MS = 30_000;
+const counted = new Map<string, { at: number; v: { total: number; indexed: number } }>();
+const countsGen = new Map<string, number>(); // bumped on every change, so a count that raced with one is not kept
+export function forgetIndexCounts(accountId: string) {
+  counted.delete(accountId);
+  countsGen.set(accountId, (countsGen.get(accountId) ?? 0) + 1);
+}
 export async function indexCounts(accountId: string) {
+  const hit = counted.get(accountId);
+  if (hit && Date.now() - hit.at < COUNTS_TTL_MS) return { ...hit.v };
+  const gen = countsGen.get(accountId);
   const { rows: [r] } = await pool.query(
     `select count(*)::int as total, count(t.message_id)::int as indexed
      from messages m join folders f on f.id = m.folder_id left join message_text t on t.message_id = m.id
      where f.account_id = $1 and ${SCOPE}`, [accountId]);
+  if (countsGen.get(accountId) === gen) counted.set(accountId, { at: Date.now(), v: { total: r.total, indexed: r.indexed } });
   return r as { total: number; indexed: number };
 }
 
@@ -95,6 +110,7 @@ async function runIndex(accountId: string) {
             for (const [uid, r] of byUid) if (!seen.has(uid)) await put(String(r.id), ""); // gone from the server since the last sync
           } finally { lock.release(); }
         }
+        forgetIndexCounts(accountId);
         await sleep(PAUSE_MS);
       }
     }
@@ -143,6 +159,7 @@ export async function indexRoutes(app: FastifyInstance) {
     if (enabled) kickIndexer(req.params.id);
     else await bgPool.query( // can be a large delete
       `delete from message_text where message_id in (select m.id from messages m join folders f on f.id = m.folder_id where f.account_id = $1)`, [req.params.id]);
+    forgetIndexCounts(req.params.id);
     const c = await indexCounts(req.params.id);
     return { enabled, ...c, running: running.has(req.params.id) };
   });

@@ -38,6 +38,8 @@ export async function loadMessage(id: string, owner: string) {
   return rows[0];
 }
 
+/** The columns listItem reads (and thread_id, for conversations): list queries select only these, not the whole row. */
+export const LIST_COLS = "m.id, m.uid, m.subject, m.from_name, m.from_addr, m.date, m.flags, m.has_attachments, m.size, m.thread_id";
 export const listItem = (r: any) => ({
   labels: labelsOf(r.flags),
   id: r.id, uid: r.uid, subject: r.subject, fromName: r.from_name, fromAddr: r.from_addr,
@@ -144,15 +146,16 @@ export async function mailRoutes(app: FastifyInstance) {
       }
       const cond = filterSql(filter, "m");
       if (threaded) {
-        // Show only the newest message of each conversation in this folder.
-        where += " and not exists (select 1 from messages n where n.folder_id = m.folder_id and n.thread_id = m.thread_id and (n.date, n.id) > (m.date, m.id))";
-        if (cond) where += ` and (${cond} or exists (select 1 from messages u where u.folder_id = m.folder_id and u.thread_id = m.thread_id and ${filterSql(filter, "u")}))`;
+        // Show only the newest message of each conversation in this folder. The subqueries name the folder as $1, not as
+        // m.folder_id: correlated on the column, the planner reads every message of every folder for them (about 250 ms).
+        where += " and not exists (select 1 from messages n where n.folder_id = $1 and n.thread_id = m.thread_id and (n.date, n.id) > (m.date, m.id))";
+        if (cond) where += ` and (${cond} or exists (select 1 from messages u where u.folder_id = $1 and u.thread_id = m.thread_id and ${filterSql(filter, "u")}))`;
       } else if (cond) where += ` and ${cond}`;
 
       args.push(limit + 1);
       const dir = sort.dir;
       const { rows } = await pool.query(
-        `select m.*, ${sort.key} as sk from messages m where ${where} order by ${sort.key} ${dir}, m.id ${dir} limit $${args.length}`, args);
+        `select ${LIST_COLS}, ${sort.key} as sk from messages m where ${where} order by ${sort.key} ${dir}, m.id ${dir} limit $${args.length}`, args);
       const page = rows.slice(0, limit);
       let items: any[] = page.map(listItem);
 
@@ -184,7 +187,7 @@ export async function mailRoutes(app: FastifyInstance) {
   // ---- one conversation, oldest first (account-wide, so your own replies in Sent are part of it) ----
   app.get<{ Params: { threadId: string }; Querystring: { folderId: string } }>("/api/threads/:threadId", async (req) => {
     const { rows } = await pool.query(
-      `select m.*, f.id as fid, f.name as fname from messages m join folders f on f.id = m.folder_id
+      `select ${LIST_COLS}, f.id as fid, f.name as fname from messages m join folders f on f.id = m.folder_id
        where m.thread_id = $1 and f.account_id = (select account_id from folders where id = $2) and ${hiddenFolders} and ${READABLE_SQL}
        order by m.date asc, m.id asc`, [req.params.threadId, req.query.folderId, req.query.folderId]);
     return rows.map((r) => ({ ...listItem(r), folderId: String(r.fid), folderName: r.fname }));

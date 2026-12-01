@@ -15,7 +15,7 @@ beforeAll(async () => {
   await resetMailbox(U);
   await deliver(U, "INBOX", [
     m({ subject: "Quarterly report", from: "Ada Lovelace <ada@example.org>", attachments: [{ filename: "notes.txt", content: "x" }] }),
-    m({ subject: "Lunch plans", from: "Grace Hopper <grace@example.org>", seen: true }),
+    m({ subject: "Lunch plans", from: "Grace Hopper <grace@example.org>", to: "Team Room <team-room@example.org>", cc: "Carol Cc <carol@example.org>", seen: true }),
     m({ subject: "Invoice 100% paid", from: "Linus T <linus@example.org>", flagged: true }),
     m({ subject: "Weekly digest", from: "Zoë Ünïcode <zoe@example.org>" }),
     m({ subject: "Plain body", from: "Body Tester <bt@example.org>", text: "The secret word is zebrafish and nothing else." }),
@@ -24,7 +24,9 @@ beforeAll(async () => {
     m({ subject: "With attachment", from: "Body Tester <bt@example.org>", text: "See attached.", attachments: [{ filename: "budget-2027-final.xlsx", content: "x" }] }),
   ]);
   await deliver(U, "Sent", m({ subject: "Sent note", from: "Me <u14@example.test>", text: "kingfisher migration plan", seen: true }));
-  await deliver(U, "Junk", m({ subject: "Spam", from: "Spammer <spam@example.org>", text: "cheap zebrafish pills" }));
+  await deliver(U, "Junk", [m({ subject: "Spam", from: "Spammer <spam@example.org>", text: "cheap zebrafish pills" }),
+    // so many recipients that search_text is cut off before the last ones (see to:/cc:)
+    m({ subject: "Huge list", from: "Lister <list@example.org>", to: Array.from({ length: 700 }, (_, i) => `recipient-number-${i} <recipient-number-${i}@example.org>`).join(", ") })]);
   acct = await addAccount(U);
   inbox = await acct.folder("INBOX");
   await syncFolder(inbox.id);
@@ -52,6 +54,20 @@ describe("header search and operators", () => {
     expect(await subjects("is:starred")).toEqual(["Invoice 100% paid"]);
     expect(await subjects("is:read")).toEqual(expect.arrayContaining(["Lunch plans", "Sent note"]));
     expect(await subjects("is:unread from:ada")).toEqual(["Quarterly report"]);
+  });
+
+  it("supports to: and cc: on names and addresses", async () => {
+    expect(await subjects("to:team-room@EXAMPLE")).toEqual(["Lunch plans"]);
+    expect(await subjects("to:\"team room\"")).toEqual(["Lunch plans"]);
+    expect(await subjects("cc:carol")).toEqual(["Lunch plans"]);
+    expect(await subjects("to:carol")).toEqual([]); // a Cc recipient is not a To recipient
+    expect(await subjects("cc:team-room")).toEqual([]);
+    expect(await subjects("to:grace")).toEqual([]); // the sender (also in search_text) is not a recipient
+    expect(await subjects("-cc:carol")).not.toContain("Lunch plans");
+    expect(await subjects("-cc:carol")).toContain("Quarterly report");
+    // recipients beyond where search_text was cut off are still found by to:
+    expect(await subjects("in:junk to:recipient-number-699@")).toEqual(["Huge list"]);
+    expect(await subjects("in:junk recipient-number-3@")).toEqual(["Huge list"]);
   });
 
   it("combines operators with AND and supports exclusion", async () => {
