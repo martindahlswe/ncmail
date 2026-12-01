@@ -6,6 +6,8 @@ All notable changes to NCMail are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-01
+
 ### Fixed
 - The service no longer opens more IMAP connections at once for one mail login than the server allows (Dovecot: 10,
   Gmail: 15). Under load, syncs, previews and calendar checks could overlap and have their logins refused, which failed
@@ -300,7 +302,8 @@ into `custom_apps/`). The app supports Nextcloud 33, 34 and 35. See [docs/deploy
 - Shared folders follow the mail server's own permissions, which servers cache briefly, so a change can take a few
   minutes to show.
 
-[Unreleased]: https://github.com/martindahlswe/ncmail/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/martindahlswe/ncmail/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/martindahlswe/ncmail/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/martindahlswe/ncmail/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/martindahlswe/ncmail/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/martindahlswe/ncmail/compare/v0.1.1...v0.2.0
