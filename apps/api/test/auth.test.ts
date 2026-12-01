@@ -152,6 +152,16 @@ describe("signing in through Nextcloud", () => {
     expect(mine.data.items.map((i: any) => i.subject)).toContain("Alice's secret");
     expect((await fromNextcloud("GET", `/internal/search?uid=bob&q=secret`)).data.items).toEqual([]);
   });
+  it("matches the subject or the sender in any case, not the recipients", async () => {
+    const subjects = async (q: string) => {
+      const r = await fromNextcloud("GET", `/internal/search?uid=alice&q=${encodeURIComponent(q)}`);
+      expect(r.status, JSON.stringify(r.data)).toBe(200);
+      return r.data.items.map((i: any) => i.subject);
+    };
+    for (const q of ["SECRET", "alice@EXAMPLE.org", "Alice", "s secr"]) expect(await subjects(q)).toContain("Alice's secret");
+    expect(await subjects(U.split("@")[0]!)).not.toContain("Alice's secret"); // the recipient (in search_text, but not what this matches)
+    expect(await subjects("100%")).toEqual([]); // LIKE wildcards are literal
+  });
   it("keeps an app password handed over by Nextcloud, encrypted", async () => {
     expect((await fromNextcloud("POST", "/internal/link", { uid: "alice", loginName: "alice", appPassword: "abcdefgh-12345678" })).status).toBe(200); // gitleaks:allow (dummy test value)
     expect((await call("/nextcloud", { cookie: alice })).data).toMatchObject({ connected: true, user: "alice" });

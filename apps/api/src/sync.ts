@@ -5,7 +5,7 @@ import { isConnectionLost, withDeadline, withImap, withImapRetry } from "./mail.
 import { describeImapError } from "./imapError.ts";
 import { publish } from "./events.ts";
 import { assignThreads } from "./threads.ts";
-import { kickIndexer } from "./bodyindex.ts";
+import { forgetIndexCounts, kickIndexer } from "./bodyindex.ts";
 import { prefetchRecentBodies } from "./bodies.ts";
 import { recordContacts } from "./contacts.ts";
 import { queueInvites } from "./calendar/auto.ts";
@@ -200,6 +200,7 @@ async function insertRows(folderId: string, accountId: string, rows: Row[], inSe
   // threading problems must not stop the sync; unthreaded rows are picked up again at the next start (backfillThreads)
   await assignThreads(accountId, unthreaded).catch((e) => console.warn(`sync: threading failed for account ${accountId}: ${e?.message ?? e}`));
   const fresh = new Set(inserted.filter((r) => r.inserted).map((r) => Number(r.uid)));
+  if (fresh.size) forgetIndexCounts(accountId); // the body index has more to do
   const invites = rows.filter((r) => r.invite && fresh.has(Number(r.uid))).map((r) => Number(r.uid));
   if (invites.length) queueInvites(accountId, folderId, invites, console);
   // suggestions come from your own folders only: someone else's shared folder would leave its senders behind after the share ends
@@ -258,17 +259,21 @@ async function syncFolderWith(client: ImapFlow, f: FolderRow) {
   try {
     const mb = client.mailbox as any;
     const uidValidity = String(mb.uidValidity);
+    // the unread count is counted again at the end only when the mirror changed (it is kept up to date otherwise)
+    let changed = false;
     if (f.uidvalidity && f.uidvalidity !== uidValidity) {
       await pool.query("delete from messages where folder_id = $1", [f.id]);
       f.highestmodseq = null; f.window_start = null; f.unsynced_older = 0; f.uidnext = null;
+      changed = true;
     }
     const modseqNow: string | null = mb.highestModseq != null ? String(mb.highestModseq) : null;
-    const { rows: [st] } = await pool.query(
-      "select coalesce(max(uid),0)::bigint as maxuid, count(*)::int as n from messages where folder_id = $1", [f.id]);
+    const count = async () => (await pool.query("select count(*)::int as n from messages where folder_id = $1", [f.id])).rows[0].n as number;
+    const had = await count();
     // New mail is everything from the UID the last sync ended at. (Not the highest mirrored UID: older mail that was left on
-    // the server can have higher UIDs than recent mail, and must stay there.)
-    const maxUid = f.uidnext ? Number(f.uidnext) - 1 : Number(st.maxuid);
-    const hadMessages = st.n > 0;
+    // the server can have higher UIDs than recent mail, and must stay there.) That one only for a folder never synced so far.
+    const maxUid = f.uidnext ? Number(f.uidnext) - 1
+      : Number((await pool.query("select coalesce(max(uid),0)::bigint as maxuid from messages where folder_id = $1", [f.id])).rows[0].maxuid);
+    const hadMessages = had > 0;
 
     let inserted = 0, analyzedEarly = false;
     let windowStart: Date | null = f.window_start ?? null, older = f.unsynced_older ?? 0;
@@ -312,6 +317,7 @@ async function syncFolderWith(client: ImapFlow, f: FolderRow) {
         if (useModseq) opts.changedSince = BigInt(f.highestmodseq!);
         for await (const m of client.fetch("1:*", { uid: true, flags: true }, opts)) {
           changes.push({ uid: m.uid, flags: [...(m.flags ?? [])].map(clean) });
+          changed = true;
           if (changes.length >= 1000) { await updateFlags(f.id, changes.splice(0)); }
         }
         await updateFlags(f.id, changes);
@@ -319,13 +325,14 @@ async function syncFolderWith(client: ImapFlow, f: FolderRow) {
     }
 
     // 3) Deletions: cheap count check, UID diff only when it disagrees. Mail older than the sync window is not mirrored, so it is not counted.
-    const { rows: [after] } = await pool.query("select count(*)::int as n from messages where folder_id = $1", [f.id]);
-    if (after.n !== mb.exists - older) {
+    //    (Counted again only when this sync stored messages: otherwise the count from the start still holds.)
+    const afterN = inserted ? await count() : had;
+    if (afterN !== mb.exists - older) {
       const all = (await client.search({ all: true }, { uid: true })) || [];
-      await pool.query("delete from messages where folder_id = $1 and not (uid = any($2::bigint[]))", [f.id, all]);
+      const { rowCount: gone } = await pool.query("delete from messages where folder_id = $1 and not (uid = any($2::bigint[]))", [f.id, all]);
+      if (gone) changed = true;
       if (windowStart) { // what is still only on the server is whatever the mirror does not hold
-        const { rows: [kept] } = await pool.query("select count(*)::int as n from messages where folder_id = $1", [f.id]);
-        older = Math.max(0, all.length - kept.n);
+        older = Math.max(0, all.length - (afterN - (gone ?? 0)));
         if (older === 0) windowStart = null;
       }
     }
@@ -334,12 +341,14 @@ async function syncFolderWith(client: ImapFlow, f: FolderRow) {
     // New mail for Nextcloud's notifications: only what arrived in an inbox that was synced before (never a first sync or
     // older mail loaded on demand), still unread, and recent.
     if (inserted > 0 && f.special_use === "\\Inbox" && f.uidnext && hadMessages) await recordArrivals(f.id, maxUid);
+    // The unread count is the mirror's. Counted again when this sync changed the mirror, and always while older mail is left
+    // on the server: the folder-list sync puts the server's count (which includes that mail) there in between.
     await pool.query(
       `update folders set uidvalidity = $2, uidnext = $3, highestmodseq = $4, last_synced_at = now(), sync_error = null,
          total = $5, window_start = $6, unsynced_older = $7,
-         unseen = (select count(*) from messages where folder_id = $1 and not ('\\Seen' = any(flags)))
+         unseen = case when $8 then (select count(*) from messages where folder_id = $1 and not ('\\Seen' = any(flags))) else unseen end
        where id = $1`,
-      [f.id, uidValidity, String(mb.uidNext), modseqNow, mb.exists, windowStart, older],
+      [f.id, uidValidity, String(mb.uidNext), modseqNow, mb.exists, windowStart, older, changed || inserted > 0 || windowStart != null],
     );
   } finally {
     lock.release();
@@ -451,42 +460,60 @@ export async function syncFolderListNow(client: ImapFlow, accountId: string) {
   const list = await client.list(inline
     ? { statusQuery: { messages: true, unseen: true, uidNext: true, uidValidity: true, highestModseq: true } }
     : {});
-  const paths: string[] = [];
   const probe: { id: string; path: string }[] = []; // someone else's folders to check can be opened
   const acl = supportsAcl(client);
-  await pool.query("update accounts set supports_acl = $2 where id = $1", [accountId, acl]);
+  await pool.query("update accounts set supports_acl = $2 where id = $1 and supports_acl is distinct from $2", [accountId, acl]);
+  const entries: { path: string; name: string; delimiter: string | undefined; special_use: string | null; selectable: boolean; total: number | null;
+    unseen: number | null; namespace: string; shared_owner: string | null; rights: string | null; listed: boolean }[] = [];
   for (const e of list) {
-    paths.push(e.path);
     const selectable = !e.flags.has("\\Noselect") && !e.flags.has("\\NonExistent");
     const ns = namespaceOf(client, e.path);
     // someone else's folders never act as your Inbox, Sent, Trash...
     const special = ns.kind !== "personal" ? null : e.path.toUpperCase() === "INBOX" ? "\\Inbox" : (e.specialUse ?? null);
     // what you may do there (personal folders: everything)
     const rights = ns.kind !== "personal" && selectable && acl ? await myRights(client, e.path) : null;
-    const { rows: [saved] } = await pool.query(
-      `insert into folders (account_id, path, name, delimiter, special_use, selectable, total, unseen, status_checked_at, namespace, shared_owner, rights)
-       values ($1,$2,$3,$4,$5,$6,coalesce($7,0),coalesce($8,0), case when $7::int is null then null else now() end, $9, $10, $11)
-       on conflict (account_id, path) do update set name = excluded.name, delimiter = excluded.delimiter,
-         special_use = excluded.special_use, selectable = excluded.selectable,
-         total = coalesce($7, folders.total), unseen = coalesce($8, folders.unseen),
-         status_checked_at = case when $7::int is null then folders.status_checked_at else now() end,
-         namespace = excluded.namespace, shared_owner = excluded.shared_owner,
-         -- a shared folder whose rights could not be read this time keeps the last known ones (unknown would mean readable)
-         rights = case when excluded.namespace <> 'personal' and excluded.selectable and excluded.rights is null then folders.rights else excluded.rights end
-       returning id`,
-      [accountId, e.path, e.name, e.delimiter, special, selectable, e.status?.messages ?? null, e.status?.unseen ?? null, ns.kind, ns.owner, rights],
-    );
+    entries.push({ path: e.path, name: e.name, delimiter: e.delimiter, special_use: special, selectable, total: e.status?.messages ?? null,
+      unseen: e.status?.unseen ?? null, namespace: ns.kind, shared_owner: ns.owner, rights, listed: !!e.status });
+  }
+  // All folders in one statement. A folder whose values are all the same as before is not written at all (with LIST-STATUS
+  // its status_checked_at then stays as it was: only servers without it use that). New folders are added.
+  const { rows: saved } = await retryOnDeadlock(() => pool.query(
+    `with t as (select * from jsonb_to_recordset($2::jsonb) as t(path text, name text, delimiter text, special_use text, selectable boolean,
+                  total int, unseen int, namespace text, shared_owner text, rights text)),
+     n as (select t.*, -- a shared folder whose rights could not be read this time keeps the last known ones (unknown would mean readable)
+             case when t.namespace <> 'personal' and t.selectable and t.rights is null then f.rights else t.rights end as new_rights,
+             coalesce(t.total, f.total) as new_total, coalesce(t.unseen, f.unseen) as new_unseen, f.id
+           from t join folders f on f.account_id = $1 and f.path = t.path),
+     upd as (update folders f set name = n.name, delimiter = n.delimiter, special_use = n.special_use, selectable = n.selectable,
+               total = n.new_total, unseen = n.new_unseen,
+               status_checked_at = case when n.total is null then f.status_checked_at else now() end,
+               namespace = n.namespace, shared_owner = n.shared_owner, rights = n.new_rights
+             from n where f.id = n.id
+               and (f.name, f.delimiter, f.special_use, f.selectable, f.total, f.unseen, f.namespace, f.shared_owner, f.rights)
+                   is distinct from (n.name, n.delimiter, n.special_use, n.selectable, n.new_total, n.new_unseen, n.namespace, n.shared_owner, n.new_rights)),
+     ins as (insert into folders (account_id, path, name, delimiter, special_use, selectable, total, unseen, status_checked_at, namespace, shared_owner, rights)
+             select $1, t.path, t.name, t.delimiter, t.special_use, t.selectable, coalesce(t.total, 0), coalesce(t.unseen, 0),
+                    case when t.total is null then null else now() end, t.namespace, t.shared_owner, t.rights
+             from t where not exists (select 1 from n where n.path = t.path)
+             on conflict (account_id, path) do nothing
+             returning id, path)
+     select id, path from n union all select id, path from ins`,
+    [accountId, JSON.stringify(entries)]));
+  const idOf = new Map(saved.map((r) => [r.path as string, String(r.id)]));
+  for (const e of entries) {
+    const id = idOf.get(e.path);
+    if (!id) continue;
     // still listed, but no longer readable (or now only a parent of other shared folders): the mirror must not keep what
     // the owner took back
-    if (ns.kind !== "personal" && (lacksRead(rights) || !selectable)) await forgetFolderMail(saved.id);
-    if (ns.kind !== "personal" && selectable && !lacksRead(rights)) {
+    if (e.namespace !== "personal" && (lacksRead(e.rights) || !e.selectable)) await forgetFolderMail(id);
+    if (e.namespace !== "personal" && e.selectable && !lacksRead(e.rights)) {
       // with LIST-STATUS a folder the server gave no counts for is checked here; without it, refreshStatusTiered checks them
-      if (inline && e.status) await markAvailable(saved.id);
-      else if (inline) probe.push({ id: saved.id, path: e.path });
+      if (inline && e.listed) await markAvailable(id);
+      else if (inline) probe.push({ id, path: e.path });
     }
   }
   await probeShared(client, probe);
-  await pool.query("delete from folders where account_id = $1 and not (path = any($2::text[]))", [accountId, paths]);
+  await pool.query("delete from folders where account_id = $1 and not (path = any($2::text[]))", [accountId, entries.map((e) => e.path)]);
   if (!inline) await refreshStatusTiered(client, accountId);
 }
 

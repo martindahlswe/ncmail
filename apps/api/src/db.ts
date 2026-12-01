@@ -6,9 +6,16 @@ export function timeoutMs(value: string | undefined, fallback: number): number {
   return value !== undefined && value !== "" && Number.isFinite(n) && n >= 0 ? Math.floor(n) : fallback;
 }
 
+/** A connection pool size from the environment: a whole number from 1 up, anything else is the default. */
+export function poolSize(value: string | undefined, fallback: number): number {
+  const n = Number(value);
+  return value !== undefined && value !== "" && Number.isInteger(n) && n >= 1 ? n : fallback;
+}
+
 /** Requests: a runaway query (an expensive search, say) is cancelled instead of holding a connection for minutes. */
 export const pool = new pg.Pool({
   connectionString: process.env.DATABASE_URL,
+  max: poolSize(process.env.NCMAIL_DB_POOL, 20),
   statement_timeout: timeoutMs(process.env.NCMAIL_STATEMENT_TIMEOUT_MS, 30_000),
 });
 
@@ -34,6 +41,16 @@ export async function retryOnDeadlock<T>(fn: () => Promise<T>, attempts = 5): Pr
       await new Promise((r) => setTimeout(r, 50 * i + Math.random() * 100));
     }
   }
+}
+
+/**
+ * Run a one-off data change (a backfill for mail stored by an older version) unless it has completed before on this
+ * database: otherwise every start reads whole tables again only to find nothing left to do.
+ */
+export async function runOnce(name: string, fn: () => Promise<void>) {
+  if ((await bgPool.query("select 1 from data_migrations where name = $1", [name])).rowCount) return;
+  await fn();
+  await bgPool.query("insert into data_migrations (name) values ($1) on conflict do nothing", [name]);
 }
 
 export async function migrate() {
@@ -144,6 +161,8 @@ const SCHEMA = `
     create extension if not exists pg_trgm;
     alter table messages add column if not exists search_text text;
     create index if not exists messages_search_trgm on messages using gin (search_text gin_trgm_ops);
+    -- the few rows whose search_text was cut off (hundreds of recipients): to:/cc: check those on the full lists (search.ts)
+    create index if not exists messages_search_long on messages (id) where octet_length(search_text) > 15000;
 
     -- optional full-text index of message bodies (per account switch: accounts.index_bodies)
     alter table accounts add column if not exists index_bodies boolean not null default false;
@@ -153,8 +172,11 @@ const SCHEMA = `
     );
     create index if not exists message_text_tsv on message_text using gin (tsv);
 
-    -- unread counts: a small partial index instead of scanning the whole folder (47 ms at 66k messages)
-    create index if not exists messages_unseen on messages (folder_id) where not ('\\Seen' = any(flags));
+    -- the Unread and Starred list filters and the unread counts (47 ms at 66k messages without): only those messages, newest first. The
+    -- predicates are written exactly as the list filters (routes.ts filterSql) write them, or the planner cannot use them.
+    create index if not exists messages_unseen_date on messages (folder_id, date desc, id desc) where not ('\\Seen' = any(flags));
+    create index if not exists messages_flagged_date on messages (folder_id, date desc, id desc) where '\\Flagged' = any(flags);
+    drop index if exists messages_unseen; -- (folder_id) only; messages_unseen_date answers the counts as well
 
     -- keep planner statistics fresh on tables that grow in big bursts (a stale plan once cost 100x on the first minute after a big sync)
     alter table messages set (autovacuum_analyze_scale_factor = 0.01, autovacuum_analyze_threshold = 500);
@@ -257,12 +279,19 @@ const SCHEMA = `
     -- already under way for that user (a request, a contacts sync) does not recreate their data afterwards. A sign-in
     -- with a token minted later (a new user given the same id) clears it.
     create table if not exists deleted_owners (owner text primary key, at timestamptz not null);
-    -- bodies cached by an older parser are fetched again (v3: protected mail, v4: List-Unsubscribe, v5: DKIM coverage of it,
-    -- v6: List-Post and read-receipt requests)
-    delete from message_bodies where coalesce((headers->>'v')::int, 0) < 6;
-    -- bodies are stored encrypted (bodies.ts); readable copies from before are dropped (they are fetched again when opened)
+    -- data changes that only ever need to run once per database (see runOnce()); a new one gets a new name
+    create table if not exists data_migrations (name text primary key, done_at timestamptz not null default now());
     alter table message_bodies add column if not exists sealed bytea;
-    delete from message_bodies where sealed is null;
+    -- bodies cached by an older parser are fetched again (v3: protected mail, v4: List-Unsubscribe, v5: DKIM coverage of it,
+    -- v6: List-Post and read-receipt requests); bodies are stored encrypted (bodies.ts), so readable copies from before are
+    -- dropped too (they are fetched again when opened). Both read the whole table, so only once: storeBody writes neither.
+    -- A new parser version (content.ts HEADERS_VERSION) needs a new name here.
+    do $$ begin
+      if not exists (select 1 from data_migrations where name = 'bodies-v6-sealed') then
+        delete from message_bodies where coalesce((headers->>'v')::int, 0) < 6 or sealed is null;
+        insert into data_migrations (name) values ('bodies-v6-sealed');
+      end if;
+    end $$;
     -- the body index kept a readable excerpt of each message that nothing showed
     alter table message_text drop column if exists preview;
     ${KEYS_SCHEMA}

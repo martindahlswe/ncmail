@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { API_URL, user } from "./env.ts";
+import { dbQuery } from "./server.ts";
 import { addAccount, api, createMailbox, deliver, imap, messages, resetMailbox, sleep, syncFolder, waitFor, type Acct } from "./helpers.ts";
 
 const U = user(12);
@@ -134,6 +135,28 @@ describe("folders", () => {
     await imap(U, (c) => c.mailboxDelete("Clients/Acme"));
     await api(`/accounts/${acct.id}/sync`, { method: "POST" });
     await waitFor(async () => !(await acct.folders()).some((f) => f.path === "Clients/Acme"), { what: "deleted folder to disappear" });
+  });
+});
+
+describe("folder-list sync writes", () => {
+  it("rewrites only the folders that changed, and adds new ones", async () => {
+    await createMailbox(U, "Untouched");
+    await createMailbox(U, "Busy");
+    const accountSync = async () => {
+      await api(`/accounts/${acct.id}/sync`, { method: "POST" });
+      await sleep(200);
+      await waitFor(async () => !(await acct.folders()).some((f) => f.syncing), { what: "account sync to finish" });
+    };
+    await accountSync();
+    const rows = async () => Object.fromEntries((await dbQuery("ncmail_test",
+      "select path, xmin::text as x, total from folders where account_id = $1", [acct.id])).map((r) => [r.path, r]));
+    const before = await rows();
+    expect(before.Untouched).toBeDefined();
+    await deliver(U, "Busy", { subject: "Keeps the folder busy", date: at(5) });
+    await accountSync();
+    const after = await waitFor(async () => { const r = await rows(); return r.Busy.total === 1 ? r : false; }, { what: "Busy to count its message" });
+    expect(after.Untouched.x).toBe(before.Untouched.x); // same values: not written again
+    expect(after.Busy.x).not.toBe(before.Busy.x);
   });
 });
 

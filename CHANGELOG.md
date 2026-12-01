@@ -6,6 +6,19 @@ All notable changes to NCMail are documented here. The format follows
 
 ## [Unreleased]
 
+### Performance
+- Nextcloud's global search, and the `to:` and `cc:` search operators, narrow the candidates through the search index
+  instead of reading every message (about 0.5 s down to a few ms at 70,000 messages; results are unchanged).
+- The Unread and Starred filters have their own indexes, and the conversation view with a filter no longer reads every
+  folder's messages (up to a few seconds on a cold cache, now milliseconds).
+- Message lists and search results read only the columns they show.
+- A folder sync runs fewer counting queries and recounts unread mail only when something changed; a folder-list sync
+  writes all folders in one statement and leaves unchanged ones untouched.
+- One-off data migrations (old cached bodies, contact suggestions, the search index for old mail) run once per database
+  instead of at every start, recorded in a new `data_migrations` table.
+- The body index progress shown in search is cached for 30 seconds instead of counting every message on each search.
+- The request connection pool size can be set with `NCMAIL_DB_POOL` (default 20, up from the driver's 10).
+
 ## [0.4.0] - 2026-11-30
 
 ### Security

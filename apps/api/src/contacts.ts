@@ -1,5 +1,5 @@
 import type { FastifyInstance } from "fastify";
-import { bgPool, pool } from "./db.ts";
+import { bgPool, pool, runOnce } from "./db.ts";
 import { searchNcContacts } from "./nextcloud/contacts.ts";
 
 /**
@@ -33,8 +33,8 @@ export async function recordContacts(accountId: string, inSent: boolean, rows: R
     [accountId, JSON.stringify([...map.values()])]);
 }
 
-/** Build the table for mailboxes that were synced before it existed. */
-export async function backfillContacts(log: { info: (...a: any[]) => void }) {
+/** Build the table for mailboxes that were synced before it existed (once: sync keeps it up to date since). */
+export const backfillContacts = (log: { info: (...a: any[]) => void }) => runOnce("contacts-backfill", async () => {
   const { rowCount } = await bgPool.query(
     `insert into contacts (account_id, email, name, from_count, to_count, last_date)
      select account_id, email, max(name), sum(f)::int, sum(t)::int, max(d) from (
@@ -50,7 +50,7 @@ export async function backfillContacts(log: { info: (...a: any[]) => void }) {
      group by account_id, email
      on conflict do nothing`);
   if (rowCount) log.info({ contacts: rowCount }, "built contact suggestions from existing mail");
-}
+});
 
 export async function contactRoutes(app: FastifyInstance) {
   app.get<{ Querystring: { q?: string; limit?: string; accountId?: string } }>("/api/contacts", async (req) => {
