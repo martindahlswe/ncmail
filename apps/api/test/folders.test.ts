@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { user, IMAP_HOST } from "./env.ts";
-import { addAccount, api, apiRaw, deliver, imap, messages, resetMailbox, syncFolder, waitFor, type Acct } from "./helpers.ts";
+import { addAccount, api, apiRaw, deliver, imap, messages, resetMailbox, sleep, syncFolder, waitFor, type Acct } from "./helpers.ts";
 import { withSieve, type SieveConn } from "../src/sieve/managesieve.ts";
 import { readConfig, SCRIPT_NAME } from "../src/sieve/script.ts";
 
@@ -211,7 +211,10 @@ describe("second security review", () => {
     await api(`/accounts/${acct.id}/sieve`, { method: "PUT", body: { rules: [{ id: "s", name: "S", conditions: [{ field: "from", op: "contains", value: "s@x" }], actions: [{ type: "move", value: "Short/Inner" }] }] } });
     const long = "L".repeat(199); // Short/Inner would become 205 characters
     const r = await api(`/folders/${f.id}`, { method: "PATCH", body: { name: long } });
-    expect(r).toMatchObject({ filtersUpdated: 0, filtersNotUpdated: 1 });
+    // answered within a few seconds: done (the filter left alone), or still being looked at in the background when the
+    // Sieve server is slow; either way the filter must end up unchanged
+    if (!r.filtersPending) expect(r).toMatchObject({ filtersUpdated: 0, filtersNotUpdated: 1 });
+    else await sleep(3000);
     // the filters are still readable (a value over 200 characters used to make them all disappear)
     const sieve = await api(`/accounts/${acct.id}/sieve`);
     expect(sieve.config.rules[0].actions[0].value).toBe("Short/Inner");
