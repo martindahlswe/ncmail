@@ -143,6 +143,39 @@ test("deletes a message and brings it back with Undo", async ({ page }) => {
   await expect.poll(async () => (await inboxMessages()).some((m) => m.subject === "Invoice 1042")).toBe(true);
 });
 
+test("deletes a whole conversation from the reader, and Undo brings it back", async ({ page }) => {
+  const { deliver } = await import(new URL("../../apps/api/test/helpers.ts", import.meta.url).href);
+  const { E2E_USER } = await import("../fixtures.ts");
+  const [acct] = await api<{ id: string }[]>("/accounts");
+  const inbox = (await api<any[]>(`/accounts/${acct!.id}/folders`)).find((f) => f.specialUse === "\\Inbox");
+  const now = Date.now();
+  await deliver(E2E_USER, "INBOX", [
+    { subject: "Team offsite", messageId: "<offsite-1@t>", from: "Robin <robin@example.org>", text: "Where shall we go?", date: new Date(now - 7_200_000) },
+    { subject: "Re: Team offsite", messageId: "<offsite-2@t>", inReplyTo: "<offsite-1@t>", references: ["<offsite-1@t>"], from: "Kim <kim@example.org>", text: "The lake, please.", date: new Date(now - 3_600_000) },
+  ]);
+  await fetch(`${API}/folders/${inbox.id}/sync`, { method: "POST" });
+  await expect.poll(async () => (await inboxMessages()).filter((m) => /Team offsite/.test(m.subject)).length, { timeout: 20_000 }).toBe(2);
+  await page.reload();
+  // one row for the conversation (the list shows conversations)
+  const convo = page.getByRole("region", { name: "Messages" }).getByText(/Team offsite/);
+  await expect(convo).toHaveCount(1, { timeout: 20_000 });
+  await convo.click();
+  await expect(page.getByText("Conversation", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Delete conversation" }).click();
+  await expect(convo).toHaveCount(0);
+  await expect.poll(async () => (await inboxMessages()).filter((m) => /Team offsite/.test(m.subject)).length).toBe(0);
+  await page.getByRole("button", { name: "Undo" }).click();
+  await expect.poll(async () => (await inboxMessages()).filter((m) => /Team offsite/.test(m.subject)).length).toBe(2);
+  // leave the mailbox as it was: both into Trash, then out of Trash for good
+  const ids = (await inboxMessages()).filter((m) => /Team offsite/.test(m.subject)).map((m) => m.id);
+  const trash = (await api<any[]>(`/accounts/${acct!.id}/folders`)).find((f) => f.specialUse === "\\Trash");
+  await api("/messages/bulk", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "delete", messageIds: ids }) });
+  await fetch(`${API}/folders/${trash.id}/sync`, { method: "POST" });
+  await expect.poll(async () => (await api<{ items: any[] }>(`/folders/${trash.id}/messages?threads=0`)).items.filter((m) => /Team offsite/.test(m.subject)).length).toBe(2);
+  const trashed = (await api<{ items: any[] }>(`/folders/${trash.id}/messages?threads=0`)).items.filter((m) => /Team offsite/.test(m.subject)).map((m) => m.id);
+  await api("/messages/bulk", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "delete", messageIds: trashed }) });
+});
+
 test("looks up the mail servers when someone adds their own account", async ({ page }) => {
   // the lookup goes to the internet: answer it here, as the service would for a provider that publishes its settings
   await page.route("**/api/mail-presets/lookup?**", (route) => route.fulfill({ contentType: "application/json", body: JSON.stringify({
