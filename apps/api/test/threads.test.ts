@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { user } from "./env.ts";
-import { addAccount, api, deliver, resetMailbox, syncFolder, type Acct, type Msg } from "./helpers.ts";
+import { addAccount, api, deliver, resetMailbox, syncFolder, waitFor, type Acct, type Msg } from "./helpers.ts";
 
 const U = user(13);
 let acct: Acct;
@@ -107,6 +107,16 @@ describe("later messages that connect earlier threads", () => {
 
 describe("grouping mail without reply headers by subject", () => {
   const count = async (subject: string) => (await conversations()).filter((c) => (c.subject as string).replace(/^(re|aw|fwd?):\s*/i, "") === subject).map((c) => c.count);
+  // The conversations as they settle: a sync started by the push connection can still be bringing the last message in
+  // after the test's own sync says it is done. Wrong grouping never settles to the expected counts, so it still fails.
+  const expectCounts = async (want: Record<string, number[]>) => {
+    let got: Record<string, number[]> = {};
+    await waitFor(async () => {
+      got = Object.fromEntries(await Promise.all(Object.keys(want).map(async (s) => [s, await count(s)] as const)));
+      return JSON.stringify(got) === JSON.stringify(want);
+    }, { what: "the conversations", timeout: 10_000 }).catch(() => {});
+    expect(got).toEqual(want);
+  };
 
   it("joins a reply without reply headers to its original, delivered together or later", async () => {
     // together, in one sync (the newest-first sync often sees the reply before the original)
@@ -115,11 +125,11 @@ describe("grouping mail without reply headers by subject", () => {
       msg("subj-s2", "Re: Quarterly budget review", { from: "Grace <grace@example.org>" }),
     ]);
     await syncFolder(inbox.id);
-    expect(await count("Quarterly budget review")).toEqual([2]);
+    await expectCounts({ "Quarterly budget review": [2] });
     // later, in a sync of its own
     await deliver(U, "INBOX", msg("subj-s3", "AW: Quarterly budget review", { from: "Grace <grace@example.org>" }));
     await syncFolder(inbox.id);
-    expect(await count("Quarterly budget review")).toEqual([3]);
+    await expectCounts({ "Quarterly budget review": [3] });
   });
 
   it("keeps apart generic subjects, other people, mail months apart, and two originals with the same subject", async () => {
@@ -134,9 +144,6 @@ describe("grouping mail without reply headers by subject", () => {
       msg("subj-n2", "Weekly sales figures", { from: "Liam <liam@example.org>" }),
     ]);
     await syncFolder(inbox.id);
-    expect(await count("Hello")).toEqual([1, 1]);
-    expect(await count("Server migration plan")).toEqual([1, 1]);
-    expect(await count("Office relocation details")).toEqual([1, 1]);
-    expect(await count("Weekly sales figures")).toEqual([1, 1]);
+    await expectCounts({ "Hello": [1, 1], "Server migration plan": [1, 1], "Office relocation details": [1, 1], "Weekly sales figures": [1, 1] });
   });
 });
