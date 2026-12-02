@@ -50,6 +50,8 @@ To share one of your own folders, right-click it and choose **Sharing…**: ente
 
 Messages are grouped by their reply headers (Message-ID, In-Reply-To, References), also across folders and when the message they answer never arrived. Mail that has no reply headers at all, as some mailing lists, older mail programs and ticket systems send it, is grouped by subject only when all of these hold: one of the two is a reply or forward ("Re:", "AW:", "SV:", "Fwd:" and the like), the subjects match without those prefixes and are not generic ("Hello", "Invoice", "Meeting"...), the messages are at most 60 days apart, and they share someone besides you. Two first messages with the same subject stay apart. This applies to mail synced from now on; mail already grouped keeps its conversations.
 
+**Delete conversation** (at the top of an open conversation) moves every message in it to Trash, your replies in Sent too, with Undo. Opened from Trash it deletes the conversation's messages there forever, after asking. It never takes along mail that is already in Trash, and in folders someone shared with you it only removes what you may.
+
 ## Search
 
 Type in the search box. Free words are matched against sender, recipients and subject; operators narrow it down:

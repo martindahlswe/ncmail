@@ -6,6 +6,10 @@ All notable changes to NCMail are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- **Delete conversation** at the top of an open conversation moves all of its messages to Trash (your replies in Sent
+  too), with Undo. Opened from Trash, it deletes the conversation's messages there forever, after asking.
+
 ### Fixed
 - Mail inside Nextcloud could stay on its loading screen and then say the session had ended: since 0.5.0 the frame can
   be ready before Nextcloud's page listens for it, and its first request for a sign-in token was lost. It now asks again
