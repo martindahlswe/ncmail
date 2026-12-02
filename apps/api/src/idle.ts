@@ -50,6 +50,7 @@ function watch(accountId: string, log: Log): Watcher {
   (async () => {
     let backoff = 2_000;
     while (!stopped) {
+      let c: ImapFlow | undefined;
       try {
         const cfg = await loadAccount(accountId);
         let inbox = await inboxFolder(accountId);
@@ -57,9 +58,9 @@ function watch(accountId: string, log: Log): Watcher {
         if (!inbox) throw new Error("INBOX not found");
 
         // autoIdleDelay: enter IDLE almost immediately (default is 15s of inactivity).
-        const c = (client = imapClient(cfg.imap, await guardedLookup(cfg.imap.host, "mail server", undefined, { kind: "imap", port: cfg.imap.port }), { autoIdleDelay: 1000 }));
+        c = client = imapClient(cfg.imap, await guardedLookup(cfg.imap.host, "mail server", undefined, { kind: "imap", port: cfg.imap.port }), { autoIdleDelay: 1000 });
         c.on("error", () => {});
-        const closed = new Promise<void>((res) => c.once("close", () => res()));
+        const closed = new Promise<void>((res) => c!.once("close", () => res()));
         c.on("exists", () => trigger(inbox!.id, "exists"));
         c.on("expunge", () => trigger(inbox!.id, "expunge"));
         c.on("flags", () => trigger(inbox!.id, "flags"));
@@ -74,6 +75,10 @@ function watch(accountId: string, log: Log): Watcher {
       } catch (e) {
         w.state = `error: ${msg(e)}`;
         log.error({ accountId, err: msg(e) }, "IDLE watcher error");
+      } finally {
+        // signed in but failed later (opening INBOX, say): close it, or every retry would leave one more connection open
+        if (c?.usable) c.close();
+        if (client === c) client = null;
       }
       if (stopped) break;
       await sleep(backoff);
