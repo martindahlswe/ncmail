@@ -6,6 +6,8 @@ All notable changes to NCMail are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-02
+
 ### Added
 - **Delete conversation** at the top of an open conversation moves all of its messages to Trash (your replies in Sent
   too), with Undo. Opened from Trash, it deletes the conversation's messages there forever, after asking.
@@ -319,7 +321,8 @@ into `custom_apps/`). The app supports Nextcloud 33, 34 and 35. See [docs/deploy
 - Shared folders follow the mail server's own permissions, which servers cache briefly, so a change can take a few
   minutes to show.
 
-[Unreleased]: https://github.com/martindahlswe/ncmail/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/martindahlswe/ncmail/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/martindahlswe/ncmail/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/martindahlswe/ncmail/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/martindahlswe/ncmail/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/martindahlswe/ncmail/compare/v0.2.0...v0.3.0
