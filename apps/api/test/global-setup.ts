@@ -1,3 +1,4 @@
+import pg from "pg";
 import { ImapFlow } from "imapflow";
 import { API_URL, IMAP_HOST, IMAP_PORT, TEST_PASSWORD, user } from "./env.ts";
 import { startApi } from "./server.ts";
@@ -26,6 +27,17 @@ export default async function setup() {
     await c.connect(); await c.logout();
     return true;
   });
+
+  // Databases that test files give their own servers are made fresh for each run: accounts left in them by earlier runs
+  // would be synced and watched (IDLE) again by those servers, piling up connections for their mail users.
+  {
+    const c = new pg.Client({ connectionString: `${process.env.TEST_PG_URL || "postgres://ncmail:ncmail@127.0.0.1:15432"}/ncmail_test` });
+    await c.connect();
+    try {
+      const { rows } = await c.query(String.raw`select datname from pg_database where datname like 'ncmail\_%' and datname not in ('ncmail_test', 'ncmail_e2e', 'ncmail_nc', 'ncmail_upgrade')`);
+      for (const { datname } of rows) await c.query(`drop database if exists "${datname}" with (force)`);
+    } finally { await c.end(); }
+  }
 
   // Fast background refresh so tests can observe it (production defaults are 30 s tick, 3 min / 1 min cadence).
   const server = await startApi(Number(new URL(API_URL).port), {

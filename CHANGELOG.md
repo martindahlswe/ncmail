@@ -14,6 +14,8 @@ All notable changes to NCMail are documented here. The format follows
   seconds opened one more connection anyway, so slow work (adding calendar invitations, for example) could push an
   account past the mail server's limit. Requests now wait for a connection to come free, and after a minute report that
   the mail server is busy instead. Only work that asks for a second connection while it holds one may go past the cap.
+- A push (IDLE) connection that signed in but then failed (opening the inbox, say) was left open, and each retry added
+  another one. It is now closed before the next try.
 
 ## [0.5.0] - 2026-12-01
 
