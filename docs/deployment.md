@@ -14,7 +14,7 @@ NCMail has two parts: the **mail service** (a container plus PostgreSQL) and the
 ```bash
 cp deploy/.env.example .env     # set NEXTCLOUD_URL, NCMAIL_PUBLIC_URL, POSTGRES_PASSWORD and SECRET_KEY
 docker compose -f deploy/docker-compose.yml --env-file .env up -d
-curl http://127.0.0.1:4000/api/health      # {"ok":true,"version":"0.5.0"}
+curl http://127.0.0.1:4000/api/health      # {"ok":true,"version":"0.6.0"}
 ```
 
 The container listens on port 4000, published only on `127.0.0.1` by the compose file. The compose file runs a fixed version of the image, the release it came with, not `latest`; set `NCMAIL_VERSION` in `.env` to choose another.
@@ -52,7 +52,7 @@ Serve the service from the root of its own host name: signed requests from Nextc
 The app is not in the Nextcloud App Store yet. Until it is, download `ncmail-<version>.tar.gz` from the release, unpack it into `custom_apps/`, and enable it:
 
 ```bash
-tar -xzf ncmail-0.5.0.tar.gz -C /var/www/nextcloud/custom_apps/
+tar -xzf ncmail-0.6.0.tar.gz -C /var/www/nextcloud/custom_apps/
 occ app:enable ncmail
 occ config:app:set ncmail url --value=https://mail.example.com
 # only if Nextcloud's server reaches the service another way (for example inside a container network):
@@ -121,7 +121,7 @@ If the private key may have leaked, run `occ ncmail:rotate-key --revoke-previous
 
 ## Updating
 
-Set `NCMAIL_VERSION` in `.env` to the new release (for example `NCMAIL_VERSION=0.5.0`), then:
+Set `NCMAIL_VERSION` in `.env` to the new release (for example `NCMAIL_VERSION=0.6.0`), then:
 
 ```bash
 docker compose -f deploy/docker-compose.yml --env-file .env pull
