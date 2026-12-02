@@ -11,6 +11,8 @@ All notable changes to NCMail are documented here. The format follows
   too), with Undo. Opened from Trash, it deletes the conversation's messages there forever, after asking.
 
 ### Fixed
+- Turning the message text index off while it was still indexing could leave part of the index behind: the batch that
+  was running kept writing after the index was deleted. Nothing is written once it is off.
 - Mail inside Nextcloud could stay on its loading screen and then say the session had ended: since 0.5.0 the frame can
   be ready before Nextcloud's page listens for it, and its first request for a sign-in token was lost. It now asks again
   every second until Nextcloud answers.
