@@ -16,4 +16,17 @@ describe("the IMAP connection pool", () => {
     expect(results.filter((r) => r.status === "rejected")).toEqual([]);
     expect(most).toBeLessThanOrEqual(6);
   });
+
+  it("lets work that holds a connection ask for another without waiting for itself", async () => {
+    // six at once fill the cap; each then needs a second connection while it still holds its first (nested use): a plain
+    // cap would make all six wait for each other forever
+    const t0 = Date.now();
+    const results = await Promise.all(Array.from({ length: 6 }, () => withImap(cfg, async (outer) => {
+      await outer.noop();
+      await new Promise((r) => setTimeout(r, 300));
+      return withImap(cfg, async (inner) => { await inner.noop(); return true; });
+    })));
+    expect(results).toEqual([true, true, true, true, true, true]);
+    expect(Date.now() - t0).toBeLessThan(10_000); // not stuck until the wait gives up
+  });
 });

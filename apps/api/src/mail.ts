@@ -1,6 +1,7 @@
 import { describeImapError, isImapRefusal } from "./imapError.ts";
 import { createHmac, randomBytes } from "node:crypto";
 import net, { type LookupFunction } from "node:net";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { ImapFlow } from "imapflow";
 import nodemailer from "nodemailer";
 import type { ServerConfig, TestResult } from "@ncmail/shared";
@@ -126,10 +127,14 @@ export const isConnectionLost = (e: any) => LOST.has(e?.code);
 
 // Mail servers refuse logins past a per-user limit (Dovecot: 10 per user and address, Gmail: 15), and the refused ones fail
 // whatever asked for them. Pooled connections per login are capped below that: past the cap a request waits for one to be
-// handed back. The cap is soft: after SLOT_WAIT_MS it opens one anyway, so work that holds a connection while it asks for
-// another can never wait forever.
+// handed back, and after SLOT_WAIT_MS gives up with an error rather than open one more. The one exception is work that
+// already holds a connection for this login and asks for another while it still holds it (waiting there could wait for
+// itself): `holding` follows each connection through the code it runs, so such a request opens one past the cap.
 const MAX_CONNECTIONS = () => Number(process.env.NCMAIL_IMAP_MAX_CONNECTIONS) || 6;
-const SLOT_WAIT_MS = 10_000;
+const SLOT_WAIT_MS = 60_000;
+interface Held { key: string; active: boolean }
+const holding = new AsyncLocalStorage<readonly Held[]>();
+const holdsAlready = (key: string) => (holding.getStore() ?? []).some((h) => h.active && h.key === key);
 const openCount = new Map<string, number>();
 const slotWaiters = new Map<string, (() => void)[]>();
 const wakeOne = (key: string) => slotWaiters.get(key)?.shift()?.();
@@ -145,7 +150,8 @@ export async function withImap<T>(cfg: ServerConfig, fn: (c: ImapFlow) => Promis
   let c: ImapFlow | undefined;
   for (const deadline = Date.now() + SLOT_WAIT_MS; ;) {
     c = opts.fresh ? undefined : await takeIdle(key);
-    if (c || (openCount.get(key) ?? 0) < MAX_CONNECTIONS() || Date.now() >= deadline) break;
+    if (c || (openCount.get(key) ?? 0) < MAX_CONNECTIONS() || holdsAlready(key)) break;
+    if (Date.now() >= deadline) throw Object.assign(new Error("The mail server is busy with this account's other requests. Try again in a moment."), { code: "ImapBusy", statusCode: 503 });
     await waitForSlot(key, deadline - Date.now());
   }
   if (!c) {
@@ -163,12 +169,15 @@ export async function withImap<T>(cfg: ServerConfig, fn: (c: ImapFlow) => Promis
   }
   let healthy = true;
   imapInUse++;
+  const held: Held = { key, active: true };
   try {
-    return await fn(c);
+    const conn = c;
+    return await holding.run([...(holding.getStore() ?? []), held], () => fn(conn));
   } catch (e) {
     healthy = false;
     throw e;
   } finally {
+    held.active = false; // work it started and left running no longer counts as holding it
     imapInUse--;
     const list = idlePool.get(key) ?? [];
     if (healthy && c.usable && list.length < MAX_IDLE) {

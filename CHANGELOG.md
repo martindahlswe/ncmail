@@ -10,6 +10,10 @@ All notable changes to NCMail are documented here. The format follows
 - Mail inside Nextcloud could stay on its loading screen and then say the session had ended: since 0.5.0 the frame can
   be ready before Nextcloud's page listens for it, and its first request for a sign-in token was lost. It now asks again
   every second until Nextcloud answers.
+- The cap on IMAP connections per mail login (0.5.0) could still be passed under load: a request that had waited 10
+  seconds opened one more connection anyway, so slow work (adding calendar invitations, for example) could push an
+  account past the mail server's limit. Requests now wait for a connection to come free, and after a minute report that
+  the mail server is busy instead. Only work that asks for a second connection while it holds one may go past the cap.
 
 ## [0.5.0] - 2026-12-01
 
