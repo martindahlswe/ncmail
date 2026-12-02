@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { user } from "./env.ts";
-import { addAccount, api, deliver, resetMailbox, syncFolder, waitFor, type Acct, type Msg } from "./helpers.ts";
+import { addAccount, api, deliver, resetMailbox, sleep, syncFolder, waitFor, type Acct, type Msg } from "./helpers.ts";
 
 const U = user(14);
 let acct: Acct;
@@ -171,6 +171,9 @@ describe("message text", () => {
     it("removes the index when turned off, and can rebuild it", async () => {
       await api(`/accounts/${acct.id}/index`, { method: "PATCH", body: { enabled: false } });
       expect(await subjects("zebrafish")).toEqual([]);
+      expect((await api(`/accounts/${acct.id}/index`)).indexed).toBe(0);
+      // and it stays gone: an indexing batch that was running when it was turned off writes nothing more
+      await sleep(1500);
       expect((await api(`/accounts/${acct.id}/index`)).indexed).toBe(0);
       await api(`/accounts/${acct.id}/index`, { method: "PATCH", body: { enabled: true } });
       await waitFor(async () => (await subjects("zebrafish")).length === 1, { what: "index to rebuild" });

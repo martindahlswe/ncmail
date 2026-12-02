@@ -51,10 +51,18 @@ export async function indexCounts(accountId: string) {
   return r as { total: number; indexed: number };
 }
 
+/**
+ * Stores one message's text, but only while its account still has the index on. The account row is share-locked while
+ * doing so: turning the index off (an update of that row) waits for a write in progress, and every write after it sees the
+ * index is off. Without this, a batch already running when the index was turned off kept writing after its rows were
+ * deleted, leaving part of an index that should be gone.
+ */
 async function put(messageId: string, text: string) {
   const clipped = text.slice(0, MAX_TEXT_CHARS);
   await bgPool.query(
-    `insert into message_text (message_id, tsv) values ($1, to_tsvector('simple', $2))
+    `insert into message_text (message_id, tsv)
+     select m.id, to_tsvector('simple', $2) from messages m join folders f on f.id = m.folder_id join accounts a on a.id = f.account_id
+      where m.id = $1 and a.index_bodies for share of a
      on conflict (message_id) do update set tsv = excluded.tsv`,
     [messageId, clipped.replace(/\u0000/g, "")]);
 }
