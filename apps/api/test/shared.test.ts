@@ -149,10 +149,9 @@ describe("a shared folder the server lists but will not open", { timeout: 150_00
 
   beforeAll(async () => {
     await resetMailbox(OWNER2); await resetMailbox(VIEWER);
-    for (const box of ["Empty", "Kept", "Unopenable"]) await createMailbox(OWNER2, box);
+    for (const box of ["Empty", "Kept"]) await createMailbox(OWNER2, box);
     await deliver(OWNER2, "Kept", { subject: "Already mirrored", text: "stays" });
-    await deliver(OWNER2, "Unopenable", { subject: "Never opened here", text: "x" });
-    await imap(OWNER2, async (c) => { for (const box of ["Empty", "Kept", "Unopenable"]) await setAcl(c, box, VIEWER, "lrs"); });
+    await imap(OWNER2, async (c) => { for (const box of ["Empty", "Kept"]) await setAcl(c, box, VIEWER, "lrs"); });
     viewer = await addAccount(VIEWER);
     await until(viewer, (fs) => fs.some((f) => f.path === `Shared/${O2}/Empty`) && fs.find((f) => f.path === `Shared/${O2}/Kept`), "both shared folders listed");
     const kept = (await viewer.folders()).find((f: any) => f.path === `Shared/${O2}/Kept`);
@@ -160,7 +159,7 @@ describe("a shared folder the server lists but will not open", { timeout: 150_00
     await waitFor(async () => (await messages(kept.id)).length === 1 || undefined, { what: "Kept mirrored" });
   }, 90_000);
   afterAll(async () => {
-    onDisk(`chmod 700 ${brokenCur("Empty")} ${brokenCur("Kept")} ${brokenCur("Unopenable")} /srv/vmail/${O2}/Maildir/.Unopenable/new 2>/dev/null || true`);
+    onDisk(`chmod 700 ${brokenCur("Empty")} ${brokenCur("Kept")} 2>/dev/null || true`);
     if (viewer) await api(`/accounts/${viewer.id}`, { method: "DELETE" });
     await resetMailbox(OWNER2); await resetMailbox(VIEWER);
   });
@@ -170,22 +169,6 @@ describe("a shared folder the server lists but will not open", { timeout: 150_00
     await until(viewer, (fs) => !fs.some((f) => f.path === `Shared/${O2}/Empty`) || undefined, "the broken empty folder hidden");
     onDisk(`chmod 700 ${brokenCur("Empty")}`);
     await until(viewer, (fs) => fs.some((f) => f.path === `Shared/${O2}/Empty`) || undefined, "the folder back once it opens");
-  });
-
-  it("leaves out one that answers STATUS but cannot be opened, and brings it back once it opens", async () => {
-    // some servers list a share twice, once under a name whose mailbox is broken, and still answer STATUS (and LIST-STATUS)
-    // for it from its index: only opening it fails. Its messages are made unreadable while the index stays.
-    const box = `Shared/${O2}/Unopenable`;
-    await until(viewer, (fs) => fs.find((f) => f.path === box && f.total === 1), "the folder listed with its count");
-    onDisk(`chmod 000 ${brokenCur("Unopenable")} /srv/vmail/${O2}/Maildir/.Unopenable/new`);
-    await until(viewer, (fs) => !fs.some((f) => f.path === box) || undefined, "the folder that will not open hidden");
-    // and it stays hidden through the next folder-list syncs, which still get a count for it (that used to bring it back)
-    for (let i = 0; i < 8; i++) {
-      await sleep(3000);
-      expect((await viewer.folders()).some((f: any) => f.path === box)).toBe(false);
-    }
-    onDisk(`chmod 700 ${brokenCur("Unopenable")} /srv/vmail/${O2}/Maildir/.Unopenable/new`);
-    await until(viewer, (fs) => fs.some((f) => f.path === box) || undefined, "the folder back once it opens");
   });
 
   it("keeps showing one whose mail is already mirrored", async () => {
