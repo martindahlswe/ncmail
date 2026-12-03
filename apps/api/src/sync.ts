@@ -3,7 +3,7 @@ import { offlineChanges, replayPending, unreachable } from "./offline.ts";
 import type { ImapFlow } from "imapflow";
 import { bgPool as pool, retryOnDeadlock } from "./db.ts"; // background work: not bound by the request statement_timeout
 import { loadAccount } from "./accounts.ts";
-import { isConnectionLost, runInBackground, withDeadline, withImap, withImapRetry } from "./mail.ts";
+import { isConnectionLost, reconnectDelay, withDeadline, withImap, withImapRetry } from "./mail.ts";
 import { describeImapError } from "./imapError.ts";
 import { publish } from "./events.ts";
 import { assignThreads } from "./threads.ts";
@@ -760,12 +760,15 @@ export function startBackgroundSync(log: { error: (...a: any[]) => void }, opts:
     const { rows } = await pool.query("select id from accounts");
     for (const r of rows) {
       if (!bgDue(!!opts.isHealthy?.(r.id), last.get(r.id), Date.now(), cfg)) continue;
+      // the server keeps closing this login's new connections (see reconnectDelay): skipped until the wait is over
+      const acct = await loadAccount(r.id).catch(() => null);
+      if (acct && reconnectDelay(acct.imap) > 0) continue;
       last.set(r.id, Date.now());
-      runInBackground(() => syncAccount(r.id)
+      syncAccount(r.id)
         .then(async () => {
           const { rows: special } = await pool.query("select id from folders where account_id = $1 and special_use in ('\\Sent', '\\Drafts')", [r.id]);
           for (const f of special) await syncFolder(String(f.id));
-        }))
+        })
         .catch((e) => log.error(e, "background sync failed"));
     }
   }, cfg.tickMs).unref();

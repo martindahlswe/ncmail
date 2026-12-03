@@ -54,8 +54,8 @@ All notable changes to NCMail are documented here. The format follows
   asked on every folder-list sync, and reconnected at once, so the crash repeated all day. Now a folder whose connection
   dropped twice in a day while the server was asked about it is not asked again for a week (it is then read-only,
   unless its rights were known), and folders that will not open are not asked at all. When the server keeps closing
-  new connections, background syncs wait before they open another: 10 seconds, then twice as long each time, at most
-  10 minutes (what you do yourself still connects at once). `NCMAIL_NO_ACL` turns the rights and sharing commands off altogether.
+  new connections, the background sync and the push connection wait before they connect again: 10 seconds, then twice
+  as long each time, at most 10 minutes (what you do yourself still connects at once). `NCMAIL_NO_ACL` turns the rights and sharing commands off altogether.
 - **NCMail names itself to the mail server** (IMAP ID: "NCMail" and its version), so server logs show which program
   connects, not the IMAP library it is built on.
 - Conversations showed unsent drafts of your replies (with Edit draft) among the messages, and counted them. Drafts are

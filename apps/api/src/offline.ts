@@ -16,7 +16,7 @@ export const offlineChanges = () => process.env.NCMAIL_OFFLINE_CHANGES === "1";
 
 // ---- can the mail server be reached? ----
 const NET_CODES = new Set(["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "ETIMEDOUT", "EHOSTUNREACH", "ENETUNREACH", "ENETDOWN", "ECONNRESET", "EPIPE",
-  "NoConnection", "EConnectionClosed", "ETIMEOUT", "CONNECT_TIMEOUT", "GREETING_TIMEOUT", "ImapBackoff"]); // (ImapBackoff: see reconnectDelay)
+  "NoConnection", "EConnectionClosed", "ETIMEOUT", "CONNECT_TIMEOUT", "GREETING_TIMEOUT"]);
 /** The work did not reach the mail server because the network or the server is not there (not: the server said no). */
 export function unreachable(e: any): boolean {
   if (!e) return false;

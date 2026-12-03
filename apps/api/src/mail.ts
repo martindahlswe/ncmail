@@ -38,8 +38,8 @@ export function imapClient(c: ServerConfig, lookup: LookupFunction | undefined, 
  * counts when the server, not this service, closed a connection that had been signed in for less than SHORT_LIVED_MS. From the
  * third such drop in a row, new connections for that login wait: 10 seconds, then twice as long each time, at most 10 minutes.
  * A quiet DROP_RESET_MS starts over. (A connection a firewall drops after long silence is not short-lived, and does not count.)
- * Only background work waits (runInBackground: the background sync, the IDLE watcher's syncs); what a person asks for connects
- * as before. Background work refused while waiting fails as a lost connection ("ImapBackoff"), and is tried again later like one.
+ * Only what reconnects on its own waits: the background sync skips the account, and the IDLE watcher holds off reconnecting.
+ * What a person asks for connects as before.
  */
 const SHORT_LIVED_MS = 120_000;
 const DROP_RESET_MS = 15 * 60_000;
@@ -58,9 +58,6 @@ function watchDrops(client: ImapFlow, key: string) {
     drops.set(key, { streak: d && now - d.last < DROP_RESET_MS ? d.streak + 1 : 1, last: now });
   });
 }
-const backgroundWork = new AsyncLocalStorage<boolean>();
-/** Run work that nobody is waiting for: it holds back while the server keeps closing connections (see reconnectDelay). */
-export const runInBackground = <T>(fn: () => Promise<T>) => backgroundWork.run(true, fn);
 /** How long to wait before opening another connection for this login, in milliseconds (0: now). */
 export function reconnectDelay(c: ServerConfig): number {
   const key = loginKey(c), d = drops.get(key);
@@ -165,7 +162,7 @@ const poolKey = (c: ServerConfig) => `${c.host}:${c.port}:${c.security}:${c.user
 const closeQuietly = (c: ImapFlow) => c.logout().catch(() => c.close());
 
 /** The connection itself is gone (dropped by the server, a firewall or the network): the work never reached the server. */
-const LOST = new Set(["NoConnection", "EConnectionClosed", "StateLogout", "ECONNRESET", "EPIPE", "ImapBackoff"]);
+const LOST = new Set(["NoConnection", "EConnectionClosed", "StateLogout", "ECONNRESET", "EPIPE"]);
 export const isConnectionLost = (e: any) => LOST.has(e?.code);
 
 // Mail servers refuse logins past a per-user limit (Dovecot: 10 per user and address, Gmail: 15), and the refused ones fail
@@ -198,8 +195,6 @@ export async function withImap<T>(cfg: ServerConfig, fn: (c: ImapFlow) => Promis
     await waitForSlot(key, deadline - Date.now());
   }
   if (!c) {
-    const wait = backgroundWork.getStore() ? reconnectDelay(cfg) : 0;
-    if (wait > 0) throw Object.assign(new Error(`The mail server keeps closing the connection. NCMail tries again in ${Math.ceil(wait / 1000)} seconds.`), { code: "ImapBackoff", statusCode: 503 });
     // the slot is taken before anything is awaited, or requests arriving together would all see room for themselves
     openCount.set(key, (openCount.get(key) ?? 0) + 1);
     let released = false;
