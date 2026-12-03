@@ -82,6 +82,13 @@ export async function draftRoutes(app: FastifyInstance) {
       } finally { lock.release(); }
     });
     if (input.replacesUid) await pool.query("delete from messages where folder_id = $1 and uid = $2", [folder.id, input.replacesUid]);
+    // The server told us neither the new UID (no UIDPLUS) nor found it by its Message-ID: bring Drafts in and find it there.
+    // Without it, the next save could not replace this copy and sending could not remove it, so drafts piled up.
+    if (!uid) {
+      await syncFolder(folder.id).catch(() => {});
+      const { rows: [r] } = await pool.query("select uid from messages where folder_id = $1 and message_id = $2 order by uid desc limit 1", [folder.id, messageId]);
+      return { uid: r ? Number(r.uid) : null, encrypted };
+    }
     syncFolder(folder.id).catch(() => {});
     return { uid, encrypted };
   });

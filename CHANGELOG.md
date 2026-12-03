@@ -49,6 +49,13 @@ All notable changes to NCMail are documented here. The format follows
   and the unread count for the dock, and hooks for opening Talk links and following the system's accent colour. The
   service refuses to start with the token and `NCMAIL_AUTH=nextcloud` together.
 
+### Fixed
+- Conversations showed unsent drafts of your replies (with Edit draft) among the messages, and counted them. Drafts are
+  now left out of conversations, as Trash and Junk are, except when you look at the Drafts folder itself.
+- On a mail server that does not report a saved message's UID, and does not find it by its Message-ID either, every
+  autosave of a draft added another copy, and sending did not remove them. The service now finds the saved draft in
+  its copy of the Drafts folder, so each save replaces the last one and sending removes it.
+
 ## [0.6.1] - 2026-12-03
 
 ### Fixed
