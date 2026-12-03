@@ -1,6 +1,6 @@
 # How NCMail works
 
-NCMail is a fast webmail client that runs as an app inside Nextcloud. This page describes the design as it is in 0.6.0: what it is
+NCMail is a fast webmail client that runs as an app inside Nextcloud. This page describes the design as it is in 0.6.1: what it is
 built from, how the parts trust each other, where data lives, how fast it is, and how it is tested. For what it does, see the
 [README](../README.md) and [features.md](features.md); for running it, [deployment.md](deployment.md) and [configuration.md](configuration.md).
 

@@ -6,6 +6,8 @@ All notable changes to NCMail are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-03
+
 ### Fixed
 - A folder you had opened inside a collapsed branch (a shared mailbox, say) kept that branch open: collapsing it did
   nothing. The branches above a folder now open once when you open it, and after that close when you collapse them.
@@ -329,7 +331,8 @@ into `custom_apps/`). The app supports Nextcloud 33, 34 and 35. See [docs/deploy
 - Shared folders follow the mail server's own permissions, which servers cache briefly, so a change can take a few
   minutes to show.
 
-[Unreleased]: https://github.com/martindahlswe/ncmail/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/martindahlswe/ncmail/compare/v0.6.1...HEAD
+[0.6.1]: https://github.com/martindahlswe/ncmail/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/martindahlswe/ncmail/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/martindahlswe/ncmail/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/martindahlswe/ncmail/compare/v0.3.0...v0.4.0
