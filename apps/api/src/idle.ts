@@ -2,7 +2,7 @@ import { guardedLookup } from "./netguard.ts";
 import type { ImapFlow } from "imapflow";
 import { pool } from "./db.ts";
 import { loadAccount } from "./accounts.ts";
-import { imapClient } from "./mail.ts";
+import { imapClient, reconnectDelay, runInBackground } from "./mail.ts";
 import { syncAccount, syncFolder } from "./sync.ts";
 
 /**
@@ -41,7 +41,7 @@ function watch(accountId: string, log: Log): Watcher {
     timer = setTimeout(async () => {
       if (running) { again = true; return; }
       running = true;
-      try { do { again = false; await syncFolder(folderId, client ?? undefined); } while (again); }
+      try { do { again = false; await runInBackground(() => syncFolder(folderId, client ?? undefined)); } while (again); }
       catch (e) { log.error(e, "idle-triggered sync failed"); }
       finally { running = false; }
     }, 300);
@@ -54,9 +54,12 @@ function watch(accountId: string, log: Log): Watcher {
       try {
         const cfg = await loadAccount(accountId);
         let inbox = await inboxFolder(accountId);
-        if (!inbox) { await syncAccount(accountId); inbox = await inboxFolder(accountId); }
+        if (!inbox) { await runInBackground(() => syncAccount(accountId)); inbox = await inboxFolder(accountId); }
         if (!inbox) throw new Error("INBOX not found");
 
+        // the server has been closing new connections for this login: wait as the pool does (see reconnectDelay)
+        for (let wait = reconnectDelay(cfg.imap); wait > 0 && !stopped; wait = reconnectDelay(cfg.imap)) { w.state = "waiting (the server keeps closing connections)"; await sleep(wait); }
+        if (stopped) break;
         // autoIdleDelay: enter IDLE almost immediately (default is 15s of inactivity).
         c = client = imapClient(cfg.imap, await guardedLookup(cfg.imap.host, "mail server", undefined, { kind: "imap", port: cfg.imap.port }), { autoIdleDelay: 1000 });
         c.on("error", () => {});

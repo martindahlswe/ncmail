@@ -104,6 +104,7 @@ The file is re-read when it changes; a mistake in it is logged and ignored.
 | `NCMAIL_HEAVY_ROWS` | | Folder size from which an import counts as big. |
 | `NCMAIL_MAX_OLDER_SEARCHES` | `4` | Searches of older, unsynced mail that run at the same time. |
 | `NCMAIL_CAP_MIN_MESSAGES` | | Smallest folder that the sync window is applied to. |
+| `NCMAIL_NO_ACL` | | Set to `1` for a mail server that crashes or misbehaves on the ACL commands (MYRIGHTS, GETACL): NCMail stops sending them. Shared folders still work, but without your rights in them, and folders cannot be shared from NCMail. |
 | `NCMAIL_NO_LIST_STATUS`, `NCMAIL_STATUS_BUDGET` | | Tuning for servers that are slow at folder counts. |
 | `NCMAIL_BG_TICK_MS`, `NCMAIL_BG_HEALTHY_MS`, `NCMAIL_BG_DEGRADED_MS` | | How often the background sync checks accounts that IDLE keeps up to date or not. |
 | `NCMAIL_SNOOZE_TICK_MS`, `NCMAIL_CALENDAR_POLL_MS` | | How often snoozed messages and calendar answers are checked. |

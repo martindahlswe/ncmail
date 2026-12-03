@@ -6,13 +6,14 @@ import { ImapFlow } from "imapflow";
 import nodemailer from "nodemailer";
 import type { ServerConfig, TestResult } from "@ncmail/shared";
 import { guardedLookup, guardHost, requireTls } from "./netguard.ts";
+import { SERVICE_VERSION } from "./compat.ts";
 
 /**
  * An IMAP client for a server that passed the address check. `lookup` (from guardedLookup) makes the socket connect only to the
  * checked addresses; ImapFlow hands its `tls` options to net/tls.connect, and keeps the host name for SNI and certificate checks.
  */
 export function imapClient(c: ServerConfig, lookup: LookupFunction | undefined, extra: Record<string, unknown> = {}) {
-  return new ImapFlow({
+  const client = new ImapFlow({
     host: c.host,
     ...(lookup ? { tls: { lookup } } : {}),
     port: c.port,
@@ -23,8 +24,50 @@ export function imapClient(c: ServerConfig, lookup: LookupFunction | undefined, 
     connectionTimeout: 10_000,
     greetingTimeout: 10_000,
     socketTimeout: 30_000,
+    // the ID command (RFC 2971): server logs name this program, not the IMAP library it is built on
+    clientInfo: { name: "NCMail", version: SERVICE_VERSION, vendor: false, "support-url": "https://github.com/martindahlswe/ncmail/issues" },
     ...extra,
   });
+  watchDrops(client, loginKey(c));
+  return client;
+}
+
+/**
+ * Connections the server ends soon after they were opened, again and again (a server process that crashes on something this
+ * service asks), must not be opened again at once each time: that turns one problem into thousands of crashes a day. A drop
+ * counts when the server, not this service, closed a connection that had been signed in for less than SHORT_LIVED_MS. From the
+ * third such drop in a row, new connections for that login wait: 10 seconds, then twice as long each time, at most 10 minutes.
+ * A quiet DROP_RESET_MS starts over. (A connection a firewall drops after long silence is not short-lived, and does not count.)
+ * Only background work waits (runInBackground: the background sync, the IDLE watcher's syncs); what a person asks for connects
+ * as before. Background work refused while waiting fails as a lost connection ("ImapBackoff"), and is tried again later like one.
+ */
+const SHORT_LIVED_MS = 120_000;
+const DROP_RESET_MS = 15 * 60_000;
+const DROP_BASE_MS = () => Number(process.env.NCMAIL_RECONNECT_BACKOFF_MS) || 10_000;
+const DROP_MAX_MS = 10 * 60_000;
+const drops = new Map<string, { streak: number; last: number }>();
+const loginKey = (c: ServerConfig) => `${c.host.toLowerCase()}:${c.port}:${c.username.toLowerCase()}`;
+function watchDrops(client: ImapFlow, key: string) {
+  let opened = 0;
+  const connect = client.connect.bind(client);
+  client.connect = async () => { await connect(); opened = Date.now(); };
+  client.once("close", () => {
+    const now = Date.now();
+    if (!opened || client.closedByClient || now - opened > SHORT_LIVED_MS) return;
+    const d = drops.get(key);
+    drops.set(key, { streak: d && now - d.last < DROP_RESET_MS ? d.streak + 1 : 1, last: now });
+  });
+}
+const backgroundWork = new AsyncLocalStorage<boolean>();
+/** Run work that nobody is waiting for: it holds back while the server keeps closing connections (see reconnectDelay). */
+export const runInBackground = <T>(fn: () => Promise<T>) => backgroundWork.run(true, fn);
+/** How long to wait before opening another connection for this login, in milliseconds (0: now). */
+export function reconnectDelay(c: ServerConfig): number {
+  const key = loginKey(c), d = drops.get(key);
+  if (!d) return 0;
+  if (Date.now() - d.last >= DROP_RESET_MS) { drops.delete(key); return 0; }
+  if (d.streak < 3) return 0;
+  return Math.max(0, d.last + Math.min(DROP_BASE_MS() * 2 ** (d.streak - 3), DROP_MAX_MS) - Date.now());
 }
 
 /**
@@ -122,7 +165,7 @@ const poolKey = (c: ServerConfig) => `${c.host}:${c.port}:${c.security}:${c.user
 const closeQuietly = (c: ImapFlow) => c.logout().catch(() => c.close());
 
 /** The connection itself is gone (dropped by the server, a firewall or the network): the work never reached the server. */
-const LOST = new Set(["NoConnection", "EConnectionClosed", "StateLogout", "ECONNRESET", "EPIPE"]);
+const LOST = new Set(["NoConnection", "EConnectionClosed", "StateLogout", "ECONNRESET", "EPIPE", "ImapBackoff"]);
 export const isConnectionLost = (e: any) => LOST.has(e?.code);
 
 // Mail servers refuse logins past a per-user limit (Dovecot: 10 per user and address, Gmail: 15), and the refused ones fail
@@ -155,6 +198,8 @@ export async function withImap<T>(cfg: ServerConfig, fn: (c: ImapFlow) => Promis
     await waitForSlot(key, deadline - Date.now());
   }
   if (!c) {
+    const wait = backgroundWork.getStore() ? reconnectDelay(cfg) : 0;
+    if (wait > 0) throw Object.assign(new Error(`The mail server keeps closing the connection. NCMail tries again in ${Math.ceil(wait / 1000)} seconds.`), { code: "ImapBackoff", statusCode: 503 });
     // the slot is taken before anything is awaited, or requests arriving together would all see room for themselves
     openCount.set(key, (openCount.get(key) ?? 0) + 1);
     let released = false;

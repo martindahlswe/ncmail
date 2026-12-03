@@ -49,6 +49,15 @@ All notable changes to NCMail are documented here. The format follows
   service refuses to start with the token and `NCMAIL_AUTH=nextcloud` together.
 
 ### Fixed
+- **Shared folders no longer crash the mail server's session over and over.** A mail server's IMAP process could crash
+  when asked for your rights in some shared folders (Dovecot 2.3: "Module context acl_storage_module missing"). NCMail
+  asked on every folder-list sync, and reconnected at once, so the crash repeated all day. Now a folder whose connection
+  dropped twice in a day while the server was asked about it is not asked again for a week (it is then read-only,
+  unless its rights were known), and folders that will not open are not asked at all. When the server keeps closing
+  new connections, background syncs wait before they open another: 10 seconds, then twice as long each time, at most
+  10 minutes (what you do yourself still connects at once). `NCMAIL_NO_ACL` turns the rights and sharing commands off altogether.
+- **NCMail names itself to the mail server** (IMAP ID: "NCMail" and its version), so server logs show which program
+  connects, not the IMAP library it is built on.
 - Conversations showed unsent drafts of your replies (with Edit draft) among the messages, and counted them. Drafts are
   now left out of conversations, as Trash and Junk are, except when you look at the Drafts folder itself.
 - On a mail server that does not report a saved message's UID, and does not find it by its Message-ID either, every
