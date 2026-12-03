@@ -126,7 +126,8 @@ export async function mailRoutes(app: FastifyInstance) {
   });
 
   // ---- message list: keyset pagination in any of several orders; threads=1 collapses conversations to one row ----
-  const hiddenFolders = "(f.special_use is null or f.special_use not in ('\\Trash','\\Junk') or f.id = $3)";
+  // Conversations leave out Trash, Junk and Drafts (unsent copies of your replies) unless you are looking at that folder
+  const hiddenFolders = "(f.special_use is null or f.special_use not in ('\\Trash','\\Junk','\\Drafts') or f.id = $3)";
   const unseenOf = (alias: string) => `not ('\\Seen' = any(${alias}.flags))`;
   const SORTS: Record<string, { key: string; dir: "asc" | "desc"; type: string }> = {
     date_desc: { key: "m.date", dir: "desc", type: "timestamptz" },
