@@ -48,6 +48,9 @@ import { guardHost, requireTls } from "./netguard.ts";
 import { labelRoutes } from "./labels.ts";
 import { sieveRoutes } from "./sieve/routes.ts";
 import { unifiedRoutes } from "./unified.ts";
+import { desktopMode, desktopRoutes } from "./desktop.ts";
+import { davRoutes, startCalendarCopies } from "./dav/routes.ts";
+import { pendingRoutes, startReplay } from "./offline.ts";
 import { startSnooze } from "./snooze.ts";
 import { ncRoutes } from "./nextcloud/link.ts";
 import { contactRoutesNc } from "./nextcloud/contacts.ts";
@@ -128,7 +131,7 @@ startAdminPresetRefresh();
 // Cached message bodies are a copy of mail that lives on the server anyway: keep them for a limited time (they are fetched again when opened).
 const pruneBodies = () => bgPool.query("delete from message_bodies where fetched_at < now() - make_interval(days => $1)", [Number(process.env.NCMAIL_BODY_CACHE_DAYS ?? 90)]).catch(() => {});
 if (Number(process.env.NCMAIL_BODY_CACHE_DAYS ?? 90) > 0) { setTimeout(pruneBodies, 60_000).unref(); setInterval(pruneBodies, 6 * 3600_000).unref(); }
-if (authMode === "single") app.log.warn("NCMAIL_AUTH is not set: single-user mode, the app accepts only connections from this machine. Set NCMAIL_AUTH=nextcloud and NEXTCLOUD_URL for anything shared.");
+if (authMode === "single" && !desktopMode()) app.log.warn("NCMAIL_AUTH is not set: single-user mode, the app accepts only connections from this machine. Set NCMAIL_AUTH=nextcloud and NEXTCLOUD_URL for anything shared.");
 if (authMode === "nextcloud" && !process.env.NCMAIL_PUBLIC_URL) app.log.warn("NCMAIL_PUBLIC_URL is not set, so sign-in tokens are not checked against this service's address. Set it to the address users' browsers use for Mail.");
 if (authMode === "nextcloud" && !process.env.NCMAIL_HANDOFF_PUBLIC_KEY && !keyFetchAllowed(process.env.NEXTCLOUD_URL ?? "")) app.log.warn("NEXTCLOUD_URL is plain http on a public address, so Nextcloud's signing key will not be fetched and nobody can sign in. Use https, pin NCMAIL_HANDOFF_PUBLIC_KEY, or set NCMAIL_HANDOFF_KEY_HTTP=1.");
 if (authMode === "off") app.log.warn("NCMAIL_AUTH=off: there is no sign-in, anyone who can reach this service has full access to every mail account in it. Use this only on a closed network.");
@@ -164,8 +167,13 @@ await app.register(filesRoutes);
 await app.register(labelRoutes);
 await app.register(sieveRoutes);
 await app.register(unifiedRoutes);
+if (desktopMode()) await app.register(desktopRoutes); // only for the desktop app's own process
+await app.register(davRoutes);
+await app.register(pendingRoutes);
 startSnooze(app.log);
 startCalendarSync(app);
+startCalendarCopies(app.log);
+startReplay(app.log);
 app.get("/api/idle", async (req) => {
   if (!req.owner) return idleStatus(); // no sign-in: one person's machine
   const { rows } = await pool.query("select id from accounts where owner = $1", [req.owner]);

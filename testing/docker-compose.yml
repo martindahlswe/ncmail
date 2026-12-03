@@ -23,3 +23,11 @@ services:
   mailpit:                        # catches everything the app sends
     image: axllent/mailpit:latest@sha256:23a2ef85bc50853ab3093645d1d64679afd8887e89da5e48a88940c172591a4e
     ports: ["127.0.0.1:11025:1025", "127.0.0.1:18025:8025"]
+
+  radicale:                       # a CalDAV and CardDAV server for the calendar and contacts tests
+    image: tomsquest/docker-radicale:3.5.4.0@sha256:99a1145aafab55f211389a303a553109d06ff2c00f634847a52b8561bd01f172
+    ports: ["127.0.0.1:15232:5232"]
+    volumes:
+      - ./radicale/config:/config/config:ro
+      - ./radicale/users:/config/users:ro
+    tmpfs: ["/data:uid=2999,gid=2999"]   # uid/gid the image runs Radicale as

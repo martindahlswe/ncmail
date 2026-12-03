@@ -12,6 +12,7 @@ import { loadMessage } from "../routes.ts";
 import { discoverCalendars, getObject, getObjectTagged, homeUrl, normalizeBase, putObject, type DavCfg } from "./caldav.ts";
 import { myAnswer, parseIcs, toCalendarObject, type IcsEvent } from "./ics.ts";
 import { parseAuth, senderAuthenticated } from "../phishing.ts";
+import { creds as davCreds } from "../dav/routes.ts";
 
 /** Invitations are small; a bigger message in the inbox is not downloaded just to look for one (it can still be added by hand). */
 const INVITE_MAX_BYTES = 10 * 1024 * 1024;
@@ -21,13 +22,23 @@ const INVITE_MAX_BYTES = 10 * 1024 * 1024;
  * so the calendar app offers Accept / Tentative / Decline (and Nextcloud sends the reply to the organizer itself).
  */
 
-export interface Link extends DavCfg { accountId: string; calendarUrl: string; calendarName: string; autoImport: boolean }
+export interface Link extends DavCfg { accountId: string; calendarUrl: string; calendarName: string; autoImport: boolean; collectionId: string | null }
 const httpError = (statusCode: number, message: string) => Object.assign(new Error(message), { statusCode });
 
 export async function getLink(accountId: string): Promise<(Link & { useConnection: boolean }) | null> {
   const { rows: [r] } = await pool.query("select l.*, a.owner from calendar_links l join accounts a on a.id = l.account_id where l.account_id = $1", [accountId]);
   if (!r) return null;
-  const base = { accountId, calendarUrl: r.calendar_href, calendarName: r.calendar_name, autoImport: r.auto_import, useConnection: !!r.use_connection };
+  if (r.collection_id) {
+    // a calendar from Calendars & contacts: its address and name as they are now, signed in with its connection
+    const { rows: [c] } = await pool.query(
+      `select c.url, c.name, row_to_json(d.*) as dav from dav_collections c join dav_accounts d on d.id = c.dav_account_id
+       where c.id = $1 and c.kind = 'calendar' and d.owner = $2`, [r.collection_id, r.owner]);
+    if (!c) return null;
+    const cr = await davCreds(c.dav).catch(() => null);
+    if (!cr) return null; // its Nextcloud connection was removed: nothing to sign in with
+    return { accountId, calendarUrl: c.url, calendarName: c.name, autoImport: r.auto_import, useConnection: false, collectionId: r.collection_id, baseUrl: c.dav.base_url, username: cr.username, password: cr.password };
+  }
+  const base = { accountId, calendarUrl: r.calendar_href, calendarName: r.calendar_name, autoImport: r.auto_import, useConnection: !!r.use_connection, collectionId: null };
   if (r.use_connection) { // the user's Nextcloud connection, looked up now: its address is always NEXTCLOUD_URL
     const nl = await getNcLink(r.owner);
     if (!nl) return null; // the connection to Nextcloud was removed: nothing to sign in with
@@ -83,6 +94,8 @@ export async function importIcs(link: Link, text: string, mine: string[], messag
   const r = await putObject(link, url, obj, !existing, tagged?.etag || undefined);
   if (r === "exists") return { action: "skipped", reason: "already in your calendar", uid: ev.uid };
   if (r === "changed") return { action: "skipped", reason: "the calendar entry changed meanwhile", uid: ev.uid };
+  // a calendar from Calendars & contacts: its copy is read again before the calendar is shown next
+  if (link.collectionId) await pool.query("update dav_collections set calendar_synced_at = null where id = $1", [link.collectionId]);
   await pool.query(
     `insert into calendar_imports (account_id, uid, recurrence_id, sequence, href, status, message_id) values ($1,$2,'',$3,$4,$5,$6)
      on conflict (account_id, uid, recurrence_id) do update set sequence = excluded.sequence, status = excluded.status, imported_at = now(), message_id = excluded.message_id,
@@ -203,7 +216,26 @@ export async function calendarRoutes(app: FastifyInstance) {
 
   app.get<{ Params: { id: string } }>("/api/accounts/:id/calendar", async (req) => {
     const l = await getLink(req.params.id);
-    return { linked: !!l, baseUrl: l?.baseUrl ?? "", username: l?.username ?? "", calendarUrl: l?.calendarUrl ?? "", calendarName: l?.calendarName ?? "", autoImport: l?.autoImport ?? true, suggestedUrl: process.env.NEXTCLOUD_URL ?? "" };
+    return { linked: !!l, collectionId: l?.collectionId ?? null, legacy: !!l && !l.collectionId, baseUrl: l?.baseUrl ?? "", username: l?.collectionId ? "" : l?.username ?? "", calendarUrl: l?.calendarUrl ?? "", calendarName: l?.calendarName ?? "", autoImport: l?.autoImport ?? true, suggestedUrl: process.env.NEXTCLOUD_URL ?? "" };
+  });
+
+  // Invitations into one of the calendars connected under Calendars & contacts.
+  app.put<{ Params: { id: string } }>("/api/accounts/:id/calendar/collection", async (req) => {
+    const b = z.object({ collectionId: z.string().uuid(), autoImport: z.boolean().default(true) }).parse(req.body);
+    const owner = await ownerOf(req.params.id);
+    if (owner !== req.owner) throw httpError(404, "Account not found");
+    const { rows: [c] } = await pool.query(
+      `select c.id, c.url, c.name, c.read_only, d.base_url from dav_collections c join dav_accounts d on d.id = c.dav_account_id
+       where c.id = $1 and c.kind = 'calendar' and d.owner = $2`, [b.collectionId, owner]);
+    if (!c) throw httpError(404, "That calendar was not found.");
+    if (c.read_only) throw httpError(400, `"${c.name}" is read-only, so invitations cannot be added to it.`);
+    await pool.query(
+      `insert into calendar_links (account_id, base_url, username, password_enc, calendar_href, calendar_name, auto_import, use_connection, collection_id) values ($1,$2,'',null,$3,$4,$5,false,$6)
+       on conflict (account_id) do update set base_url = excluded.base_url, username = '', password_enc = null, calendar_href = excluded.calendar_href,
+         calendar_name = excluded.calendar_name, auto_import = excluded.auto_import, use_connection = false, collection_id = excluded.collection_id`,
+      [req.params.id, c.base_url, c.url, c.name, b.autoImport, c.id]);
+    await pool.query("delete from calendar_imports where account_id = $1 and left(href, length($2)) <> $2", [req.params.id, c.url]);
+    return { ok: true };
   });
 
   app.post<{ Params: { id: string } }>("/api/accounts/:id/calendar/discover", async (req) => {
@@ -219,7 +251,7 @@ export async function calendarRoutes(app: FastifyInstance) {
     await pool.query(
       `insert into calendar_links (account_id, base_url, username, password_enc, calendar_href, calendar_name, auto_import, use_connection) values ($1,$2,$3,$4,$5,$6,$7,$8)
        on conflict (account_id) do update set base_url = excluded.base_url, username = excluded.username, password_enc = excluded.password_enc,
-         calendar_href = excluded.calendar_href, calendar_name = excluded.calendar_name, auto_import = excluded.auto_import, use_connection = excluded.use_connection`,
+         calendar_href = excluded.calendar_href, calendar_name = excluded.calendar_name, auto_import = excluded.auto_import, use_connection = excluded.use_connection, collection_id = null`,
       [req.params.id, c.baseUrl, c.username, conn ? null : encrypt(c.password), b.calendarUrl, b.calendarName, b.autoImport, conn]);
     // invitations put into another calendar are not followed any more: their answers live with that server
     await pool.query("delete from calendar_imports where account_id = $1 and left(href, length($2)) <> $2", [req.params.id, b.calendarUrl]);
@@ -254,9 +286,12 @@ export async function calendarRoutes(app: FastifyInstance) {
     if (imp && link) { try { imp.answer = await syncAnswer(app, link, imp, await myEmails(m.account_id)); } catch { /* the calendar is unreachable: show what we last knew */ } }
     return {
       method: parsed.method || "PUBLISH", summary: e.summary, start: e.start, end: e.end, allDay: e.allDay, location: e.location,
+      description: e.description.slice(0, 4000), // for a meeting link (Nextcloud Talk) in the text
       organizer: e.organizer, attendees: e.attendees.length, status: e.status,
       linked: !!link, calendarName: link?.calendarName ?? "", imported: imp?.status ?? null, answer: imp?.answer ?? "",
-      calendarAppUrl: link ? `${link.baseUrl}/apps/calendar/` : null,
+      // a calendar from Calendars & contacts opens in the app's own calendar; an older Nextcloud link in Nextcloud's
+      inApp: !!link?.collectionId,
+      calendarAppUrl: link && !link.collectionId ? `${link.baseUrl}/apps/calendar/` : null,
     };
   });
   app.post<{ Params: { id: string } }>("/api/messages/:id/invite/add", async (req) => {

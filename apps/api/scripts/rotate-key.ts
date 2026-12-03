@@ -7,7 +7,7 @@ import { decryptWith, encrypt, isSealed, seal, unsealWith } from "../src/crypto.
 const targets: [string, string, string][] = [
   ["accounts", "id", "imap_password_enc"], ["accounts", "id", "smtp_password_enc"],
   ["nextcloud_links", "owner", "password_enc"], ["calendar_links", "account_id", "password_enc"],
-  ["sieve_settings", "account_id", "password_enc"], ["crypto_keys", "id", "private_enc"],
+  ["sieve_settings", "account_id", "password_enc"], ["crypto_keys", "id", "private_enc"], ["dav_accounts", "id", "password_enc"],
 ];
 
 type Db = { query: (sql: string, params?: unknown[]) => Promise<{ rows: any[] }> };
@@ -51,8 +51,23 @@ export async function rotateSecrets(db: Db, log: (line: string) => void = consol
       log(`Could not re-encrypt outbox.raw where id = ${r.pk}: ${e?.message ?? e}`);
     }
   }
+  // calendar changes made offline and not sent yet (sealed, bound to the object's address)
+  const { rows: davq } = await db.query("select id::text as pk, url, sealed from pending_dav_changes where sealed is not null");
+  for (const r of davq) {
+    try {
+      const { plain, current } = unsealWith("davq", r.sealed, r.url);
+      if (current) { kept++; continue; }
+      await db.query("update pending_dav_changes set sealed = $1 where id::text = $2", [seal("davq", plain, r.url), r.pk]);
+      changed++;
+    } catch (e: any) {
+      failed.push({ table: "pending_dav_changes", column: "sealed", key: r.pk });
+      log(`Could not re-encrypt pending_dav_changes.sealed where id = ${r.pk}: ${e?.message ?? e}`);
+    }
+  }
   // cached message bodies are only a cache: drop the ones under an old key, they are fetched again when opened
   await db.query("delete from message_bodies");
+  // the copies of calendars are a cache too: they are read from the calendar servers again at the next sync
+  await db.query("delete from dav_objects").catch(() => {});
   return { changed, kept, failed };
 }
 

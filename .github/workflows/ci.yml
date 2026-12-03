@@ -40,7 +40,9 @@ jobs:
       - name: Build the web app
         run: pnpm build
       - name: Start the test mail servers
-        run: pnpm test:up
+        # recreated each time: on a persistent self-hosted runner the containers stay from an earlier job, and their
+        # single-file mounts (test users, configs) keep that checkout's copy after this one rewrote the file
+        run: docker compose -f testing/docker-compose.yml up -d --force-recreate --wait
       - name: Tests
         run: pnpm test
       - name: Show the test servers' log when something failed
@@ -64,7 +66,9 @@ jobs:
       - name: Build the web app
         run: pnpm build
       - name: Start the test mail servers
-        run: pnpm test:up
+        # recreated each time: on a persistent self-hosted runner the containers stay from an earlier job, and their
+        # single-file mounts (test users, configs) keep that checkout's copy after this one rewrote the file
+        run: docker compose -f testing/docker-compose.yml up -d --force-recreate --wait
       - name: Install the browsers
         run: pnpm --filter @ncmail/e2e exec playwright install --with-deps chromium firefox webkit
       - name: Browser tests
@@ -105,7 +109,9 @@ jobs:
       - name: Build the web app
         run: pnpm build
       - name: Start the test mail servers
-        run: pnpm test:up
+        # recreated each time: on a persistent self-hosted runner the containers stay from an earlier job, and their
+        # single-file mounts (test users, configs) keep that checkout's copy after this one rewrote the file
+        run: docker compose -f testing/docker-compose.yml up -d --force-recreate --wait
       - name: Install the browser
         run: pnpm --filter @ncmail/e2e exec playwright install --with-deps chromium
       - name: The app in Nextcloud ${{ matrix.nextcloud }}
@@ -140,7 +146,9 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - name: Start the test mail servers
-        run: pnpm test:up
+        # recreated each time: on a persistent self-hosted runner the containers stay from an earlier job, and their
+        # single-file mounts (test users, configs) keep that checkout's copy after this one rewrote the file
+        run: docker compose -f testing/docker-compose.yml up -d --force-recreate --wait
       - name: Build the new image
         run: docker build --build-arg VERSION="$(node -p "require('./package.json').version")-ci" -t ncmail:upgrade-new .
       - name: Sign in to GHCR

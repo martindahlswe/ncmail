@@ -44,33 +44,50 @@ export async function loadBody(messageId: string | number): Promise<Body | undef
 const MAX_BYTES = 3 * 1024 * 1024;
 const running = new Set<string>();
 
+/** Days of mail in every folder whose bodies are kept for reading offline (NCMAIL_OFFLINE_DAYS; the desktop app sets it). */
+const offlineDays = () => { const n = Number(process.env.NCMAIL_OFFLINE_DAYS); return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0; };
+
 /**
- * Keep the newest INBOX messages' bodies cached, so the mail you are most likely to open next opens instantly.
- * One IMAP command for the whole batch; read-only (does not mark anything as read).
+ * Keep bodies cached ahead of opening: the newest inbox messages, so the mail you are most likely to open next opens instantly,
+ * and with NCMAIL_OFFLINE_DAYS every message of that many days in every folder (Trash and Junk aside), so they can be read
+ * without a connection. A few hundred per run, folder by folder; each sync continues where the last one stopped.
+ * One IMAP command per folder; read-only (does not mark anything as read).
  */
 export function prefetchRecentBodies(accountId: string, limit = 30) {
   if (running.has(accountId)) return;
   running.add(accountId);
   (async () => {
     try {
-      const { rows } = await pool.query(
-        `select m.id, m.uid, f.path from messages m join folders f on f.id = m.folder_id
-         where f.account_id = $1 and f.special_use = '\\Inbox' and m.size < $3
-           and not exists (select 1 from message_bodies b where b.message_id = m.id)
-         order by m.date desc, m.id desc limit $2`, [accountId, limit, MAX_BYTES]);
+      const days = offlineDays();
+      const { rows } = days
+        ? await pool.query(
+          `select m.id, m.uid, f.path from messages m join folders f on f.id = m.folder_id
+           where f.account_id = $1 and m.size < $3 and coalesce(f.special_use, '') not in ('\\Trash', '\\Junk')
+             and m.date > now() - make_interval(days => $4)
+             and not exists (select 1 from message_bodies b where b.message_id = m.id)
+           order by (f.special_use = '\\Inbox') desc nulls last, m.date desc, m.id desc limit $2`, [accountId, Math.max(limit, 300), MAX_BYTES, days])
+        : await pool.query(
+          `select m.id, m.uid, f.path from messages m join folders f on f.id = m.folder_id
+           where f.account_id = $1 and f.special_use = '\\Inbox' and m.size < $3
+             and not exists (select 1 from message_bodies b where b.message_id = m.id)
+           order by m.date desc, m.id desc limit $2`, [accountId, limit, MAX_BYTES]);
       if (!rows.length) return;
+      const byFolder = new Map<string, { id: string; uid: number }[]>();
+      for (const r of rows) byFolder.set(r.path, [...(byFolder.get(r.path) ?? []), { id: String(r.id), uid: Number(r.uid) }]);
       const cfg = await loadAccount(accountId);
       await withImap(cfg.imap, async (c) => {
-        const lock = await c.getMailboxLock(rows[0].path, { readOnly: true });
-        try {
-          const byUid = new Map(rows.map((r) => [Number(r.uid), String(r.id)]));
-          // at most MAX_BYTES + 1 per message: a message that reaches it was bigger than the server said and is not cached
-          // (a cut-off copy must never be shown as the whole message); it is fetched in full when opened
-          for await (const msg of c.fetch([...byUid.keys()].join(","), { uid: true, source: { maxLength: MAX_BYTES + 1 } }, { uid: true })) {
-            if (!msg.source || msg.source.length > MAX_BYTES) continue;
-            try { await storeBody(byUid.get(msg.uid)!, (await parseSource(msg.source)).cache); } catch { /* unparseable: it will be fetched on demand */ }
-          }
-        } finally { lock.release(); }
+        for (const [path, list] of byFolder) {
+          const lock = await c.getMailboxLock(path, { readOnly: true });
+          try {
+            const byUid = new Map(list.map((r) => [r.uid, r.id]));
+            // at most MAX_BYTES + 1 per message: a message that reaches it was bigger than the server said and is not cached
+            // (a cut-off copy must never be shown as the whole message); it is fetched in full when opened
+            for await (const msg of c.fetch([...byUid.keys()].join(","), { uid: true, source: { maxLength: MAX_BYTES + 1 } }, { uid: true })) {
+              if (!msg.source || msg.source.length > MAX_BYTES) continue;
+              try { await storeBody(byUid.get(msg.uid)!, (await parseSource(msg.source)).cache); } catch { /* unparseable: it will be fetched on demand */ }
+            }
+          } finally { lock.release(); }
+        }
       });
     } catch { /* best effort */ }
     finally { running.delete(accountId); }

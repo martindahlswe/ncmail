@@ -49,7 +49,7 @@ export async function internalRoutes(app: FastifyInstance) {
     // folders, messages, bodies, identities, outbox, keys, calendar links cascade; may collide with a running sync
     await retryOnDeadlock(() => bgPool.query("delete from accounts where owner = $1", [uid]));
     await reconcileIdle(app.log); // stop their IDLE connections now (background sync only visits accounts that exist)
-    for (const table of ["templates", "user_prefs", "new_mail", "image_senders"]) await pool.query(`delete from ${table} where owner = $1`, [uid]);
+    for (const table of ["templates", "user_prefs", "new_mail", "image_senders", "dav_accounts"]) await pool.query(`delete from ${table} where owner = $1`, [uid]);
     dropUploadsOf(uid);
     return { ok: true };
   });
