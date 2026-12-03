@@ -1,7 +1,8 @@
 import { execFileSync } from "node:child_process";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { user } from "./env.ts";
-import { addAccount, api, apiRaw, createMailbox, deliver, imap, messages, resetMailbox, syncFolder, waitFor, type Acct } from "./helpers.ts";
+import { IMAP_HOST, IMAP_PORT, SMTP_PORT, TEST_PASSWORD, user } from "./env.ts";
+import { startApi } from "./server.ts";
+import { addAccount, api, apiRaw, createMailbox, deliver, imap, messages, resetMailbox, sleep, syncFolder, waitFor, type Acct } from "./helpers.ts";
 import { setAcl } from "../src/acl.ts";
 
 /** Folders shared between users of the same mail server (IMAP namespaces and ACLs, RFC 2342 / RFC 4314). */
@@ -148,9 +149,10 @@ describe("a shared folder the server lists but will not open", { timeout: 150_00
 
   beforeAll(async () => {
     await resetMailbox(OWNER2); await resetMailbox(VIEWER);
-    for (const box of ["Empty", "Kept"]) await createMailbox(OWNER2, box);
+    for (const box of ["Empty", "Kept", "Unopenable"]) await createMailbox(OWNER2, box);
     await deliver(OWNER2, "Kept", { subject: "Already mirrored", text: "stays" });
-    await imap(OWNER2, async (c) => { await setAcl(c, "Empty", VIEWER, "lrs"); await setAcl(c, "Kept", VIEWER, "lrs"); });
+    await deliver(OWNER2, "Unopenable", { subject: "Never opened here", text: "x" });
+    await imap(OWNER2, async (c) => { for (const box of ["Empty", "Kept", "Unopenable"]) await setAcl(c, box, VIEWER, "lrs"); });
     viewer = await addAccount(VIEWER);
     await until(viewer, (fs) => fs.some((f) => f.path === `Shared/${O2}/Empty`) && fs.find((f) => f.path === `Shared/${O2}/Kept`), "both shared folders listed");
     const kept = (await viewer.folders()).find((f: any) => f.path === `Shared/${O2}/Kept`);
@@ -158,7 +160,7 @@ describe("a shared folder the server lists but will not open", { timeout: 150_00
     await waitFor(async () => (await messages(kept.id)).length === 1 || undefined, { what: "Kept mirrored" });
   }, 90_000);
   afterAll(async () => {
-    onDisk(`chmod 700 ${brokenCur("Empty")} ${brokenCur("Kept")} 2>/dev/null || true`);
+    onDisk(`chmod 700 ${brokenCur("Empty")} ${brokenCur("Kept")} ${brokenCur("Unopenable")} /srv/vmail/${O2}/Maildir/.Unopenable/new 2>/dev/null || true`);
     if (viewer) await api(`/accounts/${viewer.id}`, { method: "DELETE" });
     await resetMailbox(OWNER2); await resetMailbox(VIEWER);
   });
@@ -168,6 +170,22 @@ describe("a shared folder the server lists but will not open", { timeout: 150_00
     await until(viewer, (fs) => !fs.some((f) => f.path === `Shared/${O2}/Empty`) || undefined, "the broken empty folder hidden");
     onDisk(`chmod 700 ${brokenCur("Empty")}`);
     await until(viewer, (fs) => fs.some((f) => f.path === `Shared/${O2}/Empty`) || undefined, "the folder back once it opens");
+  });
+
+  it("leaves out one that answers STATUS but cannot be opened, and brings it back once it opens", async () => {
+    // some servers list a share twice, once under a name whose mailbox is broken, and still answer STATUS (and LIST-STATUS)
+    // for it from its index: only opening it fails. Its messages are made unreadable while the index stays.
+    const box = `Shared/${O2}/Unopenable`;
+    await until(viewer, (fs) => fs.find((f) => f.path === box && f.total === 1), "the folder listed with its count");
+    onDisk(`chmod 000 ${brokenCur("Unopenable")} /srv/vmail/${O2}/Maildir/.Unopenable/new`);
+    await until(viewer, (fs) => !fs.some((f) => f.path === box) || undefined, "the folder that will not open hidden");
+    // and it stays hidden through the next folder-list syncs, which still get a count for it (that used to bring it back)
+    for (let i = 0; i < 8; i++) {
+      await sleep(3000);
+      expect((await viewer.folders()).some((f: any) => f.path === box)).toBe(false);
+    }
+    onDisk(`chmod 700 ${brokenCur("Unopenable")} /srv/vmail/${O2}/Maildir/.Unopenable/new`);
+    await until(viewer, (fs) => fs.some((f) => f.path === box) || undefined, "the folder back once it opens");
   });
 
   it("keeps showing one whose mail is already mirrored", async () => {
@@ -184,6 +202,50 @@ describe("a shared folder the server lists but will not open", { timeout: 150_00
     expect(err).toMatch(/internal error with this folder/);
     expect(err).not.toMatch(/Command failed/);
     onDisk(`chmod 700 ${brokenCur("Kept")} ${brokenCur("Empty")}`);
+  });
+});
+
+describe("a shared folder that answers STATUS but will not open, on a server without LIST-STATUS", { timeout: 150_000 }, () => {
+  // Without LIST-STATUS the counts come from one STATUS per folder, and a STATUS answer used to mark such a folder as
+  // fine again after a sync could not open it, so it kept coming back (a share the server lists twice, once broken).
+  const OWNER2 = user(41), VIEWER = user(42), O2 = OWNER2.split("@")[0];
+  const box = `Shared/${O2}/Unopenable2`, dir = `/srv/vmail/${O2}/Maildir/.Unopenable2`;
+  const onDisk = (cmd: string) => execFileSync("docker", ["exec", "ncmail-test-dovecot-1", "sh", "-c", cmd]);
+  let server: Awaited<ReturnType<typeof startApi>>;
+  let id = "";
+  const call = async (path: string, body?: unknown) => {
+    const r = await fetch(`${server.url}/api${path}`, body !== undefined ? { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) } : undefined);
+    return r.json();
+  };
+  const paths = async () => { await call(`/accounts/${id}/sync`, {}); return ((await call(`/accounts/${id}/folders`)) as any[]).map((f) => f.path); };
+
+  beforeAll(async () => {
+    await resetMailbox(OWNER2); await resetMailbox(VIEWER);
+    await createMailbox(OWNER2, "Unopenable2");
+    await deliver(OWNER2, "Unopenable2", { subject: "Never opened here", text: "x" });
+    await imap(OWNER2, (c) => setAcl(c, "Unopenable2", VIEWER, "lrs"));
+    // broken before the account is added, as on the server where this was seen: the viewer's STATUS still answers from the
+    // index (asked once first, so there is one), but opening the folder fails
+    await imap(VIEWER, async (c) => { await c.status(box, { messages: true }); });
+    onDisk(`chmod 000 ${dir}/cur ${dir}/new`);
+    server = await startApi(4161, { NCMAIL_NO_LIST_STATUS: "1", NCMAIL_BG_TICK_MS: "1000", NCMAIL_BG_HEALTHY_MS: "2000", NCMAIL_INITIAL_SYNC_MONTHS: "0" }, "ncmail_shared_nols");
+    const srv = (port: number) => ({ host: IMAP_HOST, port, security: "none", username: VIEWER, password: TEST_PASSWORD });
+    id = (await call("/accounts", { name: "Viewer", email: VIEWER, imap: srv(IMAP_PORT), smtp: srv(SMTP_PORT) })).id;
+    await waitFor(async () => (await paths()).includes("INBOX"), { what: "the folder list", timeout: 60_000, interval: 500 });
+  });
+  afterAll(async () => {
+    onDisk(`chmod 700 ${dir}/cur ${dir}/new 2>/dev/null || true`);
+    if (id) await fetch(`${server.url}/api/accounts/${id}`, { method: "DELETE" });
+    await server?.stop();
+    await resetMailbox(OWNER2); await resetMailbox(VIEWER);
+  });
+
+  it("stays hidden while it cannot be opened, though STATUS still answers, and comes back once it opens", async () => {
+    // the first folder-list syncs try to open it: from then on it stays out of the list, through every STATUS answer
+    await waitFor(async () => !(await paths()).includes(box), { what: "the folder that will not open hidden", timeout: 60_000, interval: 500 });
+    for (let i = 0; i < 6; i++) { await sleep(2000); expect(await paths()).not.toContain(box); }
+    onDisk(`chmod 700 ${dir}/cur ${dir}/new`);
+    await waitFor(async () => (await paths()).includes(box), { what: "the folder back once it opens", timeout: 60_000, interval: 500 });
   });
 });
 

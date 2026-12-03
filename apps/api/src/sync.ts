@@ -392,6 +392,14 @@ async function markAvailable(folderId: string) {
 async function markUnavailable(folderId: string) {
   return !!(await pool.query("update folders set unavailable_at = now() where id = $1 and unavailable_at is null", [folderId])).rowCount;
 }
+/** Opened (a sync worked): clears both marks, the STATUS one and a refused open. */
+async function markOpened(folderId: string) {
+  return !!(await pool.query("update folders set unavailable_at = null, open_refused_at = null where id = $1 and (unavailable_at is not null or open_refused_at is not null)", [folderId])).rowCount;
+}
+/** The server lists it and may even answer STATUS for it, but refuses to open it: STATUS answers do not clear this mark. */
+async function markOpenRefused(folderId: string) {
+  return !!(await pool.query("update folders set open_refused_at = now(), open_checked_at = now() where id = $1 and namespace <> 'personal' and open_refused_at is null", [folderId])).rowCount;
+}
 /** The server refused (a NO or BAD answer), as opposed to a lost connection or a timeout. */
 const refused = (e: any) => !isConnectionLost(e) && (!!e?.responseStatus || !!e?.serverResponseCode || /Command failed/i.test(String(e?.message ?? "")));
 async function probeShared(client: ImapFlow, folders: { id: string; path: string }[]) {
@@ -405,6 +413,35 @@ async function probeShared(client: ImapFlow, folders: { id: string; path: string
     } catch (e) {
       if (isConnectionLost(e)) throw e;
       if (refused(e)) changed = await markUnavailable(f.id) || changed;
+    }
+  }
+  return changed;
+}
+
+/**
+ * Someone else's folders that answer STATUS but cannot be opened: some servers list a share twice, once under a name whose
+ * mailbox is broken, and still give counts for it. Such a folder is only noticed by opening it, so the folder-list sync
+ * tries to open (read-only) the ones never synced yet, each at most once a day, and again every time those it could not
+ * open, so they come back once they work. Hidden while they hold no mirrored mail, like the ones STATUS already refuses.
+ */
+const OPEN_PROBE_BUDGET = 10;
+async function probeOpening(client: ImapFlow, accountId: string) {
+  let changed = false;
+  const { rows } = await pool.query(
+    `select id, path from folders where account_id = $1 and namespace <> 'personal' and selectable
+       and (open_refused_at is not null or (last_synced_at is null and (open_checked_at is null or open_checked_at < now() - interval '1 day')))
+     order by open_checked_at asc nulls first limit ${OPEN_PROBE_BUDGET}`, [accountId]);
+  for (const f of rows) {
+    try {
+      const lock = await client.getMailboxLock(f.path, { readOnly: true });
+      lock.release();
+      await deselect(client);
+      await pool.query("update folders set open_checked_at = now() where id = $1", [f.id]);
+      changed = await markOpened(f.id) || changed;
+    } catch (e) {
+      if (isConnectionLost(e)) throw e;
+      if (refused(e)) changed = await markOpenRefused(f.id) || changed;
+      else await pool.query("update folders set open_checked_at = now() where id = $1", [f.id]);
     }
   }
   return changed;
@@ -549,6 +586,7 @@ export async function syncFolderListNow(client: ImapFlow, accountId: string): Pr
     }
   }
   if (await probeShared(client, probe)) changed = true;
+  if (await probeOpening(client, accountId)) changed = true;
   const { rowCount: gone } = await pool.query("delete from folders where account_id = $1 and not (path = any($2::text[]))", [accountId, entries.map((e) => e.path)]);
   if (gone) changed = true;
   if (!inline && await refreshStatusTiered(client, accountId)) changed = true;
@@ -631,9 +669,9 @@ async function syncFolderSafe(client: ImapFlow, f: FolderRow, lastTry = true): P
       return syncFolderWith(client, cur ? { ...f, ...cur } : f);
     });
     lostStreak.delete(String(f.id));
-    return await markAvailable(f.id) || changed;
+    return await markOpened(f.id) || changed;
   } catch (e: any) {
-    if (refused(e) && (await pool.query("select 1 from folders where id = $1 and namespace <> 'personal'", [f.id])).rowCount) await markUnavailable(f.id);
+    if (refused(e) && (await pool.query("select 1 from folders where id = $1 and namespace <> 'personal'", [f.id])).rowCount) { await markUnavailable(f.id); await markOpenRefused(f.id); }
     if (!lastTry && isConnectionLost(e)) throw e;
     if (isConnectionLost(e)) {
       const n = (lostStreak.get(String(f.id)) ?? 0) + 1;
