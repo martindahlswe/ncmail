@@ -6,13 +6,14 @@ import { ImapFlow } from "imapflow";
 import nodemailer from "nodemailer";
 import type { ServerConfig, TestResult } from "@ncmail/shared";
 import { guardedLookup, guardHost, requireTls } from "./netguard.ts";
+import { SERVICE_VERSION } from "./compat.ts";
 
 /**
  * An IMAP client for a server that passed the address check. `lookup` (from guardedLookup) makes the socket connect only to the
  * checked addresses; ImapFlow hands its `tls` options to net/tls.connect, and keeps the host name for SNI and certificate checks.
  */
 export function imapClient(c: ServerConfig, lookup: LookupFunction | undefined, extra: Record<string, unknown> = {}) {
-  return new ImapFlow({
+  const client = new ImapFlow({
     host: c.host,
     ...(lookup ? { tls: { lookup } } : {}),
     port: c.port,
@@ -23,8 +24,47 @@ export function imapClient(c: ServerConfig, lookup: LookupFunction | undefined, 
     connectionTimeout: 10_000,
     greetingTimeout: 10_000,
     socketTimeout: 30_000,
+    // the ID command (RFC 2971): server logs name this program, not the IMAP library it is built on
+    clientInfo: { name: "NCMail", version: SERVICE_VERSION, vendor: false, "support-url": "https://github.com/martindahlswe/ncmail/issues" },
     ...extra,
   });
+  watchDrops(client, loginKey(c));
+  return client;
+}
+
+/**
+ * Connections the server ends soon after they were opened, again and again (a server process that crashes on something this
+ * service asks), must not be opened again at once each time: that turns one problem into thousands of crashes a day. A drop
+ * counts when the server, not this service, closed a connection that had been signed in for less than SHORT_LIVED_MS. From the
+ * third such drop in a row, new connections for that login wait: 10 seconds, then twice as long each time, at most 10 minutes.
+ * A quiet DROP_RESET_MS starts over. (A connection a firewall drops after long silence is not short-lived, and does not count.)
+ * Only what reconnects on its own waits: the background sync skips the account, and the IDLE watcher holds off reconnecting.
+ * What a person asks for connects as before.
+ */
+const SHORT_LIVED_MS = 120_000;
+const DROP_RESET_MS = 15 * 60_000;
+const DROP_BASE_MS = () => Number(process.env.NCMAIL_RECONNECT_BACKOFF_MS) || 10_000;
+const DROP_MAX_MS = 10 * 60_000;
+const drops = new Map<string, { streak: number; last: number }>();
+const loginKey = (c: ServerConfig) => `${c.host.toLowerCase()}:${c.port}:${c.username.toLowerCase()}`;
+function watchDrops(client: ImapFlow, key: string) {
+  let opened = 0;
+  const connect = client.connect.bind(client);
+  client.connect = async () => { await connect(); opened = Date.now(); };
+  client.once("close", () => {
+    const now = Date.now();
+    if (!opened || client.closedByClient || now - opened > SHORT_LIVED_MS) return;
+    const d = drops.get(key);
+    drops.set(key, { streak: d && now - d.last < DROP_RESET_MS ? d.streak + 1 : 1, last: now });
+  });
+}
+/** How long to wait before opening another connection for this login, in milliseconds (0: now). */
+export function reconnectDelay(c: ServerConfig): number {
+  const key = loginKey(c), d = drops.get(key);
+  if (!d) return 0;
+  if (Date.now() - d.last >= DROP_RESET_MS) { drops.delete(key); return 0; }
+  if (d.streak < 3) return 0;
+  return Math.max(0, d.last + Math.min(DROP_BASE_MS() * 2 ** (d.streak - 3), DROP_MAX_MS) - Date.now());
 }
 
 /**

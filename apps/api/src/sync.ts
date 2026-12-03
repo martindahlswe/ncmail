@@ -3,7 +3,7 @@ import { offlineChanges, replayPending, unreachable } from "./offline.ts";
 import type { ImapFlow } from "imapflow";
 import { bgPool as pool, retryOnDeadlock } from "./db.ts"; // background work: not bound by the request statement_timeout
 import { loadAccount } from "./accounts.ts";
-import { isConnectionLost, withDeadline, withImap, withImapRetry } from "./mail.ts";
+import { isConnectionLost, reconnectDelay, withDeadline, withImap, withImapRetry } from "./mail.ts";
 import { describeImapError } from "./imapError.ts";
 import { publish } from "./events.ts";
 import { assignThreads } from "./threads.ts";
@@ -11,7 +11,7 @@ import { forgetIndexCounts, kickIndexer } from "./bodyindex.ts";
 import { prefetchRecentBodies } from "./bodies.ts";
 import { recordContacts } from "./contacts.ts";
 import { queueInvites } from "./calendar/auto.ts";
-import { isNoPerm, lacksRead, myRights, namespaceOf, supportsAcl } from "./acl.ts";
+import { QUARANTINE_RIGHTS, QUARANTINE_SQL, droppedOn, isNoPerm, isQuarantined, lacksRead, myRights, namespaceOf, noteDrop, supportsAcl } from "./acl.ts";
 
 /**
  * IMAP -> Postgres mirror.
@@ -408,7 +408,7 @@ async function markOpenRefused(folderId: string) {
 }
 /** The server refused (a NO or BAD answer), as opposed to a lost connection or a timeout. */
 const refused = (e: any) => !isConnectionLost(e) && (!!e?.responseStatus || !!e?.serverResponseCode || /Command failed/i.test(String(e?.message ?? "")));
-async function probeShared(client: ImapFlow, folders: { id: string; path: string }[]) {
+async function probeShared(client: ImapFlow, accountId: string, folders: { id: string; path: string }[]) {
   let changed = false;
   for (const f of folders.slice(0, PROBE_BUDGET)) {
     try {
@@ -416,8 +416,9 @@ async function probeShared(client: ImapFlow, folders: { id: string; path: string
       const st = await client.status(f.path, { messages: true });
       if (st) changed = await markAvailable(f.id) || changed;
       else if (client.usable) changed = await markUnavailable(f.id) || changed;
+      else throw Object.assign(new Error("The mail server closed the connection"), { code: "EConnectionClosed" });
     } catch (e) {
-      if (isConnectionLost(e)) throw e;
+      if (droppedOn(client, e)) { await noteDrop(accountId, f.path); throw lost(e); }
       if (refused(e)) changed = await markUnavailable(f.id) || changed;
     }
   }
@@ -434,7 +435,7 @@ const OPEN_PROBE_BUDGET = 10;
 async function probeOpening(client: ImapFlow, accountId: string) {
   let changed = false;
   const { rows } = await pool.query(
-    `select id, path from folders where account_id = $1 and namespace <> 'personal' and selectable
+    `select id, path from folders f where account_id = $1 and namespace <> 'personal' and selectable and not ${QUARANTINE_SQL}
        and (open_refused_at is not null or (last_synced_at is null and (open_checked_at is null or open_checked_at < now() - interval '1 day')))
      order by open_checked_at asc nulls first limit ${OPEN_PROBE_BUDGET}`, [accountId]);
   for (const f of rows) {
@@ -445,13 +446,16 @@ async function probeOpening(client: ImapFlow, accountId: string) {
       await pool.query("update folders set open_checked_at = now() where id = $1", [f.id]);
       changed = await markOpened(f.id) || changed;
     } catch (e) {
-      if (isConnectionLost(e)) throw e;
+      if (droppedOn(client, e)) { await noteDrop(accountId, f.path); throw lost(e); }
       if (refused(e)) changed = await markOpenRefused(f.id) || changed;
       else await pool.query("update folders set open_checked_at = now() where id = $1", [f.id]);
     }
   }
   return changed;
 }
+
+/** The connection went away during a command: passed on as a lost connection, so the work is tried again on a new one. */
+const lost = (e: unknown) => isConnectionLost(e) ? e : Object.assign(new Error("The mail server closed the connection"), { code: "EConnectionClosed", cause: e });
 
 /** Servers without LIST-STATUS (RFC 5819) need one STATUS command per folder, so those are refreshed in a bounded, tiered way. */
 const STATUS_BUDGET = Number(process.env.NCMAIL_STATUS_BUDGET) || 60; // at most this many STATUS commands per sync cycle
@@ -539,6 +543,20 @@ export async function syncFolderListNow(client: ImapFlow, accountId: string): Pr
   const probe: { id: string; path: string }[] = []; // someone else's folders to check can be opened
   const acl = supportsAcl(client);
   await pool.query("update accounts set supports_acl = $2 where id = $1 and supports_acl is distinct from $2", [accountId, acl]);
+  const { rows: known } = await pool.query(
+    "select path, rights, open_refused_at, unavailable_at, drops, dropped_at from folders where account_id = $1 and namespace <> 'personal'", [accountId]);
+  const before = new Map(known.map((r) => [r.path as string, r]));
+  let droppedAt: { path: string; err: unknown } | null = null; // the connection went away while asking: no more commands on it
+  const rightsOf = async (path: string): Promise<string | null> => {
+    const k = before.get(path);
+    if (k && isQuarantined(k)) return k.rights ?? QUARANTINE_RIGHTS;
+    // asked on every folder-list sync (a right the owner takes back must count at once), but not for a folder that will not
+    // open; null: not asked this time, the last known rights stay (see new_rights below)
+    if (droppedAt || k?.open_refused_at || k?.unavailable_at) return null;
+    try {
+      return await myRights(client, path);
+    } catch (err) { droppedAt = { path, err }; return null; }
+  };
   const entries: { path: string; name: string; delimiter: string | undefined; special_use: string | null; selectable: boolean; total: number | null;
     unseen: number | null; namespace: string; shared_owner: string | null; rights: string | null; listed: boolean }[] = [];
   for (const e of list) {
@@ -547,7 +565,7 @@ export async function syncFolderListNow(client: ImapFlow, accountId: string): Pr
     // someone else's folders never act as your Inbox, Sent, Trash...
     const special = ns.kind !== "personal" ? null : e.path.toUpperCase() === "INBOX" ? "\\Inbox" : (e.specialUse ?? null);
     // what you may do there (personal folders: everything)
-    const rights = ns.kind !== "personal" && selectable && acl ? await myRights(client, e.path) : null;
+    const rights = ns.kind !== "personal" && selectable && acl ? await rightsOf(e.path) : null;
     entries.push({ path: e.path, name: e.name, delimiter: e.delimiter, special_use: special, selectable, total: e.status?.messages ?? null,
       unseen: e.status?.unseen ?? null, namespace: ns.kind, shared_owner: ns.owner, rights, listed: !!e.status });
   }
@@ -577,11 +595,19 @@ export async function syncFolderListNow(client: ImapFlow, accountId: string): Pr
      touched as (select (select count(*) from upd) + (select count(*) from ins) as n) -- folders written or added
      select id, path, (select n from touched) as touched from n union all select id, path, (select n from touched) from ins`,
     [accountId, JSON.stringify(entries)]));
+  if (droppedAt) {
+    // what was read is saved; the rest of this sync needs the connection, so it is tried again on a new one
+    const { path, err } = droppedAt as { path: string; err: unknown };
+    await noteDrop(accountId, path);
+    throw lost(err);
+  }
   const idOf = new Map(saved.map((r) => [r.path as string, String(r.id)]));
   let changed = Number(saved[0]?.touched ?? 0) > 0;
   for (const e of entries) {
     const id = idOf.get(e.path);
     if (!id) continue;
+    const k = before.get(e.path);
+    if (k && isQuarantined(k)) continue; // nothing more is asked about it (see noteDrop)
     // still listed, but no longer readable (or now only a parent of other shared folders): the mirror must not keep what
     // the owner took back
     if (e.namespace !== "personal" && (lacksRead(e.rights) || !e.selectable)) changed = await forgetFolderMail(id) || changed;
@@ -591,7 +617,7 @@ export async function syncFolderListNow(client: ImapFlow, accountId: string): Pr
       else if (inline) probe.push({ id, path: e.path });
     }
   }
-  if (await probeShared(client, probe)) changed = true;
+  if (await probeShared(client, accountId, probe)) changed = true;
   if (await probeOpening(client, accountId)) changed = true;
   const { rowCount: gone } = await pool.query("delete from folders where account_id = $1 and not (path = any($2::text[]))", [accountId, entries.map((e) => e.path)]);
   if (gone) changed = true;
@@ -734,6 +760,9 @@ export function startBackgroundSync(log: { error: (...a: any[]) => void }, opts:
     const { rows } = await pool.query("select id from accounts");
     for (const r of rows) {
       if (!bgDue(!!opts.isHealthy?.(r.id), last.get(r.id), Date.now(), cfg)) continue;
+      // the server keeps closing this login's new connections (see reconnectDelay): skipped until the wait is over
+      const acct = await loadAccount(r.id).catch(() => null);
+      if (acct && reconnectDelay(acct.imap) > 0) continue;
       last.set(r.id, Date.now());
       syncAccount(r.id)
         .then(async () => {

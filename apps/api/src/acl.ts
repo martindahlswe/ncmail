@@ -1,5 +1,7 @@
 import type { ImapFlow } from "imapflow";
 import { encodePath } from "imapflow/lib/tools";
+import { pool } from "./db.ts";
+import { isConnectionLost } from "./mail.ts";
 
 /**
  * Shared folders: IMAP namespaces (RFC 2342) and access control lists (RFC 4314).
@@ -23,7 +25,29 @@ export function namespaceOf(client: ImapFlow, path: string): { kind: NamespaceKi
   return { kind: "personal", owner: null };
 }
 
-export const supportsAcl = (client: ImapFlow) => client.capabilities?.has("ACL") ?? false;
+/** NCMAIL_NO_ACL turns the ACL commands off (for a server that crashes on them): shared folders then work without rights or sharing. */
+export const supportsAcl = (client: ImapFlow) => !process.env.NCMAIL_NO_ACL && (client.capabilities?.has("ACL") ?? false);
+
+/**
+ * Someone else's folders whose connection dropped while the server was asked about them (MYRIGHTS, GETACL, STATUS, a test open).
+ * One drop can be the network; a second within a day means the server itself ends the session there (one has crashed on
+ * MYRIGHTS for some shared folders), so those commands are not sent for that folder for a week. Its rights stay the last
+ * known ones, or read-only when none are known.
+ */
+export const QUARANTINE_SQL = "(f.drops >= 2 and f.dropped_at > now() - interval '7 days')";
+export const isQuarantined = (f: { drops?: number | null; dropped_at?: Date | string | null }) =>
+  (f.drops ?? 0) >= 2 && !!f.dropped_at && Date.now() - new Date(f.dropped_at).getTime() < 7 * 86_400_000;
+export const QUARANTINE_RIGHTS = "lr";
+/** Record a dropped connection for this folder. Returns whether the folder is now quarantined. */
+export async function noteDrop(accountId: string, path: string): Promise<boolean> {
+  const { rows: [r] } = await pool.query(
+    `update folders set drops = case when dropped_at > now() - interval '1 day' then drops + 1 else 1 end, dropped_at = now()
+      where account_id = $1 and path = $2 returning id, drops`, [accountId, path]);
+  if (r && r.drops === 2) console.warn(`folder ${r.id}: the mail server closed the connection twice while asked about it; not asking again for a week`);
+  return !!r && r.drops >= 2;
+}
+/** The error a command failed with is the connection itself going away (the server may have crashed on it). */
+export const droppedOn = (client: ImapFlow, e: unknown) => isConnectionLost(e) || !client.usable;
 
 /** Rights that do not include reading the messages (null means the server did not say, or a personal folder: readable). */
 export const lacksRead = (rights: string | null | undefined) => rights != null && !rights.includes("r");
@@ -47,7 +71,11 @@ export async function myRights(client: ImapFlow, path: string): Promise<string |
       untagged: { MYRIGHTS: async (u: any) => { rights = String(u.attributes?.[1]?.value ?? ""); } },
     });
     r.next();
-  } catch { return null; }
+  } catch (e) {
+    // a refusal means unknown rights; the connection going away is the caller's to handle (see noteDrop)
+    if (droppedOn(client, e)) throw e;
+    return null;
+  }
   return rights;
 }
 

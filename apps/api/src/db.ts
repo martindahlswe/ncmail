@@ -398,6 +398,10 @@ const SCHEMA = `
     -- only an open that works does; open_checked_at is when opening it was last tried without being asked to
     alter table folders add column if not exists open_refused_at timestamptz;
     alter table folders add column if not exists open_checked_at timestamptz;
+    -- the connection dropped while asking the server about someone else's folder (MYRIGHTS, GETACL, STATUS, a test open): after
+    -- the second drop within a day those commands are not sent for that folder for a week (servers have crashed on them)
+    alter table folders add column if not exists dropped_at timestamptz;
+    alter table folders add column if not exists drops int not null default 0;
     alter table accounts add column if not exists supports_acl boolean not null default false;
     -- only your own folders act as Inbox, Sent, Trash...: moves and saves pick their target by special_use
     do $$ begin
