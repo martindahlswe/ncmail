@@ -20,7 +20,7 @@ const once = (type: string[], ms: number) => new Promise<any>((resolve) => {
   listeners.add(l);
 });
 /**
- * In the desktop app (Brevduva) there is no Nextcloud around the page: the app itself asks to open things (a mailto: link,
+ * In a desktop app there is no Nextcloud around the page: the app itself asks to open things (a mailto: link,
  * a message from a notification, "New Message" in its menu). Its preload script offers that as window.ncmailDesktop.
  */
 type DesktopBridge = {

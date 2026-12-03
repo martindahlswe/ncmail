@@ -43,8 +43,7 @@ All notable changes to NCMail are documented here. The format follows
   of Hubbub, the desktop client for Nextcloud Talk; and macOS, KDE (Breeze) and GNOME (Adwaita), which make the app
   look native on those systems and follow their light or dark mode. **Automatic**, the default, is unchanged. The
   choice is kept in the browser and applies before the first paint.
-- **Desktop mode** for apps that run NCMail on one person's computer, such as
-  [Brevduva](https://github.com/martindahlswe/brevduva): a single-user service that answers only requests carrying the
+- **Desktop mode** for apps that run NCMail on one person's computer: a single-user service that answers only requests carrying the
   token it was started with (`NCMAIL_DESKTOP_TOKEN`), with a Nextcloud address set in the app, new-mail notifications
   and the unread count for the dock, and hooks for opening Talk links and following the system's accent colour. The
   service refuses to start with the token and `NCMAIL_AUTH=nextcloud` together.

@@ -5,7 +5,7 @@ import { pool } from "./db.ts";
 import { dropNcLink, getNcLink, httpError, ncBase } from "./nextcloud/link.ts";
 
 /**
- * The desktop app (Brevduva, github.com/martindahlswe/brevduva) runs this service as a private child process for one person on one machine, in single-user mode.
+ * A desktop app runs this service as a private child process for one person on one machine, in single-user mode.
  * It hands the service a random token (NCMAIL_DESKTOP_TOKEN) at every start and adds it to every request its own window makes,
  * so other programs and web pages on the same machine cannot use the API even though it listens on the loopback address.
  */
