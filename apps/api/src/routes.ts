@@ -113,7 +113,7 @@ export async function mailRoutes(app: FastifyInstance) {
     // someone else's folder the server lists but will not open, and that holds nothing mirrored, is left out (see sync.ts)
     const { rows } = await pool.query(
       `select * from folders f where account_id = $1
-         and not (f.unavailable_at is not null and f.namespace <> 'personal' and not exists (select 1 from messages m where m.folder_id = f.id))`,
+         and not ((f.unavailable_at is not null or f.open_refused_at is not null) and f.namespace <> 'personal' and not exists (select 1 from messages m where m.folder_id = f.id))`,
       [req.params.id]);
     const rank = (r: any) => { const i = ORDER.indexOf(r.special_use); return i < 0 ? 99 : i; };
     return rows.sort((a, b) => rank(a) - rank(b) || a.path.localeCompare(b.path)).map(folderOut);

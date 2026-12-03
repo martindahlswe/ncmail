@@ -312,6 +312,10 @@ const SCHEMA = `
     alter table folders add column if not exists rights text;
     -- someone else's folder the server lists but will not open (a leftover share): hidden while it holds no mirrored mail
     alter table folders add column if not exists unavailable_at timestamptz;
+    -- someone else's folder that answers STATUS but will not open (SELECT/EXAMINE refused): STATUS answers do not clear it,
+    -- only an open that works does; open_checked_at is when opening it was last tried without being asked to
+    alter table folders add column if not exists open_refused_at timestamptz;
+    alter table folders add column if not exists open_checked_at timestamptz;
     alter table accounts add column if not exists supports_acl boolean not null default false;
     -- only your own folders act as Inbox, Sent, Trash...: moves and saves pick their target by special_use
     do $$ begin

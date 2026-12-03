@@ -6,6 +6,14 @@ All notable changes to NCMail are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+- A folder you had opened inside a collapsed branch (a shared mailbox, say) kept that branch open: collapsing it did
+  nothing. The branches above a folder now open once when you open it, and after that close when you collapse them.
+- Someone else's mailbox that the server lists twice, once under a name whose INBOX cannot be opened, showed up twice
+  under Shared with you. A shared folder that cannot be opened is now left out (while it holds no mirrored mail), even
+  when the server still answers with its message count, and comes back as soon as it opens. Shared folders never opened
+  yet are tried once a day, so a broken one is noticed without anyone having to open it first.
+
 ## [0.6.0] - 2026-12-02
 
 ### Added
