@@ -147,3 +147,20 @@ describe("grouping mail without reply headers by subject", () => {
     await expectCounts({ "Hello": [1, 1], "Server migration plan": [1, 1], "Office relocation details": [1, 1], "Weekly sales figures": [1, 1] });
   });
 });
+
+describe("drafts in conversations", () => {
+  it("leaves an unsent reply in Drafts out of the conversation, except in Drafts itself", async () => {
+    const drafts = (await acct.folders()).find((f: any) => f.specialUse === "\\Drafts");
+    await deliver(U, "INBOX", msg("draft-o1", "Server room access", { from: "Nina <nina@example.org>" }));
+    await deliver(U, drafts.path, { ...msg("draft-r1", "Re: Server room access", { irt: "draft-o1", refs: ["draft-o1"], from: `Me <${U}>` }), seen: true });
+    await syncFolder(inbox.id); await syncFolder(drafts.id);
+    const row = await waitFor(async () => (await conversations()).find((c) => c.subject === "Server room access" && c.threadId), { what: "the conversation" });
+    // the list counts only the inbox message, and the conversation shows only it
+    expect(row.count ?? 1).toBe(1);
+    const fromInbox = await api(`/threads/${row.threadId}?folderId=${inbox.id}`);
+    expect(fromInbox.map((m: any) => m.subject)).toEqual(["Server room access"]);
+    // opened from Drafts, the draft is there (it is what that folder holds)
+    const fromDrafts = await api(`/threads/${row.threadId}?folderId=${drafts.id}`);
+    expect(fromDrafts.map((m: any) => m.subject)).toContain("Re: Server room access");
+  });
+});
