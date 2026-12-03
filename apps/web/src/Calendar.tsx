@@ -3,6 +3,7 @@ import { api } from "./api.ts";
 import { Icon } from "./icons.tsx";
 import { IconButton, useDialog, useToast } from "./ui.tsx";
 import { openTalk, talkLinkIn } from "./talk.ts";
+import { useNc } from "./nc.ts";
 import "./calendar.css";
 
 /**
@@ -391,7 +392,7 @@ function Agenda({ from, to, events, onOpen }: { from: Date; to: Date; events: Ca
 const ANSWERS: { value: "ACCEPTED" | "TENTATIVE" | "DECLINED"; label: string }[] = [{ value: "ACCEPTED", label: "Going" }, { value: "TENTATIVE", label: "Maybe" }, { value: "DECLINED", label: "Not going" }];
 function EventPanel({ event: e, calendar, onClose, onEdit, onDelete, onAnswer }: { event: CalEvent; calendar?: CalInfo; onClose: () => void; onEdit: () => void; onDelete: () => void; onAnswer: (e: CalEvent, a: "ACCEPTED" | "TENTATIVE" | "DECLINED") => void }) {
   const toast = useToast();
-  const meeting = talkLinkIn(e.location, e.description); // a Nextcloud Talk meeting
+  const meeting = talkLinkIn(useNc().baseUrl, e.location, e.description); // a Talk meeting on the user's own Nextcloud
   return (
     <aside className="cal-panel" aria-label="Event">
       <div className="cal-panel-head">

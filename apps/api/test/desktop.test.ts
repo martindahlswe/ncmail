@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createServer, type Server } from "node:http";
+import { spawn } from "node:child_process";
 import { IMAP_HOST, IMAP_PORT, SMTP_PORT, TEST_PASSWORD, user } from "./env.ts";
 import { deliver, resetMailbox, waitFor } from "./helpers.ts";
 import { startApi } from "./server.ts";
@@ -62,6 +63,22 @@ describe("the desktop app's token", () => {
   });
 });
 
+describe("starting", () => {
+  it("is refused with the token and Nextcloud sign-in together", async () => {
+    const child = spawn(process.execPath, ["--import", "tsx", "src/server.ts"], {
+      cwd: new URL("..", import.meta.url).pathname,
+      env: { ...process.env, NCMAIL_DESKTOP_TOKEN: TOKEN, NCMAIL_AUTH: "nextcloud", NEXTCLOUD_URL: "https://cloud.example.com", API_PORT: String(PORT + 1), SECRET_KEY: Buffer.alloc(32, 7).toString("base64") },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let log = "";
+    child.stdout.on("data", (d) => { log += d; });
+    child.stderr.on("data", (d) => { log += d; });
+    const code = await new Promise<number | null>((r) => child.once("exit", r));
+    expect(code).not.toBe(0);
+    expect(log).toMatch(/NCMAIL_DESKTOP_TOKEN .*cannot be combined with NCMAIL_AUTH=nextcloud/);
+  }, 30_000);
+});
+
 describe("the Nextcloud address the user enters", () => {
   it("is refused when it is not one", async () => {
     expect((await call("/desktop/nextcloud", { method: "PUT", body: { url: "http://cloud.example.com" } })).data.error).toMatch(/https/);
@@ -75,6 +92,13 @@ describe("the Nextcloud address the user enters", () => {
     expect(r.status).toBe(200);
     expect(r.data).toEqual({ url: ncUrl, name: "Test Cloud" });
     expect((await call("/nextcloud")).data).toMatchObject({ available: true, connected: false, baseUrl: ncUrl });
+  });
+  it("leaves every request without the token refused", async () => {
+    for (const [method, path] of [["GET", "/accounts"], ["GET", "/nextcloud"], ["GET", "/desktop/nextcloud"], ["PUT", "/desktop/nextcloud"], ["GET", "/auth/me"], ["GET", "/health"]]) {
+      const r = await call(path!, { method, token: null, ...(method === "PUT" ? { body: { url: "https://cloud.example.com" } } : {}) });
+      expect(r.status, `${method} ${path}`).toBe(403);
+      expect(r.data.code).toBe("desktop");
+    }
   });
   it("is kept when the service starts again", async () => {
     await api.stop();

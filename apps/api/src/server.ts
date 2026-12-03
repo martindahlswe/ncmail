@@ -167,7 +167,7 @@ await app.register(filesRoutes);
 await app.register(labelRoutes);
 await app.register(sieveRoutes);
 await app.register(unifiedRoutes);
-await app.register(desktopRoutes);
+if (desktopMode()) await app.register(desktopRoutes); // only for the desktop app's own process
 await app.register(davRoutes);
 await app.register(pendingRoutes);
 startSnooze(app.log);

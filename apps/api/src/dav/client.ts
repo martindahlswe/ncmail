@@ -7,7 +7,9 @@ import { guardUrl, httpRequest } from "../netguard.ts";
  * /.well-known/carddav, names the user's principal, and the principal names the calendar and address book homes.
  *
  * The server is chosen by the user, so every request goes through the network guard (no private addresses where that is not
- * allowed), answers are read only up to a size, and credentials never follow a redirect to another host.
+ * allowed), answers are read only up to a size, and credentials never follow a redirect to another host. Addresses the server
+ * names in its answers (the principal, the homes, collections, objects) are used only on the same origin as the request they
+ * came from: the password is never sent to another server because an answer pointed there.
  */
 export interface DavCreds { username: string; password: string }
 export interface DavResponse { status: number; ok: boolean; url: string; headers: { get(name: string): string | null }; text(): Promise<string> }
@@ -77,6 +79,11 @@ async function multistatus(r: DavResponse): Promise<MsResponse[]> {
   });
 }
 const hrefOf = (v: any): string => text(arr<any>(v?.href)[0] ?? "");
+/** An address from an answer, made absolute against the address that answered; null when there is none or it is on another origin. */
+function sameOrigin(href: string, base: string): string | null {
+  if (!href) return null;
+  try { const u = new URL(href, base); return u.origin === new URL(base).origin ? u.toString() : null; } catch { return null; }
+}
 
 export interface Discovered { principal: string; calendarHome: string; addressbookHome: string }
 
@@ -96,16 +103,16 @@ export async function discover(c: DavCreds, address: string): Promise<Discovered
     catch (e: any) { if (e?.statusCode === 400) throw e; continue; } // wrong password or a refused redirect: say so; unreachable: try the next
     lastStatus = r.status;
     if (r.status !== 207) continue;
-    const found = (await multistatus(r)).map((x) => hrefOf(x.props["current-user-principal"])).find(Boolean);
-    if (found) { principal = new URL(found, r.url).toString(); break; }
+    const found = (await multistatus(r)).map((x) => sameOrigin(hrefOf(x.props["current-user-principal"]), r.url)).find(Boolean);
+    if (found) { principal = found; break; }
   }
   if (!principal) throw httpError(400, lastStatus ? `No calendar or contacts service answered at ${start.host} (${lastStatus}). Check the address: some servers need the full path, for example https://dav.example.com/dav/.` : `Could not reach ${start.host}.`);
   const r = await davRequest(c, principal, { method: "PROPFIND", headers: { depth: "0", "content-type": "application/xml; charset=utf-8" }, body: propfind("<c:calendar-home-set/><card:addressbook-home-set/>") });
   if (r.status !== 207) throw httpError(502, `The server answered ${r.status} when asked for your calendars and address books.`);
   const props = (await multistatus(r))[0]?.props ?? {};
-  const calHref = hrefOf(props["calendar-home-set"]), cardHref = hrefOf(props["addressbook-home-set"]);
-  if (!calHref && !cardHref) throw httpError(400, "That server has no calendars or address books for this user.");
-  return { principal, calendarHome: calHref ? new URL(calHref, principal).toString() : "", addressbookHome: cardHref ? new URL(cardHref, principal).toString() : "" };
+  const calHome = sameOrigin(hrefOf(props["calendar-home-set"]), r.url), cardHome = sameOrigin(hrefOf(props["addressbook-home-set"]), r.url);
+  if (!calHome && !cardHome) throw httpError(400, "That server has no calendars or address books for this user (here: ones kept on another server are not used).");
+  return { principal, calendarHome: calHome ?? "", addressbookHome: cardHome ?? "" };
 }
 
 export interface Collection { url: string; name: string; color: string; readOnly: boolean; components: string[] }
@@ -125,7 +132,8 @@ export async function listCollections(c: DavCreds, home: string, kind: "calendar
     const privs = x.props["current-user-privilege-set"];
     const granted = privs ? arr<any>(privs.privilege).flatMap((p) => (p && typeof p === "object" ? Object.keys(p) : [])) : null;
     const readOnly = granted ? !granted.some((p) => ["write", "write-content", "all", "bind"].includes(p)) : false;
-    const url = new URL(x.href, r.url).toString();
+    const url = sameOrigin(x.href, r.url);
+    if (!url) continue;
     const color = (text(x.props["calendar-color"]).match(/^#[0-9a-f]{6}/i)?.[0] ?? "").toLowerCase();
     const name = text(x.props.displayname) || decodeURIComponent(url.replace(/\/+$/, "").split("/").pop() ?? "") || (kind === "calendar" ? "Calendar" : "Contacts");
     out.push({ url, name, color, readOnly, components });
@@ -142,8 +150,8 @@ export async function calendarQuery(c: DavCreds, calendarUrl: string, from: Date
     `<c:filter><c:comp-filter name="VCALENDAR"><c:comp-filter name="VEVENT"><c:time-range start="${fmt(from)}" end="${fmt(to)}"/></c:comp-filter></c:comp-filter></c:filter></c:calendar-query>`;
   const r = await davRequest(c, calendarUrl, { method: "REPORT", maxBytes: MAX_DATA, headers: { depth: "1", "content-type": "application/xml; charset=utf-8" }, body });
   if (r.status !== 207) throw httpError(502, `The calendar server answered ${r.status}.`);
-  return (await multistatus(r)).filter((x) => x.props["calendar-data"] !== undefined)
-    .map((x) => ({ url: new URL(x.href, r.url).toString(), etag: text(x.props.getetag), data: decodeRefs(text(x.props["calendar-data"])) }));
+  return (await multistatus(r)).filter((x) => x.props["calendar-data"] !== undefined && sameOrigin(x.href, r.url))
+    .map((x) => ({ url: sameOrigin(x.href, r.url)!, etag: text(x.props.getetag), data: decodeRefs(text(x.props["calendar-data"])) }));
 }
 
 /** Every contact card in an address book. */
@@ -151,8 +159,8 @@ export async function addressbookQuery(c: DavCreds, bookUrl: string): Promise<Da
   const body = `<?xml version="1.0" encoding="utf-8"?><card:addressbook-query xmlns:d="DAV:" xmlns:card="urn:ietf:params:xml:ns:carddav"><d:prop><d:getetag/><card:address-data/></d:prop></card:addressbook-query>`;
   const r = await davRequest(c, bookUrl, { method: "REPORT", maxBytes: MAX_DATA, headers: { depth: "1", "content-type": "application/xml; charset=utf-8" }, body });
   if (r.status !== 207) throw httpError(502, `The contacts server answered ${r.status}.`);
-  return (await multistatus(r)).filter((x) => x.props["address-data"] !== undefined)
-    .map((x) => ({ url: new URL(x.href, r.url).toString(), etag: text(x.props.getetag), data: decodeRefs(text(x.props["address-data"])) }));
+  return (await multistatus(r)).filter((x) => x.props["address-data"] !== undefined && sameOrigin(x.href, r.url))
+    .map((x) => ({ url: sameOrigin(x.href, r.url)!, etag: text(x.props.getetag), data: decodeRefs(text(x.props["address-data"])) }));
 }
 
 export async function getObject(c: DavCreds, url: string): Promise<DavObject | null> {
@@ -185,7 +193,8 @@ export async function listEtags(c: DavCreds, collectionUrl: string): Promise<{ u
   if (r.status !== 207) throw httpError(502, `The calendar server answered ${r.status}.`);
   const self = new URL(collectionUrl).pathname.replace(/\/+$/, "");
   return (await multistatus(r))
-    .map((x) => ({ url: new URL(x.href, r.url).toString(), etag: text(x.props.getetag), collection: !!(x.props.resourcetype && typeof x.props.resourcetype === "object" && "collection" in x.props.resourcetype) }))
+    .filter((x) => sameOrigin(x.href, r.url))
+    .map((x) => ({ url: sameOrigin(x.href, r.url)!, etag: text(x.props.getetag), collection: !!(x.props.resourcetype && typeof x.props.resourcetype === "object" && "collection" in x.props.resourcetype) }))
     .filter((x) => !x.collection && new URL(x.url).pathname.replace(/\/+$/, "") !== self)
     .map(({ url, etag }) => ({ url, etag }));
 }
@@ -197,6 +206,6 @@ export async function multiget(c: DavCreds, calendarUrl: string, urls: string[])
   const body = `<?xml version="1.0" encoding="utf-8"?><c:calendar-multiget xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:prop><d:getetag/><c:calendar-data/></d:prop>${hrefs}</c:calendar-multiget>`;
   const r = await davRequest(c, calendarUrl, { method: "REPORT", maxBytes: MAX_DATA, headers: { depth: "1", "content-type": "application/xml; charset=utf-8" }, body });
   if (r.status !== 207) throw httpError(502, `The calendar server answered ${r.status}.`);
-  return (await multistatus(r)).filter((x) => x.props["calendar-data"] !== undefined)
-    .map((x) => ({ url: new URL(x.href, r.url).toString(), etag: text(x.props.getetag), data: decodeRefs(text(x.props["calendar-data"])) }));
+  return (await multistatus(r)).filter((x) => x.props["calendar-data"] !== undefined && sameOrigin(x.href, r.url))
+    .map((x) => ({ url: sameOrigin(x.href, r.url)!, etag: text(x.props.getetag), data: decodeRefs(text(x.props["calendar-data"])) }));
 }

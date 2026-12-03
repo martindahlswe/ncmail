@@ -7,7 +7,7 @@ import { getNcLink } from "../nextcloud/link.ts";
 import { parseVcard } from "../nextcloud/contacts.ts";
 import { addressbookQuery, davUrl, deleteObject, discover, getObject, httpError, listCollections, listEtags, multiget, putObject, type DavCreds } from "./client.ts";
 import { isDown, markDown, markUp, offlineChanges, unreachable, withinWait } from "../offline.ts";
-import { bounds, expand, newObject, removeOccurrence, setAnswer, update, type EventFields } from "./events.ts";
+import { bounds, expand, hasMaster, newBudget, newObject, removeOccurrence, setAnswer, update, type EventFields } from "./events.ts";
 
 /**
  * Calendars and contacts from CalDAV and CardDAV servers: the user's Nextcloud (through its existing connection) or any
@@ -43,7 +43,7 @@ async function collection(id: string, owner: string, kind?: "calendar" | "addres
   return c as { id: string; kind: string; url: string; name: string; color: string; enabled: boolean; read_only: boolean; account: AccountRow };
 }
 
-/** Puts what the server has now into the table: new collections added (on), gone ones removed, names refreshed. */
+/** Puts what the server has now into the table: new collections added (on), gone ones removed (see below), names refreshed. */
 async function storeCollections(a: AccountRow, c: DavCreds) {
   const [cals, books] = await Promise.all([listCollections(c, a.calendar_home, "calendar"), listCollections(c, a.addressbook_home, "addressbook")]);
   const { rows: had } = await pool.query("select url, color from dav_collections where dav_account_id = $1", [a.id]);
@@ -57,7 +57,12 @@ async function storeCollections(a: AccountRow, c: DavCreds) {
        on conflict (dav_account_id, url) do update set name = excluded.name, read_only = excluded.read_only`,
       [a.id, x.kind, x.url, x.name, x.kind === "calendar" ? (x.color || pick()) : "", x.readOnly]);
   }
-  await pool.query("delete from dav_collections where dav_account_id = $1 and not (url = any($2::text[]))", [a.id, items.map((x) => x.url)]);
+  // A collection missing from one listing may be a passing hiccup of the server: one with changes made offline still waiting
+  // to be sent, or that a mail account puts its invitations into, is kept (its sync says what is wrong) rather than losing those.
+  await pool.query(
+    `delete from dav_collections c where c.dav_account_id = $1 and not (c.url = any($2::text[]))
+       and not exists (select 1 from pending_dav_changes p where p.collection_id = c.id)
+       and not exists (select 1 from calendar_links l where l.collection_id = c.id)`, [a.id, items.map((x) => x.url)]);
 }
 
 // ---- the copy of each calendar ----
@@ -412,8 +417,9 @@ export async function davRoutes(app: FastifyInstance) {
     const me = new Set(await myAddresses(req.owner, rows.map((r) => r.account.username)));
     const myStatus = (e: { organizer: string; attendees: { email: string; status: string }[] }) =>
       me.has(e.organizer.toLowerCase()) ? null : e.attendees.find((a) => me.has(a.email.toLowerCase()))?.status ?? null;
+    const budget = newBudget(); // for all of this request's repeating events together: a few odd series cannot keep the service busy
     const lists = await Promise.all(rows.map(async (cal) => (await cachedObjects(cal.id, from, to)).flatMap((o) => {
-      try { return expand(o.data, from, to).map((e) => ({ id: eventId(cal.id, cal.url, o.url, e.recurrenceId), calendarId: cal.id, color: cal.color, readOnly: cal.read_only, myStatus: myStatus(e), ...e })); }
+      try { return expand(o.data, from, to, budget).map((e) => ({ id: eventId(cal.id, cal.url, o.url, e.recurrenceId), calendarId: cal.id, color: cal.color, readOnly: cal.read_only, myStatus: myStatus(e), ...e })); }
       catch { return []; } // one object the parser cannot read does not hide the rest
     })));
     const events = lists.flat().sort((x, y) => x.start.localeCompare(y.start));
@@ -477,7 +483,8 @@ export async function davRoutes(app: FastifyInstance) {
 
   app.delete<{ Querystring: { id?: string; scope?: string } }>("/api/calendar/event", async (req, reply) => {
     const t = await target(req.query.id, req.owner);
-    if (t.rid && req.query.scope === "occurrence") await writeObject(t.cal, t.c, t.url, removeOccurrence(t.obj.data, t.rid), { etag: t.obj.etag || undefined });
+    // one occurrence of a series; or, when the object has only occurrences (invited to just those), that one of them
+    if (t.rid && (req.query.scope === "occurrence" || !hasMaster(t.obj.data))) await writeObject(t.cal, t.c, t.url, removeOccurrence(t.obj.data, t.rid), { etag: t.obj.etag || undefined });
     else await writeObject(t.cal, t.c, t.url, null, { etag: t.obj.etag || undefined });
     reply.code(204);
   });

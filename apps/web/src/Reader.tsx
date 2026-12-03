@@ -12,7 +12,7 @@ import { SecurityBanner } from "./SecurityBanner.tsx";
 import { InviteBanner } from "./InviteBanner.tsx";
 import { PhishingBanner } from "./PhishingBanner.tsx";
 import { analyzeLinks } from "./linkCheck.ts";
-import { isKnownContact, setKnownContact, useNc } from "./nc.ts";
+import { isKnownContact, ncBaseUrl, setKnownContact, useNc } from "./nc.ts";
 import { useContextMenu } from "./ContextMenu.tsx";
 import { timeMenu } from "./schedule.tsx";
 import { refreshLabels, useLabels } from "./labels.ts";
@@ -70,8 +70,8 @@ function AutoFrame({ doc }: { doc: string }) {
         // a link that is not what it says asks first (this runs in the app, so the question is not blocked by the message frame)
         d?.addEventListener("click", async (e) => {
           const link = (e.target as Element | null)?.closest?.("a[href]") as HTMLAnchorElement | null;
-          // a Nextcloud Talk conversation (a meeting link in the mail): in the Talk app chosen in the desktop app, else Talk on the web
-          if (link && !link.hasAttribute("data-ncmail-warn") && isTalkLink(link.href)) { e.preventDefault(); openTalk(link.href, toast); return; }
+          // a Talk conversation on the user's own Nextcloud (a meeting link in the mail): in the Talk app chosen in the desktop app, else Talk on the web
+          if (link && !link.hasAttribute("data-ncmail-warn") && isTalkLink(link.href, ncBaseUrl())) { e.preventDefault(); openTalk(link.href, toast); return; }
           const a = (e.target as Element | null)?.closest?.("a[data-ncmail-warn]") as HTMLAnchorElement | null;
           if (!a) return;
           e.preventDefault();

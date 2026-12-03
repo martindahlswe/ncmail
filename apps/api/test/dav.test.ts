@@ -1,4 +1,5 @@
-import { beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { createServer, type Server } from "node:http";
 import MailComposer from "nodemailer/lib/mail-composer/index.js";
 import { API_URL, user } from "./env.ts";
 import { addAccount, imap, resetMailbox, waitFor } from "./helpers.ts";
@@ -105,6 +106,46 @@ describe("the calendar", () => {
     expect((await events()).filter((e) => e.recurring).map((e) => e.start)).toEqual(["2026-12-01T08:30:00.000Z", "2026-12-08T09:00:00.000Z"]);
   });
 
+  it("renaming a series leaves its time zone alone, and moving it keeps the zone", async () => {
+    // weekly since June (summer time): written as UTC, a December occurrence would move an hour
+    await dav(`/${USER}/work/weekly.ics`, "PUT", cal(`BEGIN:VEVENT\r\nUID:weekly\r\nDTSTAMP:20261101T000000Z\r\nDTSTART;TZID=Europe/Stockholm:20260602T090000\r\nDTEND;TZID=Europe/Stockholm:20260602T100000\r\nRRULE:FREQ=WEEKLY\r\nSUMMARY:Team weekly\r\nEND:VEVENT\r\n`), "text/calendar");
+    const raw = async () => (await dav(`/${USER}/work/weekly.ics`, "GET")).text();
+    const weekly = async () => (await call(`/calendar/events?${range}&refresh=1`)).data.events.filter((e: any) => e.uid === "weekly");
+    const first = (await weekly())[0];
+    expect(first.start).toBe("2026-12-01T08:00:00.000Z");
+    // what the app sends for a new title: the times as they are
+    expect((await call(`/calendar/event?id=${first.id}`, { method: "PATCH", body: { scope: "series", title: "Weekly sync", allDay: false, start: first.start, end: first.end, location: "", description: "", occurrenceStart: first.start } })).status).toBe(200);
+    const renamed = await raw();
+    expect(renamed).toContain("DTSTART;TZID=Europe/Stockholm:20260602T090000");
+    expect(renamed).toContain("DTEND;TZID=Europe/Stockholm:20260602T100000");
+    expect((await weekly()).map((e: any) => [e.title, e.start])).toEqual([["Weekly sync", "2026-12-01T08:00:00.000Z"], ["Weekly sync", "2026-12-08T08:00:00.000Z"], ["Weekly sync", "2026-12-15T08:00:00.000Z"]]);
+    const again = (await weekly())[0];
+    expect((await call(`/calendar/event?id=${again.id}`, { method: "PATCH", body: { scope: "series", title: "Weekly sync", allDay: false, start: "2026-12-01T09:00:00.000Z", end: "2026-12-01T10:00:00.000Z", occurrenceStart: again.start } })).status).toBe(200);
+    expect(await raw()).toContain("DTSTART;TZID=Europe/Stockholm:20260602T100000");
+    expect((await weekly()).map((e: any) => e.start)).toEqual(["2026-12-01T09:00:00.000Z", "2026-12-08T09:00:00.000Z", "2026-12-15T09:00:00.000Z"]);
+    await dav(`/${USER}/work/weekly.ics`, "DELETE");
+  });
+
+  it("does not let an event that repeats every second hold up the calendar", async () => {
+    await dav(`/${USER}/work/spam.ics`, "PUT", cal(`BEGIN:VEVENT\r\nUID:spam\r\nDTSTAMP:20261101T000000Z\r\nDTSTART:20261201T060000Z\r\nDTEND:20261201T060001Z\r\nRRULE:FREQ=SECONDLY\r\nSUMMARY:Every second\r\nEND:VEVENT\r\n`), "text/calendar");
+    const t0 = Date.now();
+    const list = (await call(`/calendar/events?${range}&refresh=1`)).data.events.filter((e: any) => e.title === "Every second");
+    expect(Date.now() - t0).toBeLessThan(5000);
+    expect(list).toEqual([expect.objectContaining({ start: "2026-12-01T06:00:00.000Z", recurring: false })]);
+    await dav(`/${USER}/work/spam.ics`, "DELETE");
+  });
+
+  it("changes and deletes an occurrence it has without its series (invited to just that one)", async () => {
+    await dav(`/${USER}/work/lone.ics`, "PUT", cal(`BEGIN:VEVENT\r\nUID:lone\r\nDTSTAMP:20261101T000000Z\r\nRECURRENCE-ID;TZID=Europe/Stockholm:20261210T130000\r\nDTSTART;TZID=Europe/Stockholm:20261210T130000\r\nDTEND;TZID=Europe/Stockholm:20261210T140000\r\nSUMMARY:Guest talk\r\nEND:VEVENT\r\n`), "text/calendar");
+    const find = async () => (await call(`/calendar/events?${range}&refresh=1`)).data.events.find((e: any) => e.uid === "lone");
+    const e = await find();
+    expect(e).toMatchObject({ title: "Guest talk", start: "2026-12-10T12:00:00.000Z", recurring: false });
+    expect((await call(`/calendar/event?id=${e.id}`, { method: "PATCH", body: { scope: "occurrence", title: "Guest talk (room 2)", allDay: false, start: e.start, end: e.end } })).status).toBe(200);
+    expect((await find()).title).toBe("Guest talk (room 2)");
+    expect((await call(`/calendar/event?id=${e.id}&scope=occurrence`, { method: "DELETE" })).status).toBe(204);
+    expect(await find()).toBeUndefined();
+  });
+
   it("keeps showing its copy when the server cannot be reached", async () => {
     const before = (await call(`/calendar/events?${range}&refresh=1`)).data;
     expect(before.errors).toEqual([]);
@@ -198,5 +239,38 @@ describe("contacts", () => {
     for (const a of (await call("/accounts")).data.filter((x: any) => x.email === user(45))) expect((await call(`/accounts/${a.id}/calendar`)).data.linked).toBe(false);
     expect((await call("/contacts?q=zo")).data.some((c: any) => c.email === "zoe.lindqvist@example.org")).toBe(false);
     expect((await call("/calendar/calendars")).data).toEqual([]);
+  });
+});
+
+describe("addresses a server names in its answers", () => {
+  // a calendar server that names addresses on another server (which records every request it gets)
+  let fake: Server, other: Server, otherHits: { url: string; auth: boolean }[] = [], fakeUrl = "", otherUrl = "";
+  let homes = "";
+  const ms = (inner: string) => `<?xml version="1.0"?><d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:response><d:href>/</d:href><d:propstat><d:prop>${inner}</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>`;
+  beforeAll(async () => {
+    other = createServer((req, res) => { otherHits.push({ url: req.url ?? "", auth: !!req.headers.authorization }); res.writeHead(207, { "content-type": "application/xml" }); res.end(ms(`<d:current-user-principal><d:href>${otherUrl}/p/</d:href></d:current-user-principal>`)); });
+    fake = createServer((req, res) => {
+      res.writeHead(207, { "content-type": "application/xml" });
+      res.end(req.url === "/p/" ? ms(homes) : ms(`<d:current-user-principal><d:href>${req.url === "/elsewhere/" ? `${otherUrl}/p/` : "/p/"}</d:href></d:current-user-principal>`));
+    });
+    for (const s of [fake, other]) await new Promise<void>((r) => s.listen(0, "127.0.0.1", () => r()));
+    fakeUrl = `http://127.0.0.1:${(fake.address() as any).port}`;
+    otherUrl = `http://localhost:${(other.address() as any).port}`;
+  });
+  afterAll(() => { fake?.close(); other?.close(); });
+
+  it("are not sent the password when they are on another server", async () => {
+    otherHits = [];
+    // the principal is elsewhere
+    homes = `<c:calendar-home-set><d:href>/cal/</d:href></c:calendar-home-set>`;
+    let r = await call("/dav/accounts", { body: { url: `${fakeUrl}/elsewhere/`, username: "u", password: "secret-pw" } });
+    // the principal is here, its calendars elsewhere
+    homes = `<c:calendar-home-set><d:href>${otherUrl}/cal/</d:href></c:calendar-home-set>`;
+    const r2 = await call("/dav/accounts", { body: { url: fakeUrl, username: "u2", password: "secret-pw" } });
+    expect(r2.status).toBe(400);
+    expect(r2.data.error).toMatch(/no calendars or address books/);
+    expect(otherHits).toEqual([]);
+    if (r.status === 201) await call(`/dav/accounts/${r.data.id}`, { method: "DELETE" }); // (found the principal on the server itself instead)
+    else expect(r.status).toBe(400);
   });
 });

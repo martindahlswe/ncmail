@@ -3,6 +3,7 @@ import { api } from "./api.ts";
 import { Icon } from "./icons.tsx";
 import { useToast } from "./ui.tsx";
 import { openTalk, talkLinkIn } from "./talk.ts";
+import { useNc } from "./nc.ts";
 
 interface Invite {
   method: string; summary: string; start: string; end: string; allDay: boolean; location: string; status: string;
@@ -27,11 +28,12 @@ export function InviteBanner({ messageId }: { messageId: string }) {
   const toast = useToast();
   const [inv, setInv] = useState<Invite | null | undefined>(undefined);
   const [busy, setBusy] = useState(false);
+  const nc = useNc();
   const load = () => api<Invite | null>(`/messages/${messageId}/invite`).then(setInv).catch(() => setInv(null));
   useEffect(() => { load(); const h = () => load(); window.addEventListener("ncmail:refresh", h); return () => window.removeEventListener("ncmail:refresh", h); }, [messageId]);
   if (!inv) return null;
   const cancelled = inv.method === "CANCEL" || inv.status === "CANCELLED";
-  const meeting = cancelled ? null : talkLinkIn(inv.location, inv.description); // a Nextcloud Talk meeting
+  const meeting = cancelled ? null : talkLinkIn(nc.baseUrl, inv.location, inv.description); // a Talk meeting on the user's own Nextcloud
   const add = async () => {
     setBusy(true);
     try { await api(`/messages/${messageId}/invite/add`, { method: "POST" }); toast({ kind: "success", message: "Added to your calendar as tentative. Answer it in the calendar." }); await load(); }

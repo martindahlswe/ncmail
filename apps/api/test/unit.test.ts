@@ -369,6 +369,13 @@ describe("sign-in settings at startup", async () => {
     for (const u of [undefined, "", "cloud.example.test", "ftp://cloud.example.test"]) expect(() => checkAuthConfig({ NCMAIL_AUTH: "nextcloud", NEXTCLOUD_URL: u }), String(u)).toThrow(/NEXTCLOUD_URL/);
   });
 
+  it("refuses the desktop app's token together with Nextcloud sign-in", () => {
+    const token = "x".repeat(40);
+    expect(() => checkAuthConfig({ NCMAIL_DESKTOP_TOKEN: token, NCMAIL_AUTH: "nextcloud", NEXTCLOUD_URL: "https://cloud.example.test" })).toThrow(/NCMAIL_DESKTOP_TOKEN/);
+    expect(checkAuthConfig({ NCMAIL_DESKTOP_TOKEN: token })).toBe("single");
+    expect(checkAuthConfig({ NCMAIL_DESKTOP_TOKEN: token, NCMAIL_AUTH: "off" })).toBe("off");
+  });
+
   it("rejects unknown NCMAIL_AUTH values", () => {
     for (const v of ["Nextcloud", "on", "true", "none"]) expect(() => checkAuthConfig({ NCMAIL_AUTH: v, NEXTCLOUD_URL: "https://cloud.example.test" }), v).toThrow(/not a known value/);
   });
@@ -1055,6 +1062,37 @@ describe("key rotation script", async () => {
       expect(lines[0]).toMatch(/accounts\.imap_password_enc where id = a1/);
     } finally { delete process.env.SECRET_KEY_OLD; }
   });
+
+  it("re-encrypts calendar server passwords and calendar changes waiting to be sent", async () => {
+    const { seal, unseal, decrypt } = await import("../src/crypto.ts");
+    const current = process.env.SECRET_KEY;
+    const oldKey = Buffer.alloc(32, 3).toString("base64");
+    process.env.SECRET_KEY = oldKey;
+    const pw = encrypt("dav secret");
+    const url = "https://dav.example.org/cal/a.ics";
+    const queued = seal("davq", "BEGIN:VCALENDAR", url);
+    process.env.SECRET_KEY = current;
+    process.env.SECRET_KEY_OLD = oldKey;
+    const updates: { sql: string; params: unknown[] }[] = [];
+    const db = {
+      query: async (sql: string, params?: unknown[]) => {
+        if (sql.startsWith("update")) { updates.push({ sql, params: params! }); return { rows: [] }; }
+        if (sql.includes("from dav_accounts")) return { rows: [{ pk: "d1", v: pw }] };
+        if (sql.includes("from pending_dav_changes")) return { rows: [{ pk: "7", url, sealed: queued }] };
+        return { rows: [] };
+      },
+    };
+    try {
+      const r = await rotateSecrets(db, () => {});
+      expect(r).toMatchObject({ changed: 2, failed: [] });
+      const dav = updates.find((u) => u.sql.includes("dav_accounts"))!;
+      const q = updates.find((u) => u.sql.includes("pending_dav_changes"))!;
+      delete process.env.SECRET_KEY_OLD; // what was written must be readable with the current key alone
+      expect(decrypt(dav.params[0] as string)).toBe("dav secret");
+      expect(unseal("davq", q.params[0] as Buffer, url).toString()).toBe("BEGIN:VCALENDAR");
+      expect(q.params[1]).toBe("7");
+    } finally { delete process.env.SECRET_KEY_OLD; }
+  });
 });
 
 describe("recipients are exactly one address", async () => {
@@ -1452,5 +1490,94 @@ describe("leaving a mailbox without expunging it", () => {
     const f = fake(["IMAP4rev1"]);
     await deselect(f.client);
     expect(f.calls).toEqual(["open INBOX read-only"]);
+  });
+});
+
+describe("Talk links in the web app (apps/web/src/talkLink.ts)", async () => {
+  const { talkLinkIn, isTalkLink } = await import("../../web/src/talkLink.ts");
+  const base = "https://cloud.example.com/nc";
+  it("counts only conversations on the user's own Nextcloud", () => {
+    expect(talkLinkIn(base, "Join at https://cloud.example.com/nc/index.php/call/abc123xy please")).toBe("https://cloud.example.com/nc/index.php/call/abc123xy");
+    expect(talkLinkIn(base, "https://evil.example/call/abc123xy")).toBeNull();
+    expect(talkLinkIn(base, "https://cloud.example.com.evil.example/nc/call/abc123xy")).toBeNull();
+    expect(talkLinkIn(base, "https://cloud.example.com/other/call/abc123xy")).toBeNull(); // the same host, but not this Nextcloud
+    expect(talkLinkIn("", "https://cloud.example.com/nc/call/abc123xy")).toBeNull(); // no Nextcloud, no Talk
+    // a look-alike first does not hide the real one after it
+    expect(talkLinkIn(base, "https://evil.example/call/aaaa1111", "x https://cloud.example.com/nc/call/bbbb2222")).toBe("https://cloud.example.com/nc/call/bbbb2222");
+  });
+  it("tells a clicked link that is exactly a conversation", () => {
+    expect(isTalkLink("https://cloud.example.com/nc/call/abc123xy", base)).toBe(true);
+    expect(isTalkLink("https://evil.example/call/abc123xy", base)).toBe(false);
+    expect(isTalkLink("https://cloud.example.com/nc/call/abc123xy?next=https://evil.example", base)).toBe(false);
+  });
+});
+
+describe("calendar objects (dav/events.ts)", async () => {
+  const { expand, update, removeOccurrence, newBudget } = await import("../src/dav/events.ts");
+  const zone = (std: string, dst: string) => `BEGIN:VTIMEZONE\r\nTZID:Europe/Stockholm\r\nBEGIN:STANDARD\r\nDTSTART:19701025T030000\r\nRRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU\r\nTZOFFSETFROM:${dst}\r\nTZOFFSETTO:${std}\r\nEND:STANDARD\r\nBEGIN:DAYLIGHT\r\nDTSTART:19700329T020000\r\nRRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=-1SU\r\nTZOFFSETFROM:${std}\r\nTZOFFSETTO:${dst}\r\nEND:DAYLIGHT\r\nEND:VTIMEZONE\r\n`;
+  const cal = (body: string, z = zone("+0100", "+0200")) => `BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//t//EN\r\n${z}${body}END:VCALENDAR\r\n`;
+  const vevent = (lines: string) => `BEGIN:VEVENT\r\nDTSTAMP:20260101T000000Z\r\n${lines.split("\n").join("\r\n")}\r\nEND:VEVENT\r\n`;
+  const lines = (data: string, re: RegExp) => data.split("\r\n").filter((l) => re.test(l));
+  // weekly on Tuesdays at 09:00 Stockholm time since June (summer), with the 8 December one moved to 10:00
+  const series = cal(vevent("UID:s\nDTSTART;TZID=Europe/Stockholm:20260602T090000\nDTEND;TZID=Europe/Stockholm:20260602T091500\nRRULE:FREQ=WEEKLY\nSUMMARY:Standup")
+    + vevent("UID:s\nRECURRENCE-ID;TZID=Europe/Stockholm:20261208T090000\nDTSTART;TZID=Europe/Stockholm:20261208T100000\nDTEND;TZID=Europe/Stockholm:20261208T101500\nSUMMARY:Standup late"));
+  const from = new Date("2026-11-30T00:00:00Z"), to = new Date("2026-12-21T00:00:00Z");
+
+  it("renaming a series leaves its times and time zone alone", () => {
+    const o = expand(series, from, to)[0]!;
+    const renamed = update(series, o.recurrenceId, "series", { title: "Daily sync", start: o.start, end: o.end, allDay: false, location: "" }, o.start);
+    expect(lines(renamed, /^(DTSTART|DTEND);TZID/)).toEqual(lines(series, /^(DTSTART|DTEND);TZID/));
+    expect(expand(renamed, from, to).map((e) => [e.start, e.title])).toEqual([
+      ["2026-12-01T08:00:00.000Z", "Daily sync"], ["2026-12-08T09:00:00.000Z", "Standup late"], ["2026-12-15T08:00:00.000Z", "Daily sync"]]);
+  });
+  it("moving a series keeps its time zone, and its changed occurrences move along", () => {
+    const o = expand(series, from, to)[0]!;
+    const moved = update(series, o.recurrenceId, "series", { title: "Standup", start: "2026-12-01T09:00:00Z", end: "2026-12-01T09:30:00Z", allDay: false }, o.start);
+    expect(lines(moved, /^(DTSTART|DTEND|RECURRENCE-ID);TZID/)).toEqual([
+      "DTSTART;TZID=Europe/Stockholm:20260602T100000", "DTEND;TZID=Europe/Stockholm:20260602T103000",
+      "RECURRENCE-ID;TZID=Europe/Stockholm:20261208T100000", "DTSTART;TZID=Europe/Stockholm:20261208T100000", "DTEND;TZID=Europe/Stockholm:20261208T101500"]);
+    expect(expand(moved, from, to).map((e) => [e.start, e.title])).toEqual([
+      ["2026-12-01T09:00:00.000Z", "Standup"], ["2026-12-08T09:00:00.000Z", "Standup late"], ["2026-12-15T09:00:00.000Z", "Standup"]]);
+  });
+  it("an all-day series keeps its dates", () => {
+    const days = cal(vevent("UID:d\nDTSTART;VALUE=DATE:19500101\nDTEND;VALUE=DATE:19500102\nRRULE:FREQ=DAILY\nSUMMARY:Daily"), "");
+    const o = expand(days, from, to)[0]!; // decades of days: reached without going through each of them
+    expect(o.start).toBe("2026-11-30");
+    expect(lines(update(days, o.recurrenceId, "series", { title: "Renamed", start: o.start, end: o.end, allDay: true }, o.start), /^DT(START|END)/)).toEqual(["DTSTART;VALUE=DATE:19500101", "DTEND;VALUE=DATE:19500102"]);
+    expect(lines(update(days, o.recurrenceId, "series", { title: "Moved", start: "2026-12-01", end: "2026-12-02", allDay: true }, o.start), /^DT(START|END)/)).toEqual(["DTSTART;VALUE=DATE:19500102", "DTEND;VALUE=DATE:19500103"]);
+  });
+  it("changing one occurrence twice changes the same exception", () => {
+    const third = expand(series, from, to)[2]!;
+    const once = update(series, third.recurrenceId, "occurrence", { title: "Only this", start: third.start, end: third.end, allDay: false });
+    expect(lines(once, /^DTSTART;TZID=Europe\/Stockholm:20261215/)).toHaveLength(1);
+    const twice = update(once, third.recurrenceId, "occurrence", { title: "Only this, again" });
+    expect(twice.match(/BEGIN:VEVENT/g)).toHaveLength(3);
+    expect(expand(twice, from, to).map((e) => e.title)).toEqual(["Standup", "Standup late", "Only this, again"]);
+  });
+  it("reads each object's times with its own time zones, not another object's", () => {
+    const meeting = (uid: string) => vevent(`UID:${uid}\nDTSTART;TZID=Europe/Stockholm:20261202T140000\nDTEND;TZID=Europe/Stockholm:20261202T150000\nSUMMARY:${uid}`);
+    expect(expand(cal(meeting("fake"), zone("+0500", "+0500")), from, to)[0]!.start).toBe("2026-12-02T09:00:00.000Z");
+    expect(expand(cal(meeting("real")), from, to)[0]!.start).toBe("2026-12-02T13:00:00.000Z");
+    expect(expand(cal(meeting("fake"), zone("+0500", "+0500")), from, to)[0]!.start).toBe("2026-12-02T09:00:00.000Z");
+    // without a VTIMEZONE of its own, a TZID is floating time: not the +05:00 another object defined
+    expect(expand(cal(meeting("none"), ""), from, to)[0]!.start).not.toBe("2026-12-02T09:00:00.000Z");
+  });
+  it("does not expand rules for every second or minute, and stops at the request's budget", () => {
+    const t0 = Date.now();
+    const spam = cal(vevent("UID:x\nDTSTART:20261201T000000Z\nDTEND:20261201T000001Z\nRRULE:FREQ=SECONDLY\nSUMMARY:spam"), "");
+    expect(expand(spam, from, to)).toEqual([expect.objectContaining({ title: "spam", recurring: false, start: "2026-12-01T00:00:00.000Z" })]);
+    const hourly = cal(vevent("UID:h\nDTSTART:19700101T003000Z\nDTEND:19700101T004000Z\nRRULE:FREQ=HOURLY;BYMINUTE=0,30\nSUMMARY:h"), "");
+    expect(expand(hourly, from, to)).toHaveLength(21 * 48); // since 1970, every half hour: reached at once
+    const budget = newBudget(1000);
+    expect(expand(hourly, from, to, budget).length).toBeLessThan(1000);
+    expect(expand(hourly, from, to, budget)).toHaveLength(0); // spent
+    expect(Date.now() - t0).toBeLessThan(5000);
+  });
+  it("an occurrence without its series (invited to just that one) is changed and removed as itself", () => {
+    const lone = cal(vevent("UID:o\nRECURRENCE-ID;TZID=Europe/Stockholm:20261208T090000\nDTSTART;TZID=Europe/Stockholm:20261208T090000\nDTEND;TZID=Europe/Stockholm:20261208T100000\nSUMMARY:Just one"));
+    const [o] = expand(lone, from, to);
+    expect(o).toMatchObject({ recurring: false, recurrenceId: "2026-12-08T09:00:00" });
+    for (const scope of ["series", "occurrence"] as const) expect(lines(update(lone, o!.recurrenceId, scope, { title: "Renamed", start: o!.start, end: o!.end, allDay: false }), /^SUMMARY/)).toEqual(["SUMMARY:Renamed"]);
+    expect(removeOccurrence(lone, o!.recurrenceId)).toBeNull();
   });
 });

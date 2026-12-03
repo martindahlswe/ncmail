@@ -10,8 +10,9 @@ All notable changes to NCMail are documented here. The format follows
 - **Calendar.** A Mail / Calendar switch in the header opens your calendars by day, week, month or as an agenda, with a
   small month and the list of calendars (each can be shown or hidden, in its own colour) in the sidebar. Create, change
   and delete events, also repeating ones (every day, week, month or year), for one occurrence or the whole series; time
-  zones and repeat rules written by other apps are kept. Events are read from and written to the calendar server, so
-  they stay in step with every other calendar app.
+  zones and repeat rules written by other apps are kept (changing the title of a series leaves its times alone; moving
+  it keeps its time zone). Events are read from and written to the calendar server, so they stay in step with every
+  other calendar app. Rules that repeat every second or minute are shown as their first occurrence only.
 - **Calendars & contacts** in Settings connects calendar and contacts servers: your Nextcloud (through the existing
   Nextcloud connection, no password) or any CalDAV / CardDAV server (Fastmail, iCloud, mailbox.org, Posteo, Radicale,
   Baïkal and others), found from its address. Each calendar and address book can be switched on or off; contacts from
@@ -35,7 +36,8 @@ All notable changes to NCMail are documented here. The format follows
   onto the version they were made on: when the event was changed elsewhere meanwhile, that version is kept and the app
   says so.
 - **Nextcloud Talk meetings and chats.** An event or invitation with a Talk meeting link has **Join meeting**, a Talk
-  link in a mail opens the same way, and **Share to Talk** offers **Open chat** at the shared message.
+  link in a mail opens the same way, and **Share to Talk** offers **Open chat** at the shared message. Only links into
+  your own Nextcloud count as Talk; a /call/ link anywhere else is shown as the plain address it is.
 - **Themes** under Settings > General > Appearance: Light and Dark (without following the system); Denim, Sapphire,
   Quartz, Indigo and Onyx, which also colour the folder sidebar and the header and match the themes
   of Hubbub, the desktop client for Nextcloud Talk; and macOS, KDE (Breeze) and GNOME (Adwaita), which make the app
@@ -44,7 +46,8 @@ All notable changes to NCMail are documented here. The format follows
 - **Desktop mode** for apps that run NCMail on one person's computer, such as
   [Brevduva](https://github.com/martindahlswe/brevduva): a single-user service that answers only requests carrying the
   token it was started with (`NCMAIL_DESKTOP_TOKEN`), with a Nextcloud address set in the app, new-mail notifications
-  and the unread count for the dock, and hooks for opening Talk links and following the system's accent colour.
+  and the unread count for the dock, and hooks for opening Talk links and following the system's accent colour. The
+  service refuses to start with the token and `NCMAIL_AUTH=nextcloud` together.
 
 ## [0.6.1] - 2026-12-03
 

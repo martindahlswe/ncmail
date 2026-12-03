@@ -30,16 +30,47 @@ export interface EventFields { title?: string; start?: string; end?: string; all
 const UTC = () => ICAL.Timezone.utcTimezone;
 const MAX_STEPS = 20_000; // a daily event over decades; past this a series is not expanded further
 
-function parse(data: string) {
-  const root = new ICAL.Component(ICAL.parse(data));
-  for (const z of root.getAllSubcomponents("vtimezone")) {
-    const tz = new ICAL.Timezone(z);
-    if (tz.tzid && !ICAL.TimezoneService.has(tz.tzid)) ICAL.TimezoneService.register(tz);
-  }
-  return root;
-}
+/**
+ * Time zones come only from the object's own VTIMEZONEs (ical.js looks them up in the object it parses), never from a
+ * process-wide list: one user's calendar must not change how another user's times are read. A TZID with no VTIMEZONE in
+ * its object is read as floating time.
+ */
+const parse = (data: string) => new ICAL.Component(ICAL.parse(data));
 const events = (root: any) => root.getAllSubcomponents("vevent") as any[];
 const isMaster = (c: any) => !c.hasProperty("recurrence-id");
+/** Every second or minute: not expanded (a few such rules would keep the service busy), shown as its first occurrence. */
+const tooFrequent = (c: any) => c.getAllProperties("rrule").some((p: any) => ["SECONDLY", "MINUTELY"].includes(String(p.getFirstValue()?.freq)));
+const repeats = (ev: any) => ev.isRecurring() && !tooFrequent(ev.component);
+
+/** How much expanding one request may do, over all the objects it reads: steps through series, and time. */
+export interface Budget { steps: number; until: number }
+export const newBudget = (steps = 100_000, ms = 1500): Budget => ({ steps, until: Date.now() + ms });
+const spend = (b: Budget) => --b.steps >= 0 && ((b.steps & 63) !== 0 || Date.now() < b.until);
+
+const PERIOD: Record<string, number> = { HOURLY: 3_600_000, DAILY: 86_400_000, WEEKLY: 7 * 86_400_000 };
+/**
+ * Where to start going through a series so that `from` is reached quickly: for an hourly, daily or weekly rule (one RRULE,
+ * no COUNT, BYSETPOS, BYWEEKNO or BYYEARDAY, no RDATE) the series' start moved on by whole periods (whole intervals) to a
+ * little before `from`, so the rule's steps and filters fall where they always did; otherwise the series' own start. ical.js
+ * always counts the start it is given as an occurrence, so that start is kept well before `from`, where it shows nowhere.
+ */
+function startNear(ev: any, from: Date): any {
+  const c = ev.component, start = ev.startDate;
+  const rules = c.getAllProperties("rrule");
+  if (rules.length !== 1 || c.hasProperty("rdate")) return start;
+  const r = rules[0].getFirstValue();
+  const interval = Number(r.interval) || 1, period = PERIOD[String(r.freq)];
+  if (!period || r.count || ["BYSETPOS", "BYWEEKNO", "BYYEARDAY"].some((k) => r.parts?.[k])) return start;
+  const length = ev.endDate ? when(ev.endDate).getTime() - when(start).getTime() : 0;
+  const n = Math.floor((from.getTime() - when(start).getTime() - length - 2 * 86_400_000) / (period * interval)); // a margin for DST and long events
+  if (n <= 0) return start;
+  const t = start.clone();
+  if (r.freq === "HOURLY") t.adjust(0, n * interval, 0, 0); else t.adjust(n * interval * (r.freq === "WEEKLY" ? 7 : 1), 0, 0, 0);
+  return t;
+}
+/** The same slot of a series, whether written in the series' time zone or in UTC. */
+const sameSlot = (a: any, b: any) => !!a && !!b && (a.toString() === b.toString()
+  || (!a.isDate && !b.isDate && a.convertToZone(UTC()).toString() === b.convertToZone(UTC()).toString()));
 const str = (v: unknown) => (v === undefined || v === null ? "" : String(v));
 
 function timeOut(t: any): string {
@@ -75,7 +106,7 @@ function occurrence(item: any, start: any, end: any, recurrenceId: string, recur
 const when = (t: any): Date => (t.isDate ? new Date(Date.UTC(t.year, t.month - 1, t.day)) : t.toJSDate());
 
 /** The events of one calendar object that overlap [from, to), repeating ones expanded. */
-export function expand(data: string, from: Date, to: Date): Occurrence[] {
+export function expand(data: string, from: Date, to: Date, budget: Budget = newBudget()): Occurrence[] {
   const root = parse(data);
   const all = events(root);
   const out: Occurrence[] = [];
@@ -83,13 +114,21 @@ export function expand(data: string, from: Date, to: Date): Occurrence[] {
   const masters = all.filter(isMaster);
   for (const m of masters) {
     const ev = new ICAL.Event(m);
-    for (const x of all) if (!isMaster(x) && str(x.getFirstPropertyValue("uid")) === str(ev.uid)) ev.relateException(x);
-    if (!ev.isRecurring()) {
+    const own = all.filter((x) => !isMaster(x) && str(x.getFirstPropertyValue("uid")) === str(ev.uid));
+    for (const x of own) ev.relateException(x);
+    if (!repeats(ev)) {
       if (overlaps(when(ev.startDate), when(ev.endDate ?? ev.startDate))) out.push(occurrence(ev, ev.startDate, ev.endDate, "", false, m));
       continue;
     }
-    const it = ev.iterator();
-    for (let n = 0, next = it.next(); next && n < MAX_STEPS; n++, next = it.next()) {
+    const first = startNear(ev, from);
+    if (first !== ev.startDate) {
+      // the slots skipped: only changed occurrences moved from there into the range are shown
+      for (const x of own.map((c) => new ICAL.Event(c)).filter((x) => x.recurrenceId && when(x.recurrenceId) < when(first))) {
+        if (overlaps(when(x.startDate), when(x.endDate ?? x.startDate))) out.push(occurrence(x, x.startDate, x.endDate, x.recurrenceId.toString(), true, m));
+      }
+    }
+    const it = ev.iterator(first);
+    for (let n = 0, next = it.next(); next && n < MAX_STEPS && spend(budget); n++, next = it.next()) {
       const d = ev.getOccurrenceDetails(next);
       const s = when(d.startDate);
       if (s >= to && when(next) >= to) break; // a moved occurrence may start later than its slot: stop only when both are past
@@ -97,20 +136,39 @@ export function expand(data: string, from: Date, to: Date): Occurrence[] {
       out.push(occurrence(d.item, d.startDate, d.endDate, d.recurrenceId.toString(), true, m));
     }
   }
-  // an occurrence changed by someone who was invited to just that one, without the series it belongs to
+  // an occurrence changed by someone who was invited to just that one, without the series it belongs to: an event of its own
+  // here (not shown as repeating, so it is changed and deleted as itself)
   for (const x of all.filter((c) => !isMaster(c) && !masters.some((m) => str(m.getFirstPropertyValue("uid")) === str(c.getFirstPropertyValue("uid"))))) {
     const ev = new ICAL.Event(x);
-    if (overlaps(when(ev.startDate), when(ev.endDate ?? ev.startDate))) out.push(occurrence(ev, ev.startDate, ev.endDate, ev.recurrenceId?.toString() ?? "", true, null));
+    if (overlaps(when(ev.startDate), when(ev.endDate ?? ev.startDate))) out.push(occurrence(ev, ev.startDate, ev.endDate, ev.recurrenceId?.toString() ?? "", false, null));
   }
   return out;
 }
 
-const timeIn = (value: string, allDay: boolean): any => {
+const floating = (z: any) => !z || z === ICAL.Timezone.localTimezone || z.tzid === "floating";
+/** A moment as a time in the zone of `like` (a series keeps its time zone when it is moved); UTC when `like` has none. */
+function inZoneOf(d: Date, like?: any): any {
+  const z = like && !like.isDate ? like.zone : null;
+  if (!z || z === UTC()) return ICAL.Time.fromJSDate(d, true);
+  if (floating(z)) return ICAL.Time.fromJSDate(d, false); // floating times are read in this server's zone, so written in it too
+  return ICAL.Time.fromJSDate(d, true).convertToZone(z);
+}
+const timeIn = (value: string, allDay: boolean, like?: any): any => {
   if (allDay) return ICAL.Time.fromDateString(value.slice(0, 10));
   const d = new Date(value);
   if (Number.isNaN(+d)) throw Object.assign(new Error(`Not a valid time: ${value}`), { statusCode: 400 });
-  return ICAL.Time.fromJSDate(d, true);
+  return inZoneOf(d, like);
 };
+/** A time property written afresh, with its TZID when the time has a zone (and none for UTC, floating times and dates). */
+function setTime(comp: any, name: string, t: any) {
+  comp.removeAllProperties(name);
+  const p = new ICAL.Property(name);
+  if (!t.isDate && t.zone && t.zone !== UTC() && !floating(t.zone)) p.setParameter("tzid", t.zone.tzid);
+  p.setValue(t);
+  comp.addProperty(p);
+}
+/** The moment a value from the app stands for (an all-day date as its day at midnight UTC, like when()). */
+const msOf = (value: string, allDay: boolean) => (allDay ? Date.parse(`${value.slice(0, 10)}T00:00:00Z`) : Date.parse(value));
 /** RECURRENCE-ID and EXDATE are written in UTC (or as a date): valid whatever time zone the series uses. */
 const portable = (t: any) => (t.isDate || !t.zone || t.zone.tzid === "floating" || t.zone === UTC() ? t : t.convertToZone(UTC()));
 
@@ -125,12 +183,22 @@ function setText(comp: any, name: string, value: string | undefined) {
   if (value.trim()) comp.updatePropertyWithValue(name, value); else comp.removeAllProperties(name);
 }
 function setTimes(comp: any, start: string, end: string, allDay: boolean) {
-  const s = timeIn(start, allDay);
-  let e = timeIn(end, allDay);
+  const like = comp.getFirstPropertyValue("dtstart");
+  const s = timeIn(start, allDay, like);
+  let e = timeIn(end, allDay, like);
   if (e.compare(s) <= 0) { e = s.clone(); if (allDay) e.day += 1; else e.hour += 1; } // an end before the start: one day, or one hour
-  comp.updatePropertyWithValue("dtstart", s);
+  setTime(comp, "dtstart", s);
   comp.removeAllProperties("duration");
-  comp.updatePropertyWithValue("dtend", e);
+  setTime(comp, "dtend", e);
+}
+/** The new start and end are not what the event has now (the app sends them with every change, also of just the title). */
+function timesChanged(comp: any, f: EventFields): boolean {
+  if (f.start === undefined || f.end === undefined) return false;
+  const ev = new ICAL.Event(comp);
+  if (!ev.startDate) return true;
+  if (!!f.allDay !== !!ev.startDate.isDate) return true;
+  const s = when(ev.startDate).getTime(), e = when(ev.endDate ?? ev.startDate).getTime();
+  return msOf(f.start, !!f.allDay) !== s || msOf(f.end, !!f.allDay) !== e;
 }
 function setRepeat(comp: any, repeat: Repeat | undefined) {
   if (repeat === undefined) return;
@@ -143,7 +211,7 @@ function apply(comp: any, f: EventFields) {
   setText(comp, "summary", f.title);
   setText(comp, "location", f.location);
   setText(comp, "description", f.description);
-  if (f.start !== undefined && f.end !== undefined) setTimes(comp, f.start, f.end, !!f.allDay);
+  if (timesChanged(comp, f)) setTimes(comp, f.start!, f.end!, !!f.allDay);
 }
 
 /** A new calendar object holding one event. */
@@ -162,24 +230,37 @@ export function newObject(uid: string, f: EventFields): string {
   return root.toString();
 }
 
+const notFound = () => Object.assign(new Error("This event could not be found in its calendar object."), { statusCode: 404 });
 function master(root: any) {
   const m = events(root).find(isMaster);
-  if (!m) throw Object.assign(new Error("This event could not be found in its calendar object."), { statusCode: 404 });
+  if (!m) throw notFound();
   return m;
+}
+/** The object holds the series itself, not only occurrences of it (someone invited to just one occurrence has only that). */
+export const hasMaster = (data: string) => events(parse(data)).some(isMaster);
+/** Without the series: the occurrence with this recurrence id, changed and deleted as an event of its own. */
+function lone(root: any, rid: string) {
+  const all = events(root);
+  const x = all.find((c) => c.getFirstPropertyValue("recurrence-id")?.toString() === rid) ?? (all.length === 1 ? all[0] : null);
+  if (!x) throw notFound();
+  return x;
 }
 /** The occurrence of a series with this recurrence id, with the time of its slot (in the series' own time zone). */
 function slot(root: any, m: any, rid: string) {
   const ev = new ICAL.Event(m);
   for (const x of events(root)) if (!isMaster(x)) ev.relateException(x);
-  const it = ev.iterator();
-  for (let n = 0, next = it.next(); next && n < MAX_STEPS; n++, next = it.next()) {
+  if (tooFrequent(m)) throw Object.assign(new Error("That occurrence is no longer part of the series."), { statusCode: 404 });
+  const approx = new Date(/^\d{4}-\d{2}-\d{2}$/.test(rid) ? rid : rid.replace(/Z?$/, "Z")); // the zone is left out: a day either way is enough
+  const it = ev.iterator(Number.isNaN(+approx) ? undefined : startNear(ev, approx));
+  const budget = newBudget();
+  for (let n = 0, next = it.next(); next && n < MAX_STEPS && spend(budget); n++, next = it.next()) {
     if (next.toString() === rid) return { time: next, details: ev.getOccurrenceDetails(next) };
   }
   throw Object.assign(new Error("That occurrence is no longer part of the series."), { statusCode: 404 });
 }
-const exceptionFor = (root: any, m: any, rid: string) => events(root).find((x) => !isMaster(x)
+const exceptionFor = (root: any, m: any, time: any) => events(root).find((x) => !isMaster(x)
   && str(x.getFirstPropertyValue("uid")) === str(m.getFirstPropertyValue("uid"))
-  && x.getFirstPropertyValue("recurrence-id")?.toString() === rid);
+  && sameSlot(x.getFirstPropertyValue("recurrence-id"), time));
 
 /**
  * Change an event. A single event, or a whole series ("series"), changes its own properties; when a series is changed from one
@@ -188,16 +269,16 @@ const exceptionFor = (root: any, m: any, rid: string) => events(root).find((x) =
  */
 export function update(data: string, rid: string, scope: "series" | "occurrence", f: EventFields, occurrenceStart?: string): string {
   const root = parse(data);
+  if (!events(root).some(isMaster)) { const x = lone(root, rid); apply(x, f); stamp(x, true); return root.toString(); }
   const m = master(root);
-  const recurring = new ICAL.Event(m).isRecurring();
+  const recurring = repeats(new ICAL.Event(m));
   if (!rid || !recurring || scope === "series") {
     const times = f.start !== undefined && f.end !== undefined;
     if (rid && recurring && times && occurrenceStart) {
-      // move the series by as much as this occurrence moved, and give it the new length
-      const was = timeIn(occurrenceStart, !!f.allDay), now = timeIn(f.start!, !!f.allDay);
-      const delta = now.toJSDate().getTime() - was.toJSDate().getTime();
-      const length = timeIn(f.end!, !!f.allDay).toJSDate().getTime() - now.toJSDate().getTime();
-      const s0 = new ICAL.Event(m).startDate.toJSDate().getTime() + delta;
+      // move the series by as much as this occurrence moved, and give it the new length; the series keeps its time zone
+      const delta = msOf(f.start!, !!f.allDay) - msOf(occurrenceStart, !!f.allDay);
+      const length = msOf(f.end!, !!f.allDay) - msOf(f.start!, !!f.allDay);
+      const s0 = when(new ICAL.Event(m).startDate).getTime() + delta;
       const day = (ms: number) => new Date(ms).toISOString().slice(0, 10);
       apply(m, { ...f, start: f.allDay ? day(s0) : new Date(s0).toISOString(), end: f.allDay ? day(s0 + length) : new Date(s0 + length).toISOString() });
       if (delta) shiftSlots(root, m, delta);
@@ -207,7 +288,7 @@ export function update(data: string, rid: string, scope: "series" | "occurrence"
     return root.toString();
   }
   const { time, details } = slot(root, m, rid);
-  let x = exceptionFor(root, m, rid);
+  let x = exceptionFor(root, m, time);
   if (!x) {
     x = new ICAL.Component("vevent");
     for (const name of ["uid", "summary", "location", "description", "organizer", "status", "class", "transp"]) {
@@ -215,8 +296,8 @@ export function update(data: string, rid: string, scope: "series" | "occurrence"
     }
     for (const p of m.getAllProperties("attendee")) x.addProperty(ICAL.Property.fromString(p.toICALString()));
     x.updatePropertyWithValue("recurrence-id", portable(time));
-    x.updatePropertyWithValue("dtstart", details.startDate);
-    x.updatePropertyWithValue("dtend", details.endDate);
+    setTime(x, "dtstart", details.startDate);
+    setTime(x, "dtend", details.endDate);
     x.updatePropertyWithValue("sequence", Number(m.getFirstPropertyValue("sequence") ?? 0));
     root.addSubcomponent(x);
   }
@@ -232,7 +313,7 @@ export function update(data: string, rid: string, scope: "series" | "occurrence"
 function shiftSlots(root: any, m: any, delta: number) {
   const moved = (t: any) => {
     if (t.isDate) { const d = t.clone(); d.day += Math.round(delta / 86_400_000); return d; }
-    return ICAL.Time.fromJSDate(new Date(t.toJSDate().getTime() + delta), true);
+    return inZoneOf(new Date(t.toJSDate().getTime() + delta), t); // in the zone it was written in (its TZID stays)
   };
   const uid = str(m.getFirstPropertyValue("uid"));
   for (const x of events(root)) {
@@ -243,12 +324,19 @@ function shiftSlots(root: any, m: any, delta: number) {
   for (const p of m.getAllProperties("exdate")) p.setValues(p.getValues().map(moved));
 }
 
-/** Leave one occurrence out of a series (EXDATE), dropping a change made to just that occurrence. */
-export function removeOccurrence(data: string, rid: string): string {
+/**
+ * Leave one occurrence out of a series (EXDATE), dropping a change made to just that occurrence. Without the series (only
+ * occurrences someone was invited to) that occurrence is removed; null when nothing is left, so the object goes.
+ */
+export function removeOccurrence(data: string, rid: string): string | null {
   const root = parse(data);
+  if (!events(root).some(isMaster)) {
+    root.removeSubcomponent(lone(root, rid));
+    return events(root).length ? root.toString() : null;
+  }
   const m = master(root);
   const { time } = slot(root, m, rid);
-  const x = exceptionFor(root, m, rid);
+  const x = exceptionFor(root, m, time);
   if (x) root.removeSubcomponent(x);
   m.addPropertyWithValue("exdate", portable(time));
   stamp(m, true);
@@ -290,7 +378,7 @@ export function bounds(data: string): { start: Date | null; end: Date | null } {
     const ev = new ICAL.Event(c);
     const s = when(ev.startDate), e = when(ev.endDate ?? ev.startDate);
     if (!start || s < start) start = s;
-    if (isMaster(c) && ev.isRecurring()) {
+    if (isMaster(c) && repeats(ev)) {
       const rule = c.getFirstPropertyValue("rrule");
       const until = rule?.until ? when(rule.until) : null;
       const rdates = c.getAllProperties("rdate").flatMap((p: any) => p.getValues()).map((t: any) => (t?.toJSDate ? when(t) : null)).filter(Boolean) as Date[];
