@@ -48,7 +48,7 @@ export async function startApi(port: number, env: Record<string, string> = {}, d
   const url = `${ca ? "https" : "http"}://127.0.0.1:${port}`;
   const healthy = () => ca
     ? new Promise<boolean>((res) => { https.get(`${url}/api/health`, { ca }, (r) => { r.resume(); res(r.statusCode === 200); }).on("error", () => res(false)); })
-    : fetch(`${url}/api/health`).then((r) => r.ok);
+    : fetch(`${url}/api/health`, { headers: env.NCMAIL_DESKTOP_TOKEN ? { "x-ncmail-desktop": env.NCMAIL_DESKTOP_TOKEN } : {} }).then((r) => r.ok); // the desktop app's service answers only with its token
   const t0 = Date.now();
   for (;;) {
     try { if (await healthy()) break; } catch { /* not up yet */ }

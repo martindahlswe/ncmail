@@ -239,6 +239,88 @@ const SCHEMA = `
       primary key (owner, href)
     );
     create index if not exists nc_contacts_search on nc_contacts using gin ((lower(name || ' ' || org)) gin_trgm_ops);
+    -- calendar and contacts servers (CalDAV, CardDAV) a user connected, their calendars and address books, and the
+    -- contacts copied from those address books for recipient suggestions. Events are not copied: they are read from the server.
+    create table if not exists dav_accounts (
+      id uuid primary key default gen_random_uuid(),
+      owner text not null,
+      name text not null,
+      base_url text not null,
+      username text not null default '',
+      password_enc text,
+      use_nextcloud boolean not null default false,
+      calendar_home text not null default '',
+      addressbook_home text not null default '',
+      created_at timestamptz not null default now()
+    );
+    create index if not exists dav_accounts_owner on dav_accounts (owner);
+    create table if not exists dav_collections (
+      id uuid primary key default gen_random_uuid(),
+      dav_account_id uuid not null references dav_accounts(id) on delete cascade,
+      kind text not null check (kind in ('calendar', 'addressbook')),
+      url text not null,
+      name text not null,
+      color text not null default '',
+      enabled boolean not null default true,
+      read_only boolean not null default false,
+      synced_at timestamptz,
+      unique (dav_account_id, url)
+    );
+    -- a copy of each calendar (every object, its ETag, encrypted), so the calendar opens instantly and stays there offline;
+    -- starts_at / ends_at bound its events (ends_at null: repeats without end) so a range reads only what it needs
+    create table if not exists dav_objects (
+      collection_id uuid not null references dav_collections(id) on delete cascade,
+      url text not null,
+      etag text not null default '',
+      sealed bytea not null,
+      starts_at timestamptz,
+      ends_at timestamptz,
+      primary key (collection_id, url)
+    );
+    create index if not exists dav_objects_range on dav_objects (collection_id, starts_at);
+    alter table dav_collections add column if not exists last_error text;
+    alter table dav_collections add column if not exists calendar_synced_at timestamptz;
+    -- mail changes made while the server could not be reached (offline.ts), sent in order before the next sync
+    create table if not exists pending_changes (
+      id bigserial primary key,
+      account_id uuid not null references accounts(id) on delete cascade,
+      message_id bigint,
+      folder_id bigint not null,
+      uid bigint not null,
+      action text not null check (action in ('flags', 'move', 'expunge')),
+      add_flags text[] not null default '{}',
+      remove_flags text[] not null default '{}',
+      dest_folder_id bigint,
+      attempts int not null default 0,
+      last_error text,
+      created_at timestamptz not null default now()
+    );
+    create index if not exists pending_changes_account on pending_changes (account_id, id);
+    create index if not exists pending_changes_message on pending_changes (message_id);
+    create table if not exists pending_failures (
+      account_id uuid not null references accounts(id) on delete cascade,
+      action text not null, error text not null, at timestamptz not null default now()
+    );
+    -- calendar changes made while the calendar server could not be reached, sent in order before the next sync of that calendar
+    create table if not exists pending_dav_changes (
+      id bigserial primary key,
+      collection_id uuid not null references dav_collections(id) on delete cascade,
+      url text not null,
+      kind text not null check (kind in ('create', 'update', 'delete')),
+      sealed bytea,
+      base_etag text not null default '',
+      created_at timestamptz not null default now()
+    );
+    create table if not exists pending_dav_failures (
+      collection_id uuid not null references dav_collections(id) on delete cascade,
+      error text not null, at timestamptz not null default now()
+    );
+    create table if not exists dav_contacts (
+      collection_id uuid not null references dav_collections(id) on delete cascade,
+      href text not null, name text not null default '', emails text[] not null default '{}', org text not null default '',
+      primary key (collection_id, href)
+    );
+    create index if not exists dav_contacts_search on dav_contacts using gin ((lower(name || ' ' || org)) gin_trgm_ops);
     -- labels (names and colours; the label itself is an IMAP keyword on each message), saved searches, snoozed messages
     create table if not exists labels (
       account_id uuid not null references accounts(id) on delete cascade,
@@ -378,6 +460,9 @@ const SCHEMA = `
     -- not copied here, so the app password can never be sent anywhere else from this table
     alter table calendar_links add column if not exists use_connection boolean not null default false;
     alter table calendar_links alter column password_enc drop not null;
+    -- the invitations of a mail account go into one of the calendars connected under Calendars & contacts (its credentials
+    -- come from that connection); links made before that keep their own server, user and password until another is chosen
+    alter table calendar_links add column if not exists collection_id uuid references dav_collections(id) on delete cascade;
     create table if not exists calendar_imports (
       account_id uuid not null references accounts(id) on delete cascade,
       uid text not null, recurrence_id text not null default '',

@@ -6,6 +6,46 @@ All notable changes to NCMail are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- **Calendar.** A Mail / Calendar switch in the header opens your calendars by day, week, month or as an agenda, with a
+  small month and the list of calendars (each can be shown or hidden, in its own colour) in the sidebar. Create, change
+  and delete events, also repeating ones (every day, week, month or year), for one occurrence or the whole series; time
+  zones and repeat rules written by other apps are kept. Events are read from and written to the calendar server, so
+  they stay in step with every other calendar app.
+- **Calendars & contacts** in Settings connects calendar and contacts servers: your Nextcloud (through the existing
+  Nextcloud connection, no password) or any CalDAV / CardDAV server (Fastmail, iCloud, mailbox.org, Posteo, Radicale,
+  Baïkal and others), found from its address. Each calendar and address book can be switched on or off; contacts from
+  the address books are suggested when you write. Passwords are stored encrypted. Read-only calendars (shared ones,
+  birthdays) are shown but not offered for new events.
+- **Invitations use the same calendars.** Under Settings > (mail account) > Calendar you pick one of the calendars
+  connected under Calendars & contacts for that account's invitations, instead of entering a Nextcloud address and
+  password there. **Show in calendar** on an invitation opens the calendar at its day, and **Going / Maybe / Not going**
+  in the event answers it: servers that handle invitations (Nextcloud, Fastmail, iCloud) send the reply to the
+  organizer, and the invitation mail is marked as read (archived when you decline). A calendar set up the old way keeps
+  working until another one is chosen.
+- **Calendars work offline.** They are kept as a local copy (encrypted, like cached mail) that is brought up to date in
+  the background, downloading only what changed; the calendar is drawn from it, so it opens instantly and keeps
+  everything when the calendar server cannot be reached, with a note saying since when. While the mail server cannot be
+  reached the list says so, with the time of the last sync, instead of "syncing…". `NCMAIL_OFFLINE_DAYS` keeps the
+  last days of mail in every folder (Trash and Junk aside) readable without a connection.
+- **Changes made offline are kept** (`NCMAIL_OFFLINE_CHANGES=1`). When the mail server cannot be reached (or does not
+  answer within 8 seconds), reading, starring, labels, moving, archiving, deleting and spam are made at once and queued,
+  and made on the server, in order, as soon as it can be reached again (before the next sync, so a sync never puts the
+  old state back). The list shows "offline · 3 waiting". Calendar changes made offline are kept the same way and sent
+  onto the version they were made on: when the event was changed elsewhere meanwhile, that version is kept and the app
+  says so.
+- **Nextcloud Talk meetings and chats.** An event or invitation with a Talk meeting link has **Join meeting**, a Talk
+  link in a mail opens the same way, and **Share to Talk** offers **Open chat** at the shared message.
+- **Themes** under Settings > General > Appearance: Light and Dark (without following the system); Denim, Sapphire,
+  Quartz, Indigo, Onyx, Cleura and Cleura AI, which also colour the folder sidebar and the header and match the themes
+  of Hubbub, the desktop client for Nextcloud Talk; and macOS, KDE (Breeze) and GNOME (Adwaita), which make the app
+  look native on those systems and follow their light or dark mode. **Automatic**, the default, is unchanged. The
+  choice is kept in the browser and applies before the first paint.
+- **Desktop mode** for apps that run NCMail on one person's computer, such as
+  [Brevduva](https://github.com/martindahlswe/brevduva): a single-user service that answers only requests carrying the
+  token it was started with (`NCMAIL_DESKTOP_TOKEN`), with a Nextcloud address set in the app, new-mail notifications
+  and the unread count for the dock, and hooks for opening Talk links and following the system's accent colour.
+
 ## [0.6.1] - 2026-12-03
 
 ### Fixed

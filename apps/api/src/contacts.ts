@@ -1,6 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import { bgPool, pool, runOnce } from "./db.ts";
 import { searchNcContacts } from "./nextcloud/contacts.ts";
+import { searchDavContacts } from "./dav/routes.ts";
 
 /**
  * Recipient suggestions come from your own mail: people who wrote to you (weighted once) and people you wrote to
@@ -65,10 +66,10 @@ export async function contactRoutes(app: FastifyInstance) {
          and not exists (select 1 from identities i join accounts ia on ia.id = i.account_id where ia.owner = $5 and lower(i.email) = c.email)
        order by (c.email like $3 or lower(c.name) like $3) desc, (c.to_count * 3 + c.from_count) desc, c.last_date desc nulls last
        limit $4`, [like, req.query.accountId ?? null, `${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`, limit, req.owner]);
-    // People from Nextcloud Contacts come first, then the people you have written to; the same person appears once.
-    const nc = await searchNcContacts(req.owner, q, limit).catch(() => []);
+    // People from your address books (Nextcloud Contacts, then other CardDAV servers) come first, then the people you have written to; the same person appears once.
+    const [nc, dav] = await Promise.all([searchNcContacts(req.owner, q, limit).catch(() => []), searchDavContacts(req.owner, q, limit).catch(() => [])]);
     const seen = new Set<string>();
-    const all = [...nc.map((c) => ({ email: c.email, name: c.name, sentTo: 0, source: "nextcloud" })), ...rows.map((r) => ({ email: r.email, name: r.name, sentTo: r.to_count, source: "mail" }))];
+    const all = [...nc.map((c) => ({ email: c.email, name: c.name, sentTo: 0, source: "nextcloud" })), ...dav.map((c) => ({ email: c.email, name: c.name, sentTo: 0, source: "contacts" })), ...rows.map((r) => ({ email: r.email, name: r.name, sentTo: r.to_count, source: "mail" }))];
     return all.filter((r) => !seen.has(r.email) && seen.add(r.email)).slice(0, limit);
   });
 }

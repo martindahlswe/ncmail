@@ -151,7 +151,9 @@ export async function integrationRoutes(app: FastifyInstance) {
     // the user's own note may mention people; everything taken from the mail may not
     const message = [b.note.trim(), noMentions(`Mail from ${from}: ${m.subject || "(no subject)"}`), body ? `> ${noMentions(body)}${body.length >= 400 ? "…" : ""}` : ""]
       .filter(Boolean).join("\n\n").slice(0, 32000);
-    await ocs(l, "POST", `/ocs/v2.php/apps/spreed/api/v1/chat/${encodeURIComponent(b.token)}`, { message });
-    return { ok: true, conversation: String(room.displayName ?? b.token) };
+    const posted: any = await ocs(l, "POST", `/ocs/v2.php/apps/spreed/api/v1/chat/${encodeURIComponent(b.token)}`, { message });
+    // the conversation, at the message just posted, to open it from the app (Talk's own link form)
+    const url = `${l.baseUrl.replace(/\/+$/, "")}/call/${encodeURIComponent(b.token)}${Number.isInteger(posted?.id) ? `#message_${posted.id}` : ""}`;
+    return { ok: true, conversation: String(room.displayName ?? b.token), url };
   });
 }

@@ -110,7 +110,7 @@ describe("Nextcloud apps", () => {
   });
 
   it("shares a message to a Talk conversation", async () => {
-    expect((await call(`/messages/${msgId}/talk`, { body: { token: "abc123", note: "Can someone take this?" } })).data).toEqual({ ok: true, conversation: "Team" });
+    expect((await call(`/messages/${msgId}/talk`, { body: { token: "abc123", note: "Can someone take this?" } })).data).toEqual({ ok: true, conversation: "Team", url: expect.stringMatching(/\/call\/abc123#message_\d+$/) }); // the chat, at the shared message
     expect(chats.at(-1)).toEqual({ token: "abc123", message: "Can someone take this?\n\nMail from Dana Director <dana\uFF20example.org>: Budget review\n\n> Please send the figures by Friday." });
     await call(`/messages/${msgId}/talk`, { body: { token: "abc123", includeText: false } });
     expect(chats.at(-1)!.message).toBe("Mail from Dana Director <dana\uFF20example.org>: Budget review");

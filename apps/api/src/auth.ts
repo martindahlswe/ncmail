@@ -3,6 +3,7 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypt
 import { z } from "zod";
 import { pool } from "./db.ts";
 import { verifyHandoff } from "./handoff.ts";
+import { desktopAllowed, desktopMode } from "./desktop.ts";
 
 /**
  * Who is using the app. With NCMAIL_AUTH=nextcloud (and NEXTCLOUD_URL set) the app only works inside Nextcloud:
@@ -167,6 +168,8 @@ export function installAuth(app: FastifyInstance) {
     }
     if (!authOn()) {
       req.owner = "";
+      // The desktop app's window adds its per-start token to every request; nothing else on this machine has it (desktop.ts).
+      if (!desktopAllowed(req)) return reply.code(403).send({ error: "This request did not come from the app", code: "desktop" });
       // Without sign-in the app is only for the machine it runs on: the connection must come from this machine, and a proxy or
       // another host name (also what a DNS-rebinding page looks like) is refused.
       if (process.env.NCMAIL_AUTH !== "off") {
@@ -202,7 +205,7 @@ export function installAuth(app: FastifyInstance) {
   });
   app.post("/api/auth/logout", async (req, reply) => { await endSession(sessionCookie(req)); reply.header("set-cookie", setCookie(req, null)); return { ok: true }; });
   app.get("/api/auth/me", async (req) => {
-    if (!authOn()) return { authRequired: false, user: null };
+    if (!authOn()) return { authRequired: false, user: null, desktop: desktopMode() };
     const id = sessionCookie(req);
     const uid = await sessionOwner(id);
     const base = { authRequired: true, nextcloud: nc(), nextcloudOrigin: new URL(nc()).origin, standalone: standaloneAllowed(), sessionSeconds: TTL_S };

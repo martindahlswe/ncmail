@@ -53,6 +53,8 @@ export async function rotateSecrets(db: Db, log: (line: string) => void = consol
   }
   // cached message bodies are only a cache: drop the ones under an old key, they are fetched again when opened
   await db.query("delete from message_bodies");
+  // the copies of calendars are a cache too: they are read from the calendar servers again at the next sync
+  await db.query("delete from dav_objects").catch(() => {});
   return { changed, kept, failed };
 }
 
