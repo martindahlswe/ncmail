@@ -4,7 +4,7 @@
    A chosen theme sets the same base colours on <html data-ncmail-theme="…">; everything else (borders, hover, the soft
    accent) is derived from them in styles.css. Most themes also give the folder sidebar and the header colours of their own:
    the derived tokens are declared on .nav and .header too, so overriding the base colours there recolours everything inside.
-   Denim, Sapphire, Quartz, Indigo, Onyx, Cleura and Cleura AI follow Hubbub's themes (github.com/tobberydberg/hubbub), so
+   Denim, Sapphire, Quartz, Indigo and Onyx follow Hubbub's themes (github.com/tobberydberg/hubbub), so
    the two apps look alike side by side. Where a colour is used as text on a dark ground it is lightened to stay readable.
    ===================================================================================================== */
 
@@ -23,15 +23,11 @@
 }
 
 /* ---- light themes with a coloured sidebar ---- */
-:root[data-ncmail-theme="denim"], :root[data-ncmail-theme="sapphire"], :root[data-ncmail-theme="quartz"],
-:root[data-ncmail-theme="cleura"], :root[data-ncmail-theme="cleura-ai"] {
+:root[data-ncmail-theme="denim"], :root[data-ncmail-theme="sapphire"], :root[data-ncmail-theme="quartz"] {
   color-scheme: light;
   --color-primary-element: #1c58d9; --color-primary-element-text: #ffffff;
   --color-main-background: #ffffff; --color-main-text: #3f4350; --color-text-maxcontrast: #62666f;
   --color-error: #c43a3d; --color-success: #2d7b41; --color-warning: #a37200;
-}
-:root[data-ncmail-theme="cleura"], :root[data-ncmail-theme="cleura-ai"] {
-  --color-primary-element: #c8401f; --color-main-text: #272727; --color-text-maxcontrast: #5f6066;
 }
 
 /* ---- dark themes ---- */
@@ -68,13 +64,6 @@
   --color-main-background: #202228; --color-main-text: #ffffff; --color-text-maxcontrast: #a8abb3;
   --color-primary-element: #6cc0f5; --color-primary-element-text: #04192a;
 }
-:root[data-ncmail-theme="cleura"] .nav {
-  --color-main-background: #000033; --color-main-text: #ffffff; --color-text-maxcontrast: #aeaec8;
-  --color-primary-element: #ff8a6e; --color-primary-element-text: #000033;
-}
-:root[data-ncmail-theme="cleura-ai"] .nav {
-  --color-main-background: #f7f7f9; --color-main-text: #272727; --color-text-maxcontrast: #5f6066;
-}
 
 /* ---- the header ---- */
 :root[data-ncmail-theme="denim"] .header { --color-main-background: #192a4d; --color-main-text: #ffffff; --color-text-maxcontrast: #b4bdd0; --color-primary-element: #a9c4ff; --color-primary-element-text: #14213e; }
@@ -82,8 +71,6 @@
 :root[data-ncmail-theme="quartz"] .header { --color-main-background: #e8e9ed; --color-main-text: #2d3039; --color-text-maxcontrast: #555963; }
 :root[data-ncmail-theme="indigo"] .header { --color-main-background: #11192a; --color-main-text: #dddfe4; --color-text-maxcontrast: #a9b0c0; }
 :root[data-ncmail-theme="onyx"] .header { --color-main-background: #24272d; --color-main-text: #ffffff; --color-text-maxcontrast: #a8abb3; }
-:root[data-ncmail-theme="cleura"] .header { --color-main-background: #00002a; --color-main-text: #ffffff; --color-text-maxcontrast: #aeaec8; --color-primary-element: #ff8a6e; --color-primary-element-text: #000033; }
-:root[data-ncmail-theme="cleura-ai"] .header { --color-main-background: #efeff2; --color-main-text: #272727; --color-text-maxcontrast: #5f6066; }
 
 /* ---- the picker in Settings ---- */
 .theme-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 10px; }

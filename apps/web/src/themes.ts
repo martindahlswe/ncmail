@@ -22,8 +22,6 @@ export const THEMES: ThemeOption[] = [
   { id: "quartz", label: "Quartz", dark: false, swatch: { header: "#e8e9ed", nav: "#f4f4f6", bg: "#ffffff", accent: "#1c58d9" } },
   { id: "indigo", label: "Indigo", dark: true, swatch: { header: "#11192a", nav: "#151e32", bg: "#111827", accent: "#7a9ff0" } },
   { id: "onyx", label: "Onyx", dark: true, swatch: { header: "#24272d", nav: "#202228", bg: "#191b1f", accent: "#3aa5ea" } },
-  { id: "cleura", label: "Cleura", dark: false, swatch: { header: "#00002a", nav: "#000033", bg: "#ffffff", accent: "#c8401f" } },
-  { id: "cleura-ai", label: "Cleura AI", dark: false, swatch: { header: "#efeff2", nav: "#f7f7f9", bg: "#ffffff", accent: "#c8401f" } },
 ];
 
 const known = new Set(THEMES.map((t) => t.id));

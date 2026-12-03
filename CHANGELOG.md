@@ -37,7 +37,7 @@ All notable changes to NCMail are documented here. The format follows
 - **Nextcloud Talk meetings and chats.** An event or invitation with a Talk meeting link has **Join meeting**, a Talk
   link in a mail opens the same way, and **Share to Talk** offers **Open chat** at the shared message.
 - **Themes** under Settings > General > Appearance: Light and Dark (without following the system); Denim, Sapphire,
-  Quartz, Indigo, Onyx, Cleura and Cleura AI, which also colour the folder sidebar and the header and match the themes
+  Quartz, Indigo and Onyx, which also colour the folder sidebar and the header and match the themes
   of Hubbub, the desktop client for Nextcloud Talk; and macOS, KDE (Breeze) and GNOME (Adwaita), which make the app
   look native on those systems and follow their light or dark mode. **Automatic**, the default, is unchanged. The
   choice is kept in the browser and applies before the first paint.
