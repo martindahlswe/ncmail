@@ -14,6 +14,7 @@ import { myAnswer, parseIcs, toCalendarObject, type IcsEvent } from "./ics.ts";
 import { parseAuth, senderAuthenticated } from "../phishing.ts";
 import { calendarPartsOf } from "./parts.ts";
 import { creds as davCreds } from "../dav/routes.ts";
+import { setAnswer } from "../dav/events.ts";
 
 /** Invitations are small; a bigger message in the inbox is not downloaded just to look for one (it can still be added by hand). */
 const INVITE_MAX_BYTES = 10 * 1024 * 1024;
@@ -382,9 +383,40 @@ export async function calendarRoutes(app: FastifyInstance) {
   app.post<{ Params: { id: string } }>("/api/messages/:id/invite/add", async (req) => {
     const m = await loadMessage(req.params.id, req.owner);
     const link = await getLink(m.account_id);
-    if (!link) throw httpError(400, "Connect a calendar first under Settings > Calendars & contacts.");
+    if (!link) throw httpError(400, "Choose a calendar for invitations first under Settings > Calendars and contacts > Invitations.");
     const r = await importMessage(link, await raw(m), String(m.id), true);
     return { results: r };
+  });
+  // Answer an invitation from the message: it is added to the calendar first if it is not there, then answered there, the same
+  // way as answering in the calendar (the calendar server sends the reply to the organizer).
+  const PARTSTAT = { accepted: "ACCEPTED", tentative: "TENTATIVE", declined: "DECLINED" } as const;
+  app.post<{ Params: { id: string } }>("/api/messages/:id/invite/answer", async (req) => {
+    const b = z.object({ answer: z.enum(["accepted", "tentative", "declined"]) }).parse(req.body);
+    const m = await loadMessage(req.params.id, req.owner);
+    const link = await getLink(m.account_id);
+    if (!link) throw httpError(400, "Choose a calendar for invitations first under Settings > Calendars and contacts > Invitations.");
+    const text = await raw(m);
+    const parsed = (await icsParts(text)).map(parseIcs).find((p) => p.events.length);
+    if (!parsed) throw httpError(400, "This message has no invitation to answer.");
+    const e = parsed.events[0]!;
+    if (parsed.method === "CANCEL" || e.status === "CANCELLED") throw httpError(400, "This invitation was cancelled, so there is nothing to answer.");
+    const row = async (): Promise<ImportRow | undefined> => (await pool.query(
+      "select uid, href, answer, message_id from calendar_imports where account_id = $1 and uid = $2 and recurrence_id = ''", [m.account_id, e.uid])).rows[0];
+    let imp = await row();
+    let obj = imp && sameOrigin(imp.href, link.calendarUrl) ? await getObjectTagged(link, imp.href) : null;
+    if (!obj) { // not in the calendar yet (or removed from it): added first
+      const [r] = await importMessage(link, text, String(m.id), true);
+      imp = await row();
+      obj = imp && sameOrigin(imp.href, link.calendarUrl) ? await getObjectTagged(link, imp.href) : null;
+      if (!obj) throw httpError(400, `It could not be added to your calendar${r?.reason ? `: ${r.reason}` : ""}.`);
+    }
+    if (!imp) throw httpError(400, "It could not be added to your calendar."); // (an entry is only ever found through its row)
+    const mine = await myEmails(m.account_id);
+    const updated = setAnswer(obj.ics, [...mine, ...(link.username.includes("@") ? [link.username.toLowerCase()] : [])], PARTSTAT[b.answer]);
+    if ((await putObject(link, imp.href, updated, false, obj.etag || undefined)) === "changed") throw httpError(409, "The calendar entry changed meanwhile. Try again.");
+    if (link.collectionId) await pool.query("update dav_collections set calendar_synced_at = null where id = $1", [link.collectionId]);
+    // recorded like an answer given in the calendar: this message is marked read, and filed in Archive on a decline
+    return { answer: await syncAnswer(app, link, { ...imp, message_id: String(m.id) }, mine) };
   });
 }
 void homeUrl;
