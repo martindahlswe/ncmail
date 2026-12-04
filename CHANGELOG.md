@@ -6,6 +6,24 @@ All notable changes to NCMail are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+- **Invitations go into a calendar without setting one up per account.** When no calendar is chosen for a mail account
+  (Settings > (account) > Calendar), its invitations go to your first calendar that can be written to, as tentative
+  entries with your answer left open. "Stop adding invitations" switches that off for the account.
+- **Invitations are found in every folder** of the account except Sent, Drafts, Junk and Trash, not only in the inbox,
+  so one that a server-side filter files elsewhere is added too.
+- **Invitations that could not be added are tried again.** When the calendar or the mail server cannot be reached as an
+  invitation arrives, it is tried again after a minute, then less often (at most hourly), for about half a day.
+
+### Added
+- **More kinds of invitations**: vCalendar 1.0 (.vcs files and text/x-vcalendar, from older Outlook, Lotus Notes and
+  phones; their repeat rules and time zone offsets are converted) and meeting requests and cancellations in Outlook's
+  winmail.dat (TNEF), with their repeat pattern and removed occurrences. Also .ical files and the less common
+  spellings of the calendar types. They show in the message like any invitation, with Add to calendar.
+
+### Fixed
+- Stopping invitations for a mail account (`DELETE /api/accounts/:id/calendar`) now checks that the account is yours.
+
 ## [0.6.2] - 2026-12-03
 
 ### Added

@@ -30,6 +30,7 @@ import { authWarnings, senderAuthenticated, senderWarnings } from "./phishing.ts
 import { unsubscribeOffer } from "./listunsub.ts";
 import { receiptFor } from "./receipts.ts";
 import { imagesTrustable } from "./imagesenders.ts";
+import { mayHoldInvite } from "./calendar/parts.ts";
 
 /** Opening a folder synced less than this long ago does not sync it again. */
 const FRESH_SECONDS = Number(process.env.NCMAIL_FOLDER_FRESH_SECONDS) || 20;
@@ -285,7 +286,7 @@ export async function mailRoutes(app: FastifyInstance) {
       html: safe?.html ?? null, hasRemoteImages: !unverified && (safe?.hasRemoteImages ?? false), remoteBlocked: unverified && (safe?.hasRemoteImages ?? false),
       text: body.text, attachments: (body.attachments as AttachmentMeta[]).filter((a) => !a.inline).map(({ part: _p, approx: _a, ...a }) => a),
       // the signer's certificate itself stays on the server; the client only needs to know it can be kept
-      hasInvite: (body.attachments as any[]).some((a) => /calendar|ics/i.test(a.contentType) || /\.ics$/i.test(a.filename ?? "")),
+      hasInvite: (body.attachments as any[]).some((a) => mayHoldInvite(a.contentType ?? "", a.filename ?? "")),
       security: security ? { ...security, signature: security.signature ? { ...security.signature, signerData: undefined, canSave: !!security.signature.signerData } : undefined } : null,
     };
   });

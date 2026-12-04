@@ -2,7 +2,7 @@ import type { FastifyInstance } from "fastify";
 import { publish } from "../events.ts";
 import { internalHeaders, ownerOf } from "../auth.ts";
 import { getNcLink } from "../nextcloud/link.ts";
-import { simpleParser, type ParsedMail } from "mailparser";
+import { simpleParser } from "mailparser";
 import { z } from "zod";
 import { pool } from "../db.ts";
 import { encrypt, decrypt } from "../crypto.ts";
@@ -12,33 +12,51 @@ import { loadMessage } from "../routes.ts";
 import { discoverCalendars, getObject, getObjectTagged, homeUrl, normalizeBase, putObject, type DavCfg } from "./caldav.ts";
 import { myAnswer, parseIcs, toCalendarObject, type IcsEvent } from "./ics.ts";
 import { parseAuth, senderAuthenticated } from "../phishing.ts";
+import { calendarPartsOf } from "./parts.ts";
 import { creds as davCreds } from "../dav/routes.ts";
 
 /** Invitations are small; a bigger message in the inbox is not downloaded just to look for one (it can still be added by hand). */
 const INVITE_MAX_BYTES = 10 * 1024 * 1024;
 
 /**
- * Invitations that arrive by mail are put into the user's Nextcloud calendar as tentative entries, with the answer left open,
- * so the calendar app offers Accept / Tentative / Decline (and Nextcloud sends the reply to the organizer itself).
+ * Invitations that arrive by mail are put into the user's calendar as tentative entries, with the answer left open, so the
+ * calendar app offers Accept / Tentative / Decline (and a server that handles invitations sends the reply to the organizer).
+ * The calendar is the one chosen for the mail account in Settings; with none chosen, the user's first calendar that can be
+ * written to (the one Settings offers first). Invitations that could not be added (the calendar or mail server out of reach)
+ * are tried again later (invite_queue).
  */
 
-export interface Link extends DavCfg { accountId: string; calendarUrl: string; calendarName: string; autoImport: boolean; collectionId: string | null }
+export interface Link extends DavCfg { accountId: string; calendarUrl: string; calendarName: string; autoImport: boolean; collectionId: string | null; isDefault: boolean }
 const httpError = (statusCode: number, message: string) => Object.assign(new Error(message), { statusCode });
+
+/** The calendar invitations go to when none is chosen: the owner's first calendar that is shown and can be written to. */
+export async function defaultCalendar(owner: string): Promise<{ id: string; name: string } | null> {
+  const { rows: [c] } = await pool.query(
+    `select c.id, c.name from dav_collections c join dav_accounts a on a.id = c.dav_account_id
+     where a.owner = $1 and c.kind = 'calendar' and c.enabled and not c.read_only order by a.created_at, lower(c.name) limit 1`, [owner]);
+  return c ?? null;
+}
+
+/** A calendar from Calendars & contacts: its address and name as they are now, signed in with its connection. */
+async function collectionLink(accountId: string, owner: string, collectionId: string, autoImport: boolean, isDefault: boolean): Promise<(Link & { useConnection: boolean }) | null> {
+  const { rows: [c] } = await pool.query(
+    `select c.url, c.name, row_to_json(d.*) as dav from dav_collections c join dav_accounts d on d.id = c.dav_account_id
+     where c.id = $1 and c.kind = 'calendar' and d.owner = $2`, [collectionId, owner]);
+  if (!c) return null;
+  const cr = await davCreds(c.dav).catch(() => null);
+  if (!cr) return null; // its Nextcloud connection was removed: nothing to sign in with
+  return { accountId, calendarUrl: c.url, calendarName: c.name, autoImport, useConnection: false, collectionId, isDefault, baseUrl: c.dav.base_url, username: cr.username, password: cr.password };
+}
 
 export async function getLink(accountId: string): Promise<(Link & { useConnection: boolean }) | null> {
   const { rows: [r] } = await pool.query("select l.*, a.owner from calendar_links l join accounts a on a.id = l.account_id where l.account_id = $1", [accountId]);
-  if (!r) return null;
-  if (r.collection_id) {
-    // a calendar from Calendars & contacts: its address and name as they are now, signed in with its connection
-    const { rows: [c] } = await pool.query(
-      `select c.url, c.name, row_to_json(d.*) as dav from dav_collections c join dav_accounts d on d.id = c.dav_account_id
-       where c.id = $1 and c.kind = 'calendar' and d.owner = $2`, [r.collection_id, r.owner]);
-    if (!c) return null;
-    const cr = await davCreds(c.dav).catch(() => null);
-    if (!cr) return null; // its Nextcloud connection was removed: nothing to sign in with
-    return { accountId, calendarUrl: c.url, calendarName: c.name, autoImport: r.auto_import, useConnection: false, collectionId: r.collection_id, baseUrl: c.dav.base_url, username: cr.username, password: cr.password };
+  if (!r) {
+    const { rows: [a] } = await pool.query("select owner from accounts where id = $1", [accountId]);
+    const d = a ? await defaultCalendar(a.owner) : null;
+    return d ? collectionLink(accountId, a.owner, d.id, true, true) : null;
   }
-  const base = { accountId, calendarUrl: r.calendar_href, calendarName: r.calendar_name, autoImport: r.auto_import, useConnection: !!r.use_connection, collectionId: null };
+  if (r.collection_id) return collectionLink(accountId, r.owner, r.collection_id, r.auto_import, false);
+  const base = { accountId, calendarUrl: r.calendar_href, calendarName: r.calendar_name, autoImport: r.auto_import, useConnection: !!r.use_connection, collectionId: null, isDefault: false };
   if (r.use_connection) { // the user's Nextcloud connection, looked up now: its address is always NEXTCLOUD_URL
     const nl = await getNcLink(r.owner);
     if (!nl) return null; // the connection to Nextcloud was removed: nothing to sign in with
@@ -52,12 +70,10 @@ const myEmails = async (accountId: string) => (await pool.query("select email fr
 
 export type ImportResult = { action: "added" | "updated" | "cancelled" | "skipped"; reason?: string; uid?: string };
 
-/** The calendar parts (text/calendar or .ics attachments) of a message. */
+/** The invitations in a message (iCalendar, vCalendar 1.0 or Outlook's winmail.dat: parts.ts), each as iCalendar. */
 export async function icsParts(raw: Buffer): Promise<string[]> {
-  return icsPartsOf(await simpleParser(raw));
+  return calendarPartsOf(await simpleParser(raw));
 }
-const icsPartsOf = (p: ParsedMail) =>
-  p.attachments.filter((a) => /^(text\/calendar|application\/ics)/i.test(a.contentType) || /\.ics$/i.test(a.filename ?? "")).map((a) => a.content.toString("utf8"));
 
 /**
  * Put one invitation (a whole .ics) into the calendar. `force` is for the manual button: it also re-adds what the user deleted and
@@ -110,7 +126,7 @@ export async function importMessage(link: Link, raw: Buffer, messageId: string |
   const sender = p.from?.value[0]?.address ?? "";
   const verified = senderAuthenticated(parseAuth(p.headers.get("authentication-results"), p.headers.get("received-spf")), sender.split("@")[1] ?? "");
   const out: ImportResult[] = [];
-  for (const t of icsPartsOf(p)) out.push(await importIcs(link, t, mine, messageId, force, sender, verified));
+  for (const t of calendarPartsOf(p)) out.push(await importIcs(link, t, mine, messageId, force, sender, verified));
   return out;
 }
 
@@ -162,36 +178,94 @@ export async function pollAnswers(app: FastifyInstance, accountId?: string) {
 }
 
 export function startCalendarSync(app: FastifyInstance) {
-  let busy = false;
+  let busy = false, retrying = false;
   setInterval(() => { if (busy) return; busy = true; pollAnswers(app).catch((e) => app.log.warn({ err: e.message }, "calendar poll failed")).finally(() => { busy = false; }); }, Number(process.env.NCMAIL_CALENDAR_POLL_MS ?? 60_000)).unref();
+  // invitations that could not be added yet
+  setInterval(() => { if (retrying) return; retrying = true; processInvites(app.log).catch((e) => app.log.warn({ err: e.message }, "invitation retry failed")).finally(() => { retrying = false; }); }, Math.min(RETRY_MS(), 60_000)).unref();
 }
 
-// ---- new mail: called from sync with the UIDs of messages that carry a calendar part ----
-const DAY = 86400_000;
-export function queueInvites(accountId: string, folderId: string, uids: number[], log: { warn: (...a: any[]) => void; info: (...a: any[]) => void }) {
+// ---- new mail: called from sync with the UIDs of messages that may carry an invitation ----
+/** Folders whose new mail is not looked at: what you sent or are writing, mail you did not want, and Gmail's All Mail (a copy). */
+const SKIP_FOLDERS = new Set(["\\Sent", "\\Drafts", "\\Junk", "\\Trash", "\\All"]);
+/** How long the first retry waits; each further one waits twice as long, at most an hour (NCMAIL_INVITE_RETRY_MS in tests). */
+const RETRY_MS = () => Number(process.env.NCMAIL_INVITE_RETRY_MS ?? 60_000);
+const MAX_ATTEMPTS = 12; // about half a day of trying with the production waits; the message stays, with its Add to calendar button
+type Log = { warn: (...a: any[]) => void; info: (...a: any[]) => void };
+
+/**
+ * New mail in any of the account's own folders except those above (a server-side filter may file an invitation anywhere),
+ * from the last two weeks, is put in invite_queue and handled from there: an invitation that cannot be added now (the
+ * calendar or the mail server is out of reach) stays and is tried again later.
+ */
+export function queueInvites(accountId: string, folderId: string, uids: number[], log: Log) {
   void (async () => {
     const link = await getLink(accountId);
     if (!link?.autoImport) return;
-    const { rows: [f] } = await pool.query("select path, special_use from folders where id = $1", [folderId]);
-    if (f?.special_use !== "\\Inbox") return;
-    const { rows } = await pool.query("select id, uid from messages where folder_id = $1 and uid = any($2::bigint[]) and date > now() - interval '14 days' order by date desc limit 25", [folderId, uids]);
-    if (!rows.length) return;
-    const cfg = await loadAccount(accountId);
-    await withImap(cfg.imap, async (c) => {
-      const lock = await c.getMailboxLock(f.path, { readOnly: true });
-      try {
-        for (const m of rows) {
-          try {
-            for (const r of await importMessage(link, await downloadRaw(c, m.uid, INVITE_MAX_BYTES), String(m.id))) {
-              if (r.action === "skipped" && r.reason?.startsWith("not sent by the organizer")) log.info({ uid: r.uid, messageId: m.id, reason: r.reason }, "calendar update not applied automatically");
-            }
-          } catch (e: any) { log.warn({ err: e.message, uid: m.uid }, "could not add an invitation to the calendar"); }
-        }
-      } finally { lock.release(); }
-    });
+    const { rows: [f] } = await pool.query("select special_use, namespace from folders where id = $1", [folderId]);
+    if (!f || f.namespace !== "personal" || SKIP_FOLDERS.has(f.special_use)) return;
+    const { rowCount } = await pool.query(
+      `insert into invite_queue (message_id, account_id)
+       select id, $3 from messages where folder_id = $1 and uid = any($2::bigint[]) and date > now() - interval '14 days' order by date desc limit 25
+       on conflict do nothing`, [folderId, uids, accountId]);
+    if (rowCount) await processInvites(log, accountId);
   })().catch((e) => log.warn({ err: e.message }, "invitation import failed"));
 }
-void DAY;
+
+/** A failure that trying again will not fix: the message is gone or too big to be an invitation. */
+const permanent = (e: any) => typeof e?.statusCode === "number" && e.statusCode >= 400 && e.statusCode < 500;
+
+/** Add the queued invitations that are due (of one account, or all). Each is claimed first, so two runs never take the same one. */
+export async function processInvites(log: Log, accountId?: string) {
+  const { rows } = await pool.query(
+    `update invite_queue set next_at = now() + interval '10 minutes'
+     where message_id in (select message_id from invite_queue where next_at <= now() and ($1::uuid is null or account_id = $1) order by next_at limit 50 for update skip locked)
+     returning message_id, account_id, attempts`, [accountId ?? null]);
+  if (!rows.length) return;
+  const { rows: msgs } = await pool.query(
+    "select m.id, m.uid, f.path, f.account_id from messages m join folders f on f.id = m.folder_id where m.id = any($1::bigint[])", [rows.map((r) => r.message_id)]);
+  const attempts = new Map(rows.map((r) => [String(r.message_id), r.attempts as number]));
+  const done = (id: string) => pool.query("delete from invite_queue where message_id = $1", [id]);
+  const failed = async (id: string, e: any) => {
+    const n = (attempts.get(id) ?? 0) + 1;
+    if (permanent(e) || n >= MAX_ATTEMPTS) { log.warn({ err: e?.message, messageId: id, attempts: n }, "could not add an invitation to the calendar; giving up"); await done(id); return; }
+    log.info({ err: e?.message, messageId: id, attempts: n }, "could not add an invitation to the calendar yet; trying again later");
+    await pool.query("update invite_queue set attempts = $2, next_at = now() + make_interval(secs => $3), last_error = $4 where message_id = $1",
+      [id, n, Math.min(RETRY_MS() * 2 ** (n - 1), 3_600_000) / 1000, String(e?.message ?? e).slice(0, 500)]);
+  };
+  // rows whose message is gone were removed with it; the rest by account, then folder
+  const byAccount = new Map<string, Map<string, any[]>>();
+  for (const m of msgs) {
+    const folders = byAccount.get(m.account_id) ?? byAccount.set(m.account_id, new Map()).get(m.account_id)!;
+    (folders.get(m.path) ?? folders.set(m.path, []).get(m.path)!).push(m);
+  }
+  for (const [acc, folders] of byAccount) {
+    const all = [...folders.values()].flat();
+    try {
+      const link = await getLink(acc);
+      if (!link?.autoImport) { for (const m of all) await done(String(m.id)); continue; } // switched off, or no calendar any more
+      const cfg = await loadAccount(acc);
+      const left = new Set(all.map((m) => String(m.id)));
+      try {
+        await withImap(cfg.imap, async (c) => {
+          for (const [path, list] of folders) {
+            const lock = await c.getMailboxLock(path, { readOnly: true });
+            try {
+              for (const m of list) {
+                try {
+                  for (const r of await importMessage(link, await downloadRaw(c, m.uid, INVITE_MAX_BYTES), String(m.id))) {
+                    if (r.action === "skipped" && r.reason?.startsWith("not sent by the organizer")) log.info({ uid: r.uid, messageId: m.id, reason: r.reason }, "calendar update not applied automatically");
+                  }
+                  await done(String(m.id));
+                } catch (e: any) { await failed(String(m.id), e); }
+                left.delete(String(m.id));
+              }
+            } finally { lock.release(); }
+          }
+        });
+      } catch (e: any) { for (const id of left) await failed(id, { message: e?.message }); } // the mail server: every one left waits
+    } catch (e: any) { for (const m of all) await failed(String(m.id), { message: e?.message }); }
+  }
+}
 
 // ---- routes ----
 const cfgBody = z.object({ baseUrl: z.string().default(""), username: z.string().default(""), password: z.string().optional(), useConnection: z.boolean().optional() });
@@ -216,7 +290,8 @@ export async function calendarRoutes(app: FastifyInstance) {
 
   app.get<{ Params: { id: string } }>("/api/accounts/:id/calendar", async (req) => {
     const l = await getLink(req.params.id);
-    return { linked: !!l, collectionId: l?.collectionId ?? null, legacy: !!l && !l.collectionId, baseUrl: l?.baseUrl ?? "", username: l?.collectionId ? "" : l?.username ?? "", calendarUrl: l?.calendarUrl ?? "", calendarName: l?.calendarName ?? "", autoImport: l?.autoImport ?? true, suggestedUrl: process.env.NEXTCLOUD_URL ?? "" };
+    // isDefault: no calendar was chosen for this account, so invitations go to the user's first one that can be written to
+    return { linked: !!l, isDefault: !!l?.isDefault, collectionId: l?.collectionId ?? null, legacy: !!l && !l.collectionId, baseUrl: l?.baseUrl ?? "", username: l?.collectionId ? "" : l?.username ?? "", calendarUrl: l?.calendarUrl ?? "", calendarName: l?.calendarName ?? "", autoImport: l?.autoImport ?? true, suggestedUrl: process.env.NEXTCLOUD_URL ?? "" };
   });
 
   // Invitations into one of the calendars connected under Calendars & contacts.
@@ -258,9 +333,19 @@ export async function calendarRoutes(app: FastifyInstance) {
     return { ok: true };
   });
 
+  // Stop adding invitations automatically. The calendar stays (Add to calendar on a message still uses it); with none chosen,
+  // the default one is written down, switched off, so that it does not start again by itself.
   app.delete<{ Params: { id: string } }>("/api/accounts/:id/calendar", async (req, reply) => {
-    await pool.query("delete from calendar_links where account_id = $1", [req.params.id]);
-    await pool.query("delete from calendar_imports where account_id = $1", [req.params.id]);
+    if ((await ownerOf(req.params.id)) !== req.owner) throw httpError(404, "Account not found");
+    const { rowCount } = await pool.query("update calendar_links set auto_import = false where account_id = $1", [req.params.id]);
+    if (!rowCount) {
+      const d = await defaultCalendar(req.owner);
+      if (d) await pool.query(
+        `insert into calendar_links (account_id, base_url, username, password_enc, calendar_href, calendar_name, auto_import, use_connection, collection_id)
+         select $1, a.base_url, '', null, c.url, c.name, false, false, c.id from dav_collections c join dav_accounts a on a.id = c.dav_account_id where c.id = $2
+         on conflict (account_id) do update set auto_import = false`, [req.params.id, d.id]);
+    }
+    await pool.query("delete from invite_queue where account_id = $1", [req.params.id]);
     reply.code(204);
   });
 
@@ -297,7 +382,7 @@ export async function calendarRoutes(app: FastifyInstance) {
   app.post<{ Params: { id: string } }>("/api/messages/:id/invite/add", async (req) => {
     const m = await loadMessage(req.params.id, req.owner);
     const link = await getLink(m.account_id);
-    if (!link) throw httpError(400, "Connect your calendar first under Settings > Calendar.");
+    if (!link) throw httpError(400, "Connect a calendar first under Settings > Calendars & contacts.");
     const r = await importMessage(link, await raw(m), String(m.id), true);
     return { results: r };
   });

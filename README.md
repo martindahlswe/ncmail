@@ -55,7 +55,7 @@ NCMail adds **Mail** to the Nextcloud menu and opens inside Nextcloud's own head
 **Part of Nextcloud**
 
 - **Contacts and Files.** Recipient suggestions from Nextcloud Contacts, attach files from Nextcloud, and save attachments to a Nextcloud folder.
-- **Calendar invitations** become tentative entries in your Nextcloud calendar, and your answer there is carried back to the message.
+- **Calendar invitations** (.ics, .vcs and Outlook's winmail.dat) become tentative entries in your calendar, and your answer there is carried back to the message.
 - **Tasks, events and Talk.** Turn a message into a task or an event, or share it to Talk.
 - **Fits in.** The unread count on the menu entry, mail results in Nextcloud's search box, links that open a message or a new draft, Nextcloud's theme (including dark mode and admin branding), and a session that ends when your Nextcloud session does.
 - **Set up once by an administrator.** Mail servers can be preconfigured so users only enter their address and password; users can still add their own servers when the administrator allows it. Set them up in Nextcloud under **Administration settings > Mail**, with a connection check before saving, or in a JSON file on the mail service (`NCMAIL_MAIL_CONFIG`) if you manage it as files. See [Mail servers](docs/configuration.md#mail-servers).
