@@ -47,6 +47,11 @@ async function playServer(page: Page) {
 
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => { try { localStorage.setItem("ncmail.mode", "mail"); } catch { /* fine */ } });
+  // Contacts is a view of the desktop app only (views.spec.ts): the service says it runs as one
+  await page.route("**/api/auth/me", async (route) => {
+    const r = await route.fetch();
+    await route.fulfill({ response: r, json: { ...(await r.json()), desktop: true } });
+  });
 });
 
 test("lists the address books and contacts, searches, and shows a card", async ({ page }) => {

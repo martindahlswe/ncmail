@@ -54,7 +54,7 @@ NCMail adds **Mail** to the Nextcloud menu and opens inside Nextcloud's own head
 
 **Part of Nextcloud**
 
-- **Contacts and Files.** Your address books (Nextcloud Contacts or any CardDAV server) in a Contacts view where people can be added and edited, recipient suggestions from them, attach files from Nextcloud, and save attachments to a Nextcloud folder.
+- **Contacts and Files.** Recipient suggestions from your address books (Nextcloud Contacts or any CardDAV server), attach files from Nextcloud, and save attachments to a Nextcloud folder.
 - **Calendar invitations** (.ics, .vcs and Outlook's winmail.dat) become tentative entries in your calendar, and your answer there is carried back to the message.
 - **Tasks, events and Talk.** Turn a message into a task or an event, or share it to Talk.
 - **Fits in.** The unread count on the menu entry, mail results in Nextcloud's search box, links that open a message or a new draft, Nextcloud's theme (including dark mode and admin branding), and a session that ends when your Nextcloud session does.

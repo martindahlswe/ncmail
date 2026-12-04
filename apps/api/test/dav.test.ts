@@ -205,7 +205,7 @@ describe("invitations by mail into a connected calendar", () => {
     await call(`/folders/${inbox}/sync`, { method: "POST" });
     msgId = await waitFor(async () => (await call(`/folders/${inbox}/messages`)).data?.items?.find((m: any) => m.subject === "Invitation: Board meeting")?.id, { what: "the invitation mail" });
     const inv = await waitFor(async () => { const r = (await call(`/messages/${msgId}/invite`)).data; return r?.imported ? r : null; }, { what: "the invitation to be added", timeout: 20_000 });
-    expect(inv).toMatchObject({ linked: true, imported: "tentative", calendarName: "Work", inApp: true, calendarAppUrl: null });
+    expect(inv).toMatchObject({ linked: true, imported: "tentative", calendarName: "Work", inApp: false, calendarAppUrl: null });
     const ev = (await events()).find((e) => e.title === "Board meeting");
     expect(ev).toMatchObject({ start: "2026-12-10T10:00:00.000Z", location: "Room 7", organizer: "olivia@example.org", myStatus: "NEEDS-ACTION" });
   });
