@@ -34,6 +34,8 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Versions agree everywhere
         run: pnpm version:check
+      - name: Changelog fragments are well formed
+        run: node scripts/changelog.mjs check
       - run: pnpm typecheck
       - name: Dependency audit (high and above)
         run: pnpm audit --audit-level high

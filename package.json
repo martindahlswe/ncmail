@@ -26,6 +26,8 @@
     "test:nextcloud": "pnpm --filter @ncmail/e2e test:nextcloud",
     "verify": "node scripts/verify.mjs",
     "verify:full": "node scripts/verify.mjs --full",
+    "verify:quick": "node scripts/verify.mjs --quick",
+    "changelog:release": "node scripts/changelog.mjs release",
     "adopt-accounts": "pnpm --filter @ncmail/api adopt-accounts",
     "version:set": "node scripts/set-version.mjs",
     "version:check": "node scripts/set-version.mjs --check",

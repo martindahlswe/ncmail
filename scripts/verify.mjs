@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 /**
- * Every check CI runs that this machine can run, in the same order, stopping at the first failure. Run it before pushing:
+ * The checks CI runs that this machine can run, in the same order, stopping at the first failure.
  *
+ *   pnpm verify:quick    typecheck, version and changelog checks, the build, the unit tests and the API test files this branch
+ *                        changed (a few minutes; the pre-push hook runs this, and CI runs everything)
  *   pnpm verify          typecheck, version check, the API tests, the build, the browser tests (Chromium and WebKit)
  *   pnpm verify:full     also the Nextcloud tests (one Nextcloud version) and the upgrade test from the latest release
  *
@@ -11,9 +13,28 @@
 import { spawnSync } from "node:child_process";
 
 const full = process.argv.includes("--full");
-const steps = [
+const quick = process.argv.includes("--quick");
+
+/** The API test files this branch adds or changes (against where it left origin/main), besides the unit tests. */
+function changedApiTests() {
+  const git = (...a) => spawnSync("git", a, { encoding: "utf8" }).stdout?.trim() ?? "";
+  const base = git("merge-base", "HEAD", "origin/main");
+  if (!base) return [];
+  const files = git("diff", "--name-only", "--diff-filter=AM", base, "--", "apps/api/test/*.test.ts").split("\n").filter(Boolean);
+  return [...new Set(files.map((f) => f.replace(/^apps\/api\//, "")).filter((f) => f !== "test/unit.test.ts"))];
+}
+
+const steps = quick ? [
   ["Typecheck", "pnpm", ["typecheck"]],
   ["Versions agree", "pnpm", ["version:check"]],
+  ["Changelog fragments", "node", ["scripts/changelog.mjs", "check"]],
+  ["Build the web app", "pnpm", ["build"]],
+  ["Test servers", "pnpm", ["test:up"]],
+  ["Unit tests, and the API tests this branch changed", "pnpm", ["--filter", "@ncmail/api", "exec", "vitest", "run", "test/unit.test.ts", ...changedApiTests()]],
+] : [
+  ["Typecheck", "pnpm", ["typecheck"]],
+  ["Versions agree", "pnpm", ["version:check"]],
+  ["Changelog fragments", "node", ["scripts/changelog.mjs", "check"]],
   ["Test servers", "pnpm", ["test:up"]],
   ["API tests", "pnpm", ["test"]],
   ["Build the web app", "pnpm", ["build"]],
@@ -37,4 +58,4 @@ for (const [name, cmd, args, env] of steps) {
   }
   console.log(`✓ ${name} (${secs} s)`);
 }
-console.log(`\n✓ All checks passed in ${((Date.now() - started) / 60000).toFixed(1)} minutes${full ? "" : " (pnpm verify:full adds the Nextcloud and upgrade tests)"}.`);
+console.log(`\n✓ All checks passed in ${((Date.now() - started) / 60000).toFixed(1)} minutes${quick ? " (CI runs everything; pnpm verify runs the API and browser tests here)" : full ? "" : " (pnpm verify:full adds the Nextcloud and upgrade tests)"}.`);
