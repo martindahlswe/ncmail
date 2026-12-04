@@ -290,6 +290,10 @@ async function syncFolderWith(client: ImapFlow, f: FolderRow) {
       changed = true;
     }
     const modseqNow: string | null = mb.highestModseq != null ? String(mb.highestModseq) : null;
+    // Where the mailbox stood when it was opened. client.mailbox keeps changing while this sync runs (imapflow raises uidNext
+    // for any UID it sees, also in unsolicited FETCH responses for mail that arrived after the search below), so it must not
+    // be what this sync records as done: mail between the search and the end of the sync would then never be fetched.
+    const uidNextAtOpen = Number(mb.uidNext);
     const count = async () => (await pool.query("select count(*)::int as n from messages where folder_id = $1", [f.id])).rows[0].n as number;
     const had = await count();
     // New mail is everything from the UID the last sync ended at. (Not the highest mirrored UID: older mail that was left on
@@ -302,7 +306,8 @@ async function syncFolderWith(client: ImapFlow, f: FolderRow) {
     let windowStart: Date | null = f.window_start ?? null, older = f.unsynced_older ?? 0;
     // 1) New messages, newest first so the top of the list fills in immediately.
     //    The first sync of a big folder only takes the recent part (see monthsFor); older mail is loaded on demand.
-    if (mb.exists > 0 && Number(mb.uidNext) > maxUid + 1) {
+    let nextUid = uidNextAtOpen; // what this sync has covered: no further than it looked, or than it fetched
+    if (mb.exists > 0 && uidNextAtOpen > maxUid + 1) {
       let fresh: number[];
       if (!hadMessages) {
         const months = await monthsFor(f.account_id!);
@@ -329,6 +334,7 @@ async function syncFolderWith(client: ImapFlow, f: FolderRow) {
         }
       };
       if (fresh.length > HEAVY_ROWS) await heavy(f.id, f.account_id!, client, importAll); else await importAll();
+      for (const u of fresh) if (u + 1 > nextUid) nextUid = u + 1;
     }
 
     // 2) Flag changes on messages we already had.
@@ -378,7 +384,7 @@ async function syncFolderWith(client: ImapFlow, f: FolderRow) {
        from o where f.id = $1
        returning (o.uidvalidity, o.uidnext, o.total, o.unseen, o.window_start, o.unsynced_older, o.sync_error)
          is distinct from (f.uidvalidity, f.uidnext, f.total, f.unseen, f.window_start, f.unsynced_older, f.sync_error) as moved`,
-      [f.id, uidValidity, String(mb.uidNext), modseqNow, mb.exists, windowStart, older, changed || inserted > 0 || windowStart != null],
+      [f.id, uidValidity, String(nextUid), modseqNow, mb.exists, windowStart, older, changed || inserted > 0 || windowStart != null],
     );
     return changed || inserted > 0 || !!moved?.moved;
   } finally {

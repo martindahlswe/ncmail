@@ -36,20 +36,24 @@ uses). `e2e/nextcloud/setup.ts` sets up exactly this for the Nextcloud tests.
 
 ## Checks: run them before you push
 
-**Run `pnpm verify` and push only when it passes.** It runs what CI runs, in the same order:
+**Run `pnpm verify:quick` before you push**, and `pnpm verify` when a change touches more than a few files or before a release:
 
 ```bash
-pnpm verify          # typecheck, version check, the API tests, the build, the browser tests (Chromium and WebKit)
+pnpm verify:quick    # typecheck, version and changelog checks, the build, the unit tests and the API test files you changed
+pnpm verify          # what CI runs, in the same order: also all API tests and the browser tests (Chromium and WebKit)
 pnpm verify:full     # also the Nextcloud tests (Nextcloud 34) and the upgrade test
 ```
 
-It starts the test servers (`pnpm test:up`) when they are not running. CI also runs the browser tests in Firefox, every
-supported Nextcloud version, the container build and a secret scan; a failure there that you could not have seen locally
-is fine, but a broken typecheck or test on GitHub is not. To make it automatic, add a pre-push hook:
+They start the test servers (`pnpm test:up`) when they are not running. CI runs everything on every pull request (also
+the browser tests in Firefox, every supported Nextcloud version, the container build and a secret scan), in parallel, and
+a pull request is merged only when it passes. To check automatically on every push, add a pre-push hook:
 
 ```bash
-printf '#!/bin/sh\nexec pnpm verify\n' > .git/hooks/pre-push && chmod +x .git/hooks/pre-push
+printf '#!/bin/sh\nexec pnpm verify:quick\n' > .git/hooks/pre-push && chmod +x .git/hooks/pre-push
 ```
+
+**Changelog:** describe a change in a new file under `changes/` instead of editing `CHANGELOG.md` (see
+[changes/README.md](changes/README.md)), so pull requests never conflict over it.
 
 The individual steps:
 
@@ -136,8 +140,9 @@ Key design points:
 
 `main` is protected: changes reach it through pull requests whose CI checks pass, and release tags (`v*`) cannot be moved or deleted.
 
-1. On a branch (for example `release-0.2.0`), move the `[Unreleased]` entries in `CHANGELOG.md` under the new version and set the
-   version everywhere: `pnpm version:set 0.2.0` (the root and app `package.json` files, the Nextcloud app's `info.xml` and the image default in `deploy/docker-compose.yml`).
+1. On a branch (for example `release-0.2.0`), gather the changelog fragments into `CHANGELOG.md` with `pnpm changelog:release 0.2.0`
+   (it writes the `## [0.2.0]` section and the compare links, and removes the fragments) and set the version everywhere:
+   `pnpm version:set 0.2.0` (the root and app `package.json` files, the Nextcloud app's `info.xml` and the image default in `deploy/docker-compose.yml`).
 2. Run `pnpm verify`, then open a pull request and merge it once CI is green. CI includes the upgrade test, so the new version has been checked against the previous release's data.
 3. Check that the pull request is merged and that `main` carries the new version (`node -p "require('./package.json').version"`), then tag the merge commit and push the tag: `git tag -a v0.2.0 -m "NCMail 0.2.0" && git push origin v0.2.0`. Release tags cannot be moved or deleted, so a tag on the wrong commit means skipping that version.
 4. The **Release** workflow checks that the tag is on `main` and that the tag, the version and the changelog agree, runs the tests, builds the container image for

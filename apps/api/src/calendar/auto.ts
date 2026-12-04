@@ -1,7 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import { publish } from "../events.ts";
 import { internalHeaders, ownerOf } from "../auth.ts";
-import { getNcLink } from "../nextcloud/link.ts";
+import { getNcLink, ncEmail } from "../nextcloud/link.ts";
 import { simpleParser } from "mailparser";
 import { z } from "zod";
 import { pool } from "../db.ts";
@@ -72,7 +72,12 @@ export async function getLink(accountId: string): Promise<(Link & { useConnectio
 }
 /** Credentials go only to the calendar server they belong to: an href recorded for another server is not contacted. */
 const sameOrigin = (a: string, b: string) => { try { return new URL(a).origin === new URL(b).origin; } catch { return false; } };
-const myEmails = async (accountId: string) => (await pool.query("select email from identities where account_id = $1", [accountId])).rows.map((r) => r.email.toLowerCase() as string);
+/** The account's sender addresses, and the owner's email address in Nextcloud (an invitation may be sent to that one). */
+const myEmails = async (accountId: string) => {
+  const { rows } = await pool.query("select i.email, a.owner from accounts a left join identities i on i.account_id = a.id where a.id = $1", [accountId]);
+  const nc = rows[0] ? await ncEmail(rows[0].owner).catch(() => "") : "";
+  return [...new Set([...rows.filter((r) => r.email).map((r) => r.email.toLowerCase() as string), ...(nc ? [nc] : [])])];
+};
 
 export type ImportResult = { action: "added" | "updated" | "cancelled" | "skipped"; reason?: string; uid?: string };
 
