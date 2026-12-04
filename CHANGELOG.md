@@ -6,6 +6,11 @@ All notable changes to NCMail are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-05
+
+### Changed
+- **Calendar and Contacts are views of the desktop app only.** In a browser and inside Nextcloud, NCMail shows mail without the Mail, Calendar and Contacts switch; calendars and address books are still used for invitations and address suggestions, and Nextcloud's own Calendar and Contacts show them. For a calendar kept in Nextcloud, an invitation's "Open calendar" opens Nextcloud's Calendar.
+
 ## [0.8.0] - 2026-12-04
 
 ### Added
@@ -463,7 +468,8 @@ into `custom_apps/`). The app supports Nextcloud 33, 34 and 35. See [docs/deploy
 - Shared folders follow the mail server's own permissions, which servers cache briefly, so a change can take a few
   minutes to show.
 
-[Unreleased]: https://github.com/martindahlswe/ncmail/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/martindahlswe/ncmail/compare/v0.8.1...HEAD
+[0.8.1]: https://github.com/martindahlswe/ncmail/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/martindahlswe/ncmail/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/martindahlswe/ncmail/compare/v0.6.3...v0.7.0
 [0.6.3]: https://github.com/martindahlswe/ncmail/compare/v0.6.2...v0.6.3
