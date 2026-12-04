@@ -228,6 +228,44 @@ describe("invitations by mail into a connected calendar", () => {
   });
 });
 
+describe("invitations with no calendar chosen for the mail account", () => {
+  const U = user(49);
+  const invite = (uid: string, title: string) => ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Test//EN", "METHOD:REQUEST", "BEGIN:VEVENT", `UID:${uid}`, "SEQUENCE:0",
+    "DTSTAMP:20261120T090000Z", "DTSTART:20261211T100000Z", "DTEND:20261211T110000Z", `SUMMARY:${title}`,
+    "ORGANIZER;CN=Olivia Organizer:mailto:olivia@example.org", `ATTENDEE;CN=Me;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:${U}`, "END:VEVENT", "END:VCALENDAR", ""].join("\r\n");
+  let mail = "", inbox = "";
+  const deliver = async (uid: string, title: string) => {
+    const raw = await new MailComposer({ from: "Olivia <olivia@example.org>", to: U, subject: `Invitation: ${title}`, text: "You are invited",
+      icalEvent: { method: "REQUEST", content: invite(uid, title) } }).compile().build();
+    await imap(U, (c) => c.append("INBOX", raw));
+    await call(`/folders/${inbox}/sync`, { method: "POST" });
+    return waitFor(async () => (await call(`/folders/${inbox}/messages`)).data?.items?.find((m: any) => m.subject === `Invitation: ${title}`)?.id, { what: "the invitation mail" });
+  };
+
+  it("go into the first calendar that can be written to", async () => {
+    await resetMailbox(U);
+    const acct = await addAccount(U);
+    mail = acct.id;
+    inbox = (await acct.folder("INBOX")).id;
+    expect((await call(`/accounts/${mail}/calendar`)).data).toMatchObject({ linked: true, isDefault: true, autoImport: true, collectionId: calendarId, calendarName: "Work" });
+    const id = await deliver("offsite@test", "Offsite");
+    const inv = await waitFor(async () => { const r = (await call(`/messages/${id}/invite`)).data; return r?.imported ? r : null; }, { what: "the invitation to be added", timeout: 20_000 });
+    expect(inv).toMatchObject({ linked: true, imported: "tentative", calendarName: "Work" });
+    const obj = await (await dav(`/${USER}/work/offsite%40test.ics`, "GET")).text();
+    expect(obj).toContain("STATUS:TENTATIVE");
+    expect(obj).toContain(`PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:${U}`);
+  });
+
+  it("stop when switched off, and do not start again by themselves", async () => {
+    expect((await call(`/accounts/${mail}/calendar`, { method: "DELETE" })).status).toBe(204);
+    expect((await call(`/accounts/${mail}/calendar`)).data).toMatchObject({ linked: true, isDefault: false, autoImport: false, collectionId: calendarId });
+    const id = await deliver("ignored@test", "Ignored");
+    await new Promise((r) => setTimeout(r, 1500));
+    expect((await call(`/messages/${id}/invite`)).data).toMatchObject({ summary: "Ignored", imported: null });
+    expect((await dav(`/${USER}/work/ignored%40test.ics`, "GET")).status).toBe(404);
+  });
+});
+
 describe("contacts", () => {
   it("are suggested as recipients", async () => {
     const r = await call("/contacts?q=zo");

@@ -2,7 +2,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createServer, type Server } from "node:http";
 import MailComposer from "nodemailer/lib/mail-composer/index.js";
 import { user } from "./env.ts";
-import { addAccount, api, apiRaw, imap, resetMailbox, syncFolder, waitFor, sleep, type Acct } from "./helpers.ts";
+import { addAccount, api, apiRaw, createMailbox, imap, resetMailbox, syncFolder, waitFor, sleep, type Acct } from "./helpers.ts";
+import { goid, meeting, tnef } from "./tnef-writer.ts";
 
 const U = user(37);
 const NC_USER = "tester";
@@ -11,6 +12,7 @@ let server: Server;
 let base = "";
 const store = new Map<string, string>(); // calendar object path -> ics
 let puts = 0;
+let down = false; // the calendar server answers 503 to everything, as when it cannot be reached
 const CAL = `/remote.php/dav/calendars/${NC_USER}/personal/`;
 
 const auth = (h?: string) => h === `Basic ${Buffer.from(`${NC_USER}:good`).toString("base64")}`;
@@ -21,6 +23,7 @@ beforeAll(async () => {
     req.on("data", (c) => chunks.push(c));
     req.on("end", () => {
       const body = Buffer.concat(chunks).toString();
+      if (down) { res.writeHead(503).end(); return; }
       if (!auth(req.headers.authorization)) { res.writeHead(401).end(); return; }
       const path = req.url!;
       if (req.method === "PROPFIND") {
@@ -254,6 +257,66 @@ describe("invitations by mail", () => {
     expect(puts).toBe(before);
   });
 
+  it("adds an invitation sent as a vCalendar 1.0 file (.vcs)", async () => {
+    const vcs = ["BEGIN:VCALENDAR", "VERSION:1.0", "BEGIN:VEVENT", "UID:vcs-1@test", "DTSTART:20261215T130000Z", "DTEND:20261215T140000Z",
+      "SUMMARY;ENCODING=QUOTED-PRINTABLE:Lunch =C3=A5t alla", `ATTENDEE;ROLE=ATTENDEE;STATUS=NEEDS ACTION;RSVP=YES:Me <${U}>`, "END:VEVENT", "END:VCALENDAR", ""].join("\r\n");
+    const raw = await new MailComposer({ from: "Olivia <olivia@example.org>", to: U, subject: "Lunch", text: "See the file",
+      headers: { "Authentication-Results": "mx.test.example; dmarc=pass header.from=example.org" },
+      attachments: [{ filename: "lunch.vcs", content: vcs, contentType: "text/x-vcalendar" }] }).compile().build();
+    await imap(U, (c) => c.append("INBOX", raw));
+    await syncFolder((await acct.folder("INBOX")).id);
+    const o = (await waitFor(async () => objectFor("vcs-1%40test"), { what: "the event from the .vcs file" })).replace(/\r\n[ \t]/g, ""); // unfolded
+    expect(o).toContain("VERSION:2.0");
+    expect(o).toContain("STATUS:TENTATIVE");
+    expect(o).toContain("SUMMARY:Lunch åt alla");
+    expect(o).toContain("ORGANIZER;CN=Olivia:mailto:olivia@example.org"); // the sender, as the file names no organizer
+    expect(o).toContain(`PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:${U}`);
+  });
+
+  it("adds a meeting request from Outlook's winmail.dat", async () => {
+    const raw = await new MailComposer({ from: "Olivia Organizer <olivia@example.org>", to: U, subject: "Quarterly review", text: "",
+      attachments: [{ filename: "winmail.dat", content: tnef(meeting()), contentType: "application/ms-tnef" }] }).compile().build();
+    await imap(U, (c) => c.append("INBOX", raw));
+    const inbox = await acct.folder("INBOX");
+    await syncFolder(inbox.id);
+    const uid = (() => { const c = Buffer.from(goid); c.fill(0, 16, 20); return c.toString("hex").toUpperCase(); })();
+    const o = await waitFor(async () => objectFor(uid), { what: "the meeting from winmail.dat" });
+    expect(o).toContain("SUMMARY:Quarterly review");
+    expect(o).toContain("DTSTART:20261210T090000Z");
+    expect(o).toContain("STATUS:TENTATIVE");
+    // the message shows it as an invitation too
+    const item = (await api<any>(`/folders/${inbox.id}/messages?limit=100`)).items.find((i: any) => i.subject === "Quarterly review");
+    expect((await api<any>(`/messages/${item.id}`)).hasInvite).toBe(true);
+    expect(await api<any>(`/messages/${item.id}/invite`)).toMatchObject({ summary: "Quarterly review", location: "Room 4, floor 2", imported: "tentative" });
+  });
+
+  it("adds an invitation filed in another folder, but not one in Junk", async () => {
+    await createMailbox(U, "Meetings").catch(() => {});
+    await api(`/accounts/${acct.id}/sync`, { method: "POST" });
+    const meetings = await waitFor(async () => acct.folder("Meetings"), { what: "the Meetings folder" });
+    for (const [box, uid] of [["Meetings", "evt-filed@test"], ["Junk", "evt-junk@test"]] as const) {
+      const raw = await new MailComposer({ from: "Olivia <olivia@example.org>", to: U, subject: `Invite in ${box}`, text: "You are invited",
+        headers: { "Authentication-Results": "mx.test.example; dmarc=pass header.from=example.org" }, icalEvent: { method: "REQUEST", content: ics({ uid }) } }).compile().build();
+      await imap(U, (c) => c.append(box, raw));
+    }
+    await syncFolder(meetings.id);
+    await syncFolder((await acct.folder("Junk")).id);
+    await waitFor(async () => objectFor("evt-filed%40test"), { what: "the invitation filed in Meetings" });
+    await sleep(1500);
+    expect(objectFor("evt-junk%40test")).toBeUndefined();
+  });
+
+  it("tries again when the calendar cannot be reached", async () => {
+    down = true;
+    try {
+      await receive("Invite: While down", ics({ uid: "evt-down@test", summary: "While down" }));
+      await sleep(2000); // a few attempts fail
+      expect(objectFor("evt-down%40test")).toBeUndefined();
+    } finally { down = false; }
+    const o = await waitFor(async () => objectFor("evt-down%40test"), { what: "the invitation to be added once the calendar is back", timeout: 20_000 });
+    expect(o).toContain("SUMMARY:While down");
+  });
+
   it("does nothing when automatic adding is switched off", async () => {
     const calendarUrl = (await api<any>(`/accounts/${acct.id}/calendar`)).calendarUrl;
     await api(`/accounts/${acct.id}/calendar`, { method: "PUT", body: body(base, { password: "", calendarUrl, calendarName: "Personal", autoImport: false }) });
@@ -266,8 +329,9 @@ describe("invitations by mail", () => {
     expect(puts).toBe(before); // nothing was written to the calendar at all
   });
 
-  it("forgets the link when asked", async () => {
+  it("stops adding invitations when asked, keeping the calendar for the button", async () => {
+    await api(`/accounts/${acct.id}/calendar`, { method: "PUT", body: body(base, { password: "", calendarUrl: (await api<any>(`/accounts/${acct.id}/calendar`)).calendarUrl, calendarName: "Personal", autoImport: true }) });
     await api(`/accounts/${acct.id}/calendar`, { method: "DELETE" });
-    expect((await api<any>(`/accounts/${acct.id}/calendar`)).linked).toBe(false);
+    expect(await api<any>(`/accounts/${acct.id}/calendar`)).toMatchObject({ linked: true, autoImport: false, isDefault: false });
   });
 });

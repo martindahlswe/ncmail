@@ -11,6 +11,7 @@ import { forgetIndexCounts, kickIndexer } from "./bodyindex.ts";
 import { prefetchRecentBodies } from "./bodies.ts";
 import { recordContacts } from "./contacts.ts";
 import { queueInvites } from "./calendar/auto.ts";
+import { mayHoldInvite } from "./calendar/parts.ts";
 import { QUARANTINE_RIGHTS, QUARANTINE_SQL, droppedOn, isNoPerm, isQuarantined, lacksRead, myRights, namespaceOf, noteDrop, supportsAcl } from "./acl.ts";
 
 /**
@@ -131,10 +132,11 @@ function hasAttachment(node: any): boolean {
   return (node.childNodes ?? []).some(hasAttachment);
 }
 
+/** A part that may hold a calendar invitation (calendar/parts.ts: iCalendar, vCalendar 1.0, Outlook's winmail.dat). */
 function hasInvite(node: any): boolean {
   if (!node) return false;
   const name = String(node.dispositionParameters?.filename ?? node.parameters?.name ?? "");
-  if (/^(text\/calendar|application\/ics)$/i.test(node.type ?? "") || /\.ics$/i.test(name)) return true;
+  if (mayHoldInvite(node.type ?? "", name)) return true;
   return (node.childNodes ?? []).some(hasInvite);
 }
 

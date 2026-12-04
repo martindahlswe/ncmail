@@ -475,4 +475,15 @@ const SCHEMA = `
       primary key (account_id, uid, recurrence_id)
     );
     alter table calendar_imports add column if not exists answer text not null default '';
+    -- new mail that may hold an invitation, until it is added to the calendar (calendar/auto.ts); what could not be added yet
+    -- (the calendar or mail server out of reach) waits for next_at
+    create table if not exists invite_queue (
+      message_id bigint primary key references messages(id) on delete cascade,
+      account_id uuid not null references accounts(id) on delete cascade,
+      attempts int not null default 0,
+      next_at timestamptz not null default now(),
+      last_error text not null default '',
+      created_at timestamptz not null default now()
+    );
+    create index if not exists invite_queue_due on invite_queue (next_at);
   `;
