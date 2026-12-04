@@ -6,6 +6,11 @@ All notable changes to NCMail are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.8.2] - 2026-12-05
+
+### Fixed
+- In the desktop app, the Mail, Calendar and Contacts switch overlapped the sidebar's edge in the macOS and GNOME themes. It now starts over the content in every theme, and in narrow windows (where the sidebar slides in) the macOS and GNOME headers no longer keep a sidebar-coloured part.
+
 ## [0.8.1] - 2026-12-05
 
 ### Changed
@@ -468,7 +473,8 @@ into `custom_apps/`). The app supports Nextcloud 33, 34 and 35. See [docs/deploy
 - Shared folders follow the mail server's own permissions, which servers cache briefly, so a change can take a few
   minutes to show.
 
-[Unreleased]: https://github.com/martindahlswe/ncmail/compare/v0.8.1...HEAD
+[Unreleased]: https://github.com/martindahlswe/ncmail/compare/v0.8.2...HEAD
+[0.8.2]: https://github.com/martindahlswe/ncmail/compare/v0.8.1...v0.8.2
 [0.8.1]: https://github.com/martindahlswe/ncmail/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/martindahlswe/ncmail/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/martindahlswe/ncmail/compare/v0.6.3...v0.7.0
