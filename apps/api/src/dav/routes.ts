@@ -4,7 +4,7 @@ import { z } from "zod";
 import { pool, runOnce } from "../db.ts";
 import { decrypt, encrypt, seal, unseal } from "../crypto.ts";
 import { getNcLink, ncEmail, onNcLinked } from "../nextcloud/link.ts";
-import { parseVcard } from "../nextcloud/contacts.ts";
+import { summaryOf } from "./vcard.ts";
 import { addressbookQuery, davUrl, deleteObject, discover, getObject, httpError, listCollections, listEtags, multiget, putObject, type DavCreds } from "./client.ts";
 import { isDown, markDown, markUp, offlineChanges, unreachable, withinWait } from "../offline.ts";
 import { bounds, expand, hasMaster, newBudget, newObject, removeOccurrence, setAnswer, update, type EventFields } from "./events.ts";
@@ -34,7 +34,7 @@ async function account(id: string, owner: string): Promise<AccountRow> {
   if (!a) throw httpError(404, "That connection was not found.");
   return a;
 }
-async function collection(id: string, owner: string, kind?: "calendar" | "addressbook") {
+export async function collection(id: string, owner: string, kind?: "calendar" | "addressbook") {
   if (!z.string().uuid().safeParse(id).success) throw httpError(404, "Not found");
   const { rows: [c] } = await pool.query(
     `select c.*, row_to_json(a.*) as account from dav_collections c join dav_accounts a on a.id = c.dav_account_id
@@ -214,7 +214,10 @@ export function startCalendarCopies(log: { warn: (...a: any[]) => void }) {
 
 // ---- contacts ----
 const syncing = new Map<string, Promise<number>>();
-/** Copies the cards (name, addresses, organisation) of the account's enabled address books. Returns how many have an address. */
+/**
+ * Copies the cards of the account's enabled address books: the whole card (encrypted) for the Contacts view, and its name,
+ * addresses, phone numbers and organisation for searching and suggestions. Returns how many cards there are.
+ */
 export function syncContacts(a: AccountRow): Promise<number> {
   const running = syncing.get(a.id);
   if (running) return running;
@@ -224,17 +227,17 @@ export function syncContacts(a: AccountRow): Promise<number> {
     let total = 0;
     for (const b of books) {
       const cards = await addressbookQuery(c, b.url);
-      const rows = cards.map((x) => ({ href: x.url, ...parseVcard(x.data) })).filter((x) => x.emails.length);
+      const rows = cards.map((x) => ({ href: x.url, etag: x.etag, sealed: seal("card", x.data, x.url).toString("base64"), ...summaryOf(x.data) }));
       total += rows.length;
       const db = await pool.connect();
       try {
         await db.query("begin");
         await db.query("delete from dav_contacts where collection_id = $1", [b.id]);
         if (rows.length) await db.query(
-          `insert into dav_contacts (collection_id, href, name, emails, org)
-           select $1, t.href, t.name, array(select jsonb_array_elements_text(t.emails)), t.org
-           from jsonb_to_recordset($2::jsonb) as t(href text, name text, emails jsonb, org text) on conflict do nothing`, [b.id, JSON.stringify(rows)]);
-        await db.query("update dav_collections set synced_at = now() where id = $1", [b.id]);
+          `insert into dav_contacts (collection_id, href, name, emails, org, phones, etag, sealed)
+           select $1, t.href, t.name, array(select jsonb_array_elements_text(t.emails)), t.org, array(select jsonb_array_elements_text(t.phones)), t.etag, decode(t.sealed, 'base64')
+           from jsonb_to_recordset($2::jsonb) as t(href text, name text, emails jsonb, org text, phones jsonb, etag text, sealed text) on conflict do nothing`, [b.id, JSON.stringify(rows)]);
+        await db.query("update dav_collections set synced_at = now(), last_error = null where id = $1", [b.id]);
         await db.query("commit");
       } catch (e) { await db.query("rollback"); throw e; } finally { db.release(); }
     }

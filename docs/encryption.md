@@ -9,6 +9,7 @@ What NCMail encrypts, with what, and what it leaves to the system it runs on.
 | Mail, Sieve, calendar and Nextcloud passwords, OpenPGP and S/MIME private keys | PostgreSQL | AES-256-GCM with `SECRET_KEY` (`v1:` values) |
 | Cached message bodies (the newest inbox mail and messages you opened) | PostgreSQL `message_bodies.sealed` | AES-256-GCM with a key derived from `SECRET_KEY` for bodies, bound to the message |
 | Messages waiting to be sent (undo send, send later, failed sends) | PostgreSQL `outbox.raw`, `outbox.copies` | AES-256-GCM with a key derived from `SECRET_KEY` for queued mail, bound to the account |
+| Copies of calendars and address books | PostgreSQL `dav_objects.sealed`, `dav_contacts.sealed` | AES-256-GCM with a key derived from `SECRET_KEY`. For searching and recipient suggestions, a contact's name, organisation, email addresses and phone numbers are also kept unencrypted in `dav_contacts` |
 | Attachments uploaded for a message not sent yet | Files in `NCMAIL_UPLOAD_DIR` | AES-256-GCM with a random key per file, kept only in the service's memory: after a restart the files cannot be read and are removed |
 | Sign-in sessions | PostgreSQL `sessions` | Only a SHA-256 hash of each session id is stored |
 | The Nextcloud app's signing key | Nextcloud's app config | Stored as a sensitive value, which Nextcloud encrypts |

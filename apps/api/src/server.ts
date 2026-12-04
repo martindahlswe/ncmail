@@ -50,6 +50,7 @@ import { sieveRoutes } from "./sieve/routes.ts";
 import { unifiedRoutes } from "./unified.ts";
 import { desktopMode, desktopRoutes } from "./desktop.ts";
 import { connectLinkedNextclouds, davRoutes, startCalendarCopies } from "./dav/routes.ts";
+import { addressbookRoutes } from "./dav/addressbook.ts";
 import { pendingRoutes, startReplay } from "./offline.ts";
 import { startSnooze } from "./snooze.ts";
 import { ncRoutes } from "./nextcloud/link.ts";
@@ -169,6 +170,7 @@ await app.register(sieveRoutes);
 await app.register(unifiedRoutes);
 if (desktopMode()) await app.register(desktopRoutes); // only for the desktop app's own process
 await app.register(davRoutes);
+await app.register(addressbookRoutes);
 await app.register(pendingRoutes);
 startSnooze(app.log);
 startCalendarSync(app);

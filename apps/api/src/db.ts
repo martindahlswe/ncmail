@@ -321,6 +321,11 @@ const SCHEMA = `
       primary key (collection_id, href)
     );
     create index if not exists dav_contacts_search on dav_contacts using gin ((lower(name || ' ' || org)) gin_trgm_ops);
+    -- the whole card too (encrypted), for the Contacts view: it opens at once and works offline; cards without an email
+    -- address are kept as well (suggestions only use the ones with one)
+    alter table dav_contacts add column if not exists etag text not null default '';
+    alter table dav_contacts add column if not exists sealed bytea;
+    alter table dav_contacts add column if not exists phones text[] not null default '{}';
     -- labels (names and colours; the label itself is an IMAP keyword on each message), saved searches, snoozed messages
     create table if not exists labels (
       account_id uuid not null references accounts(id) on delete cascade,
