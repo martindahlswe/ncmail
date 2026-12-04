@@ -47,6 +47,7 @@ In Nextcloud, the app has two settings: `occ config:app:set ncmail url --value=h
 | `NCMAIL_DB_POOL` | `20` | Database connections the service keeps for requests. Background work has its own 5 on top, so one instance uses at most this plus 5 of Postgres' `max_connections` (100 by default). Raise it for many simultaneous users; lower it when Postgres is shared and short of connections. |
 | `NCMAIL_BACKGROUND_STATEMENT_TIMEOUT_MS` | `0` | The same for background work (syncs, the body index, migrations, removing an account), which uses its own pool of up to 5 database connections. `0` = no limit. |
 | `NCMAIL_BODY_CACHE_DAYS` | `90` | How long cached message bodies are kept (`0` = forever). They are fetched again when opened. |
+| `NCMAIL_TRUSTED_CERTS` | | A PEM file of people's certificates that this computer keeps (set by a desktop app from the macOS keychain or the Windows certificate store). A signed message whose certificate is in it counts as trusted for the addresses the certificate names, as if kept as a contact; CA certificates and certificates without an address in the file are ignored. Read again whenever the file changes. `NCMAIL_TRUSTED_CERTS_SOURCE` names the place in what the message says ("your keychain"). |
 
 ## Mail servers
 

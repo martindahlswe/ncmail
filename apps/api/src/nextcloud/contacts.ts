@@ -7,24 +7,7 @@ import { arr, davFetch, escText, getNcLink, httpError, requireNcLink, xml, type 
 /** Saving people to Nextcloud Contacts (reading the address books is done under Calendars and contacts: dav/routes.ts). */
 
 const home = (l: NcLink) => `${l.baseUrl}/remote.php/dav/addressbooks/users/${encodeURIComponent(l.username)}/`;
-// Nextcloud writes line ends in the XML as character references (&#13;), which the parser leaves alone
-const decodeRefs = (t: string) => t.replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n))).replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCharCode(parseInt(h, 16)));
-const unfold = (t: string) => decodeRefs(t).replace(/\r?\n[ \t]/g, "");
-const unesc = (s: string) => s.replace(/\\n/gi, " ").replace(/\\([,;\\])/g, "$1");
 const esc = escText;
-
-export function parseVcard(text: string): { name: string; emails: string[]; org: string } {
-  let name = "", org = "";
-  const emails: string[] = [];
-  for (const l of unfold(text).split(/\r?\n/)) {
-    const i = l.indexOf(":"); if (i < 0) continue;
-    const key = l.slice(0, i).split(";")[0]!.toUpperCase(), value = l.slice(i + 1);
-    if (key === "FN") name = unesc(value).trim();
-    else if (key === "EMAIL" && value.includes("@")) emails.push(value.trim().toLowerCase());
-    else if (key === "ORG") org = unesc(value.split(";")[0] ?? "").trim();
-  }
-  return { name, emails, org };
-}
 
 async function addressBooks(l: NcLink): Promise<string[]> {
   const r = await davFetch(l, home(l), { method: "PROPFIND", headers: { depth: "1", "content-type": "application/xml" },
