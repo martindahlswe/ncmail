@@ -6,6 +6,11 @@ All notable changes to NCMail are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+- Changing a signature in the editor and saving it, without clicking **Fill from rich signature**, kept the old
+  plain-text signature, so the plain-text part of every email still carried the old one. The plain-text signature now
+  follows the rich one when it was only a copy of it and you did not change it yourself.
+
 ## [0.6.3] - 2026-12-04
 
 ### Changed
