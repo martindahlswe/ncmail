@@ -6,6 +6,19 @@ All notable changes to NCMail are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-04
+
+### Added
+- **Contacts.** A Contacts view next to Mail and Calendar shows the people in your address books (Nextcloud's, or any
+  CardDAV server's connected under Calendars and contacts): search, a contact's addresses, phone numbers, postal
+  addresses, websites, birthday and notes, and Write email. Add, change and delete contacts; the change is made on the
+  server, keeps what this view does not show (photos, custom fields, labels), and never overwrites a change made
+  meanwhile in another app. Read-only address books can only be read.
+- **Certificates from the computer's own store.** A desktop app can hand the service the certificates the computer keeps
+  (`NCMAIL_TRUSTED_CERTS`, a PEM file read again when it changes): a message signed with one of them is trusted for the
+  addresses the certificate names.
+- A desktop app's menu can open Settings and switch between Mail, Calendar and Contacts.
+
 ## [0.7.0] - 2026-12-04
 
 ### Added
@@ -450,7 +463,8 @@ into `custom_apps/`). The app supports Nextcloud 33, 34 and 35. See [docs/deploy
 - Shared folders follow the mail server's own permissions, which servers cache briefly, so a change can take a few
   minutes to show.
 
-[Unreleased]: https://github.com/martindahlswe/ncmail/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/martindahlswe/ncmail/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/martindahlswe/ncmail/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/martindahlswe/ncmail/compare/v0.6.3...v0.7.0
 [0.6.3]: https://github.com/martindahlswe/ncmail/compare/v0.6.2...v0.6.3
 [0.6.2]: https://github.com/martindahlswe/ncmail/compare/v0.6.1...v0.6.2
