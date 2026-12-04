@@ -1,3 +1,4 @@
+import { desktopMode } from "../desktop.ts";
 import type { FastifyInstance } from "fastify";
 import { publish } from "../events.ts";
 import { internalHeaders, ownerOf } from "../auth.ts";
@@ -27,7 +28,7 @@ const INVITE_MAX_BYTES = 10 * 1024 * 1024;
  * are tried again later (invite_queue).
  */
 
-export interface Link extends DavCfg { accountId: string; calendarUrl: string; calendarName: string; autoImport: boolean; collectionId: string | null; isDefault: boolean }
+export interface Link extends DavCfg { accountId: string; calendarUrl: string; calendarName: string; autoImport: boolean; collectionId: string | null; isDefault: boolean; nextcloud?: boolean }
 const httpError = (statusCode: number, message: string) => Object.assign(new Error(message), { statusCode });
 
 /**
@@ -43,6 +44,14 @@ export async function defaultCalendar(owner: string): Promise<{ id: string; name
   return c ?? null;
 }
 
+/** Nextcloud's Calendar app for a calendar kept in Nextcloud (null for other CalDAV servers, and in the desktop app, which shows it itself). */
+function calendarAppUrl(link: Link | null): string | null {
+  if (!link) return null;
+  if (!link.collectionId) return `${link.baseUrl}/apps/calendar/`; // an older Nextcloud link
+  if (desktopMode() || !link.nextcloud) return null;
+  return `${link.baseUrl.replace(/\/remote\.php\/dav\/?$/, "").replace(/\/+$/, "")}/apps/calendar/`;
+}
+
 /** A calendar from Calendars and contacts: its address and name as they are now, signed in with its connection. */
 async function collectionLink(accountId: string, owner: string, collectionId: string, autoImport: boolean, isDefault: boolean): Promise<(Link & { useConnection: boolean }) | null> {
   const { rows: [c] } = await pool.query(
@@ -51,7 +60,7 @@ async function collectionLink(accountId: string, owner: string, collectionId: st
   if (!c) return null;
   const cr = await davCreds(c.dav).catch(() => null);
   if (!cr) return null; // its Nextcloud connection was removed: nothing to sign in with
-  return { accountId, calendarUrl: c.url, calendarName: c.name, autoImport, useConnection: false, collectionId, isDefault, baseUrl: c.dav.base_url, username: cr.username, password: cr.password };
+  return { accountId, calendarUrl: c.url, calendarName: c.name, autoImport, useConnection: false, collectionId, isDefault, baseUrl: c.dav.base_url, username: cr.username, password: cr.password, nextcloud: !!c.dav.use_nextcloud };
 }
 
 export async function getLink(accountId: string): Promise<(Link & { useConnection: boolean }) | null> {
@@ -385,9 +394,9 @@ export async function calendarRoutes(app: FastifyInstance) {
       description: e.description.slice(0, 4000), // for a meeting link (Nextcloud Talk) in the text
       organizer: e.organizer, attendees: e.attendees.length, status: e.status,
       linked: !!link, calendarName: link?.calendarName ?? "", imported: imp?.status ?? null, answer: imp?.answer ?? "",
-      // a calendar from Calendars and contacts opens in the app's own calendar; an older Nextcloud link in Nextcloud's
-      inApp: !!link?.collectionId,
-      calendarAppUrl: link && !link.collectionId ? `${link.baseUrl}/apps/calendar/` : null,
+      // only the desktop app has a calendar view of its own; otherwise a Nextcloud calendar opens in Nextcloud's Calendar
+      inApp: desktopMode() && !!link?.collectionId,
+      calendarAppUrl: calendarAppUrl(link),
     };
   });
   app.post<{ Params: { id: string } }>("/api/messages/:id/invite/add", async (req) => {

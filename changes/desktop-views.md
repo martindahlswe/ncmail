@@ -1,0 +1,2 @@
+### Changed
+- **Calendar and Contacts are views of the desktop app only.** In a browser and inside Nextcloud, NCMail shows mail without the Mail, Calendar and Contacts switch; calendars and address books are still used for invitations and address suggestions, and Nextcloud's own Calendar and Contacts show them. "Show in calendar" on an invitation opens Nextcloud's Calendar for a calendar kept in Nextcloud.
