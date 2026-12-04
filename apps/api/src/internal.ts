@@ -1,14 +1,12 @@
-import { forgetContactsOf } from "./nextcloud/contacts.ts";
 import { dropUploadsOf } from "./uploads.ts";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { endSessionsOf } from "./auth.ts";
 import { verifySigned } from "./handoff.ts";
 import { bgPool, pool, retryOnDeadlock } from "./db.ts";
-import { encrypt } from "./crypto.ts";
 import { reconcileIdle } from "./idle.ts";
 import { READABLE_SQL } from "./acl.ts";
-import { dropNcLink, ncBase } from "./nextcloud/link.ts";
+import { dropNcLink, saveNcLink } from "./nextcloud/link.ts";
 import { adminPresets, filePart, presetsSchema, saveAdminPresets, serverSchema } from "./presets.ts";
 import { check, probe } from "./mailprobe.ts";
 import { checkAll, checkServer, recheck, statuses } from "./serverchecks.ts";
@@ -43,7 +41,6 @@ export async function internalRoutes(app: FastifyInstance) {
     // first: refuse sign-ins with tokens minted until now, and let work already under way see that this user is gone
     await pool.query("insert into deleted_owners (owner, at) values ($1, now()) on conflict (owner) do update set at = now()", [uid]);
     await endSessionsOf(uid);
-    forgetContactsOf(uid);
     const link = dropNcLink(uid);
     await link.removed; // the app password is taken back in the background; the user is usually gone at Nextcloud already
     // folders, messages, bodies, identities, outbox, keys, calendar links cascade; may collide with a running sync
@@ -175,10 +172,7 @@ export async function internalRoutes(app: FastifyInstance) {
   // Nextcloud created an app password for this user: keep it, so Files and Contacts work without a separate sign-in.
   app.post("/api/internal/link", async (req) => {
     const b = z.object({ uid: uidOf, loginName: z.string().min(1).max(256), appPassword: z.string().min(8).max(512) }).parse(req.body);
-    await pool.query(
-      `insert into nextcloud_links (owner, base_url, username, password_enc) values ($1,$2,$3,$4)
-       on conflict (owner) do update set base_url = excluded.base_url, username = excluded.username, password_enc = excluded.password_enc`,
-      [b.uid, ncBase(), b.loginName, encrypt(b.appPassword)]);
+    await saveNcLink(b.uid, b.loginName, b.appPassword, req.log);
     return { ok: true };
   });
 }

@@ -464,7 +464,7 @@ const SCHEMA = `
     -- not copied here, so the app password can never be sent anywhere else from this table
     alter table calendar_links add column if not exists use_connection boolean not null default false;
     alter table calendar_links alter column password_enc drop not null;
-    -- the invitations of a mail account go into one of the calendars connected under Calendars & contacts (its credentials
+    -- the invitations of a mail account go into one of the calendars connected under Calendars and contacts (its credentials
     -- come from that connection); links made before that keep their own server, user and password until another is chosen
     alter table calendar_links add column if not exists collection_id uuid references dav_collections(id) on delete cascade;
     create table if not exists calendar_imports (

@@ -24,7 +24,7 @@ export const MAX_DAV_OBJECT = 4 * 1024 * 1024;
 
 async function dav(c: DavCfg, url: string, init: { method: string; headers?: Record<string, string>; body?: string; maxBytes?: number }) {
   const u = new URL(url);
-  const lookup = await guardUrl(u, "calendar server");
+  const lookup = await guardUrl(u, "calendar server", { nextcloud: true });
   const r = await httpRequest(u, {
     ...init, lookup, timeoutMs: 15000, maxBytes: init.maxBytes ?? MAX_DAV_XML,
     headers: { authorization: `Basic ${Buffer.from(`${c.username}:${c.password}`).toString("base64")}`, ...init.headers },
