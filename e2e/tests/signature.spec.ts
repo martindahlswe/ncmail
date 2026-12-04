@@ -87,3 +87,73 @@ test("copying a formatted signature from a web page keeps it as HTML too", async
   await paste(page, { "text/plain": "Best regards, Ada" });
   await expect(settings.getByRole("textbox", { name: "Signature HTML" })).toHaveCount(0);
 });
+
+test("a signature typed in the editor is saved and used, without filling in the plain-text one", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "Account & settings" }).click();
+  const settings = page.getByRole("dialog", { name: "Settings" });
+  await settings.getByRole("button", { name: /Sender addresses/ }).click();
+  await settings.getByRole("button", { name: "Add signature" }).first().click();
+  await settings.locator(".ProseMirror").click();
+  await page.keyboard.type("Kind regards, Ada");
+  await settings.getByRole("button", { name: "Save signature" }).click();
+  await expect.poll(async () => (await api<any[]>((await identity()).url.replace(/\/[^/]+$/, "")))[0]?.signatureHtml ?? "").toContain("Kind regards, Ada");
+  await page.keyboard.press("Escape");
+
+  // a new message, without reloading the page, carries it
+  const subject = `Typed signature ${Date.now().toString(36)}`;
+  await page.getByRole("button", { name: "New message" }).click();
+  const composer = page.getByRole("dialog", { name: "New message" });
+  await expect(composer.getByText("Kind regards, Ada")).toBeVisible();
+  const to = composer.getByRole("textbox", { name: "To" });
+  await to.fill("pat@example.net");
+  await to.press("Enter");
+  await composer.getByRole("textbox", { name: "Subject" }).fill(subject);
+  await composer.locator(".ProseMirror").first().click();
+  await page.keyboard.press(process.platform === "darwin" ? "Meta+Home" : "Control+Home");
+  await page.keyboard.type("Hello.");
+  await composer.getByRole("button", { name: "Send", exact: true }).click();
+  let id = "";
+  await expect.poll(async () => {
+    const r = await (await fetch(`${MAILPIT}/api/v1/search?query=${encodeURIComponent(`subject:"${subject}"`)}`)).json() as { messages: { ID: string }[] };
+    return (id = r.messages?.[0]?.ID ?? "");
+  }, { timeout: 20_000 }).not.toBe("");
+  const msg = await (await fetch(`${MAILPIT}/api/v1/message/${id}`)).json() as { HTML: string; Text: string };
+  expect(msg.HTML).toContain("Kind regards, Ada");
+  expect(msg.Text).toContain("Kind regards, Ada");
+});
+
+test("changing the signature in the editor also changes the plain-text one it was made from", async ({ page }) => {
+  const { url } = await identity();
+  await fetch(`${API}${url}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ signatureHtml: "", signatureIsHtml: false, signatureText: "Cheers, old me" }) });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Account & settings" }).click();
+  const settings = page.getByRole("dialog", { name: "Settings" });
+  await settings.getByRole("button", { name: /Sender addresses/ }).click();
+  await settings.getByRole("button", { name: "Edit signature" }).first().click();
+  await settings.locator(".ProseMirror").click();
+  await page.keyboard.press(process.platform === "darwin" ? "Meta+A" : "Control+A");
+  await page.keyboard.type("Best wishes, new me");
+  await settings.getByRole("button", { name: "Save signature" }).click();
+  await expect.poll(async () => (await api<any[]>(url.replace(/\/[^/]+$/, "")))[0]?.signatureHtml ?? "").toContain("Best wishes, new me");
+  await page.keyboard.press("Escape");
+
+  const subject = `Changed signature ${Date.now().toString(36)}`;
+  await page.getByRole("button", { name: "New message" }).click();
+  const composer = page.getByRole("dialog", { name: "New message" });
+  await expect(composer.getByText("Best wishes, new me")).toBeVisible();
+  const to = composer.getByRole("textbox", { name: "To" });
+  await to.fill("pat@example.net");
+  await to.press("Enter");
+  await composer.getByRole("textbox", { name: "Subject" }).fill(subject);
+  await composer.getByRole("button", { name: "Send", exact: true }).click();
+  let id = "";
+  await expect.poll(async () => {
+    const r = await (await fetch(`${MAILPIT}/api/v1/search?query=${encodeURIComponent(`subject:"${subject}"`)}`)).json() as { messages: { ID: string }[] };
+    return (id = r.messages?.[0]?.ID ?? "");
+  }, { timeout: 20_000 }).not.toBe("");
+  const msg = await (await fetch(`${MAILPIT}/api/v1/message/${id}`)).json() as { HTML: string; Text: string };
+  expect(msg.HTML).toContain("Best wishes, new me");
+  expect(msg.Text).toContain("Best wishes, new me");
+  expect(msg.Text).not.toContain("old me");
+});
