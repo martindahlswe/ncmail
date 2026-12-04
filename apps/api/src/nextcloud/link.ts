@@ -39,16 +39,48 @@ export async function davFetch(l: NcLink, url: string, init: { method: string; h
     ...init, body: init.body as any, redirect: "manual", signal: AbortSignal.timeout(60000),
     headers: { authorization: `Basic ${Buffer.from(`${l.username}:${l.password}`).toString("base64")}`, ...init.headers },
   }).catch((e) => { throw httpError(502, `Could not reach Nextcloud (${e.cause?.code ?? e.message})`); });
-  if (r.status === 401) throw httpError(400, "Nextcloud no longer accepts the saved connection. Connect again under Settings > Nextcloud.");
+  if (r.status === 401) {
+    checked.set(l.owner, { at: Date.now(), password: l.password, valid: false, email: checked.get(l.owner)?.email ?? "" }); // shown in Settings at once
+    throw httpError(400, "Nextcloud no longer accepts the saved connection. Connect again under Settings > Nextcloud.");
+  }
   return r;
 }
+
+/**
+ * What Nextcloud says about the saved connection: whether it still accepts the app password (null: Nextcloud could not be
+ * reached) and the user's email address there. Asked at most once a minute per user.
+ */
+const checked = new Map<string, { at: number; password: string; valid: boolean | null; email: string }>();
+export async function checkNcLink(l: NcLink): Promise<{ valid: boolean | null; email: string }> {
+  const c = checked.get(l.owner);
+  if (c && c.password === l.password && Date.now() - c.at < 60_000) return c;
+  let valid: boolean | null = null, email = c?.password === l.password ? c.email : "";
+  try {
+    const r = await fetch(`${l.baseUrl}/ocs/v2.php/cloud/user?format=json`, { headers: { "OCS-APIRequest": "true", accept: "application/json", authorization: `Basic ${Buffer.from(`${l.username}:${l.password}`).toString("base64")}` }, signal: AbortSignal.timeout(8000) });
+    if (r.status === 401) valid = false;
+    else if (r.ok) { valid = true; const j: any = await r.json().catch(() => null); email = typeof j?.ocs?.data?.email === "string" ? j.ocs.data.email.trim().toLowerCase() : ""; }
+  } catch { /* unreachable: unknown */ }
+  const out = { at: Date.now(), password: l.password, valid, email };
+  checked.set(l.owner, out);
+  return out;
+}
+/** The user's email address in Nextcloud ("" when unknown or there is no connection). */
+export async function ncEmail(owner: string): Promise<string> {
+  const l = await getNcLink(owner).catch(() => null);
+  return l ? (await checkNcLink(l)).email : "";
+}
+
+/** Called (in the background) whenever a connection to Nextcloud is saved, e.g. to connect its calendars and contacts. */
+export const onNcLinked: ((owner: string) => Promise<unknown>)[] = [];
 
 const pending = new Map<string, { owner: string; token: string; endpoint: string; at: number }>();
 
 export async function ncRoutes(app: FastifyInstance) {
   app.get("/api/nextcloud", async (req) => {
     const l = await getNcLink(req.owner);
-    return { available: !!ncBase(), connected: !!l, user: l?.username ?? "", baseUrl: ncBase() };
+    // valid: false when Nextcloud no longer accepts the saved app password (it was revoked there): the user has to connect again
+    const valid = l ? (await checkNcLink(l)).valid : null;
+    return { available: !!ncBase(), connected: !!l, valid, user: l?.username ?? "", baseUrl: ncBase() };
   });
 
   // ---- connect with Nextcloud's login flow (v2): approve in Nextcloud, receive an app password ----
@@ -79,7 +111,7 @@ export async function ncRoutes(app: FastifyInstance) {
       await revokeAppPassword(String(j.loginName ?? ""), String(j.appPassword ?? "")); // minted for the wrong user: do not leave it behind
       throw httpError(400, `You approved the connection as "${j.loginName}", but you are signed in as "${req.owner}". Approve it with your own Nextcloud user.`);
     }
-    await save(req.owner, j.loginName, j.appPassword);
+    await saveNcLink(req.owner, j.loginName, j.appPassword, req.log);
     return { connected: true, user: j.loginName };
   });
 
@@ -91,7 +123,7 @@ export async function ncRoutes(app: FastifyInstance) {
     const r = await fetch(`${ncBase()}/ocs/v2.php/cloud/user?format=json`, { headers: { "OCS-APIRequest": "true", authorization: `Basic ${Buffer.from(`${b.username}:${b.password}`).toString("base64")}` }, signal: AbortSignal.timeout(10000) })
       .catch((e) => { throw httpError(502, `Could not reach Nextcloud (${e.cause?.code ?? e.message})`); });
     if (!r.ok) throw httpError(400, "Nextcloud did not accept that user name and password.");
-    await save(req.owner, b.username, b.password);
+    await saveNcLink(req.owner, b.username, b.password, req.log);
     return { connected: true, user: b.username };
   });
 
@@ -110,8 +142,11 @@ export async function ncRoutes(app: FastifyInstance) {
 export function dropNcLink(owner: string) {
   const link = getNcLink(owner).catch(() => null);
   const removed = link.then(async () => {
+    checked.delete(owner);
     await pool.query("delete from nextcloud_links where owner = $1", [owner]);
-    await pool.query("delete from nc_contacts where owner = $1", [owner]);
+    await pool.query("delete from nc_contacts where owner = $1", [owner]); // left by versions before 0.7
+    // its calendars and address books signed in with this connection: without it they cannot be read
+    await pool.query("delete from dav_accounts where owner = $1 and use_nextcloud", [owner]);
   });
   const revoked = removed.then(async () => {
     const l = await link;
@@ -127,9 +162,12 @@ export async function revokeAppPassword(username: string, password: string): Pro
     .catch(() => {});
 }
 
-async function save(owner: string, username: string, password: string) {
+/** Keep the user's Nextcloud connection, then connect its calendars and contacts (in the background: never fails the save). */
+export async function saveNcLink(owner: string, username: string, password: string, log?: { warn: (...a: any[]) => void }) {
   await pool.query(
     `insert into nextcloud_links (owner, base_url, username, password_enc) values ($1,$2,$3,$4)
      on conflict (owner) do update set base_url = excluded.base_url, username = excluded.username, password_enc = excluded.password_enc`,
     [owner, ncBase(), username, encrypt(password)]);
+  checked.delete(owner);
+  for (const f of onNcLinked) f(owner).catch((e) => log?.warn({ err: e?.message }, "connecting Nextcloud calendars and contacts failed"));
 }

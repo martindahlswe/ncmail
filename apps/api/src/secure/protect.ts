@@ -22,7 +22,7 @@ export async function recipientKeys(owner: string, recipients: string[], protoco
     const k = await encryptionKey(owner, r, protocol);
     k ? found.push(k) : missing.push(r);
   }
-  if (missing.length) throw httpError(400, `Cannot encrypt: no ${label(protocol)} for ${missing.join(", ")}. Import their ${protocol === "pgp" ? "public key" : "certificate"} under Settings > Security, or turn encryption off.`);
+  if (missing.length) throw httpError(400, `Cannot encrypt: no ${label(protocol)} for ${missing.join(", ")}. Import their ${protocol === "pgp" ? "public key" : "certificate"} under Settings > (account) > Encryption, or turn encryption off.`);
   return found;
 }
 
@@ -37,7 +37,7 @@ export async function protectMessage(owner: string, raw: Buffer, from: string, r
   let own: StoredKey | null = null;
   if (req.sign) {
     own = await signingKey(owner, me, req.protocol);
-    if (!own) throw httpError(400, `You have no valid ${label(req.protocol)} for ${me}, so this message cannot be signed. Add one under Settings > Security.`);
+    if (!own) throw httpError(400, `You have no valid ${label(req.protocol)} for ${me}, so this message cannot be signed. Add one under Settings > (account) > Encryption.`);
   }
   const targets: StoredKey[] = [];
   if (req.encrypt) {

@@ -143,10 +143,20 @@ export const guardedLookup = async (host: string, what = "server", resolve?: Res
 export function requireTls(security: string, what: string) {
   if (process.env.NCMAIL_REQUIRE_TLS === "1" && security === "none") throw httpError(400, `The ${what} must use an encrypted connection (SSL/TLS or STARTTLS).`);
 }
-export const guardUrl = async (u: URL, what = "server") => {
+/**
+ * `opts.nextcloud`: calendar and contacts requests. Those may also go to the Nextcloud the administrator configured
+ * (NEXTCLOUD_URL: same scheme, host and port), which often runs on the same host or network as this service.
+ */
+export const guardUrl = async (u: URL, what = "server", opts: { nextcloud?: boolean } = {}) => {
   if (process.env.NCMAIL_REQUIRE_TLS === "1" && u.protocol === "http:") throw httpError(400, `The ${what} address must start with https://.`);
+  if (opts.nextcloud && isConfiguredNextcloud(u)) return undefined;
   return guardedLookup(u.hostname, what);
 };
+function isConfiguredNextcloud(u: URL) {
+  const nc = process.env.NEXTCLOUD_URL;
+  if (!nc) return false;
+  try { return new URL(nc).origin === u.origin; } catch { return false; }
+}
 
 export interface PlainResponse { status: number; ok: boolean; headers: { get(name: string): string | null }; text(): Promise<string> }
 /**

@@ -41,7 +41,7 @@ export function davUrl(input: string): string {
 export async function davRequest(c: DavCreds, url: string, init: { method: string; headers?: Record<string, string>; body?: string; maxBytes?: number; follow?: boolean }): Promise<DavResponse> {
   let u = new URL(url);
   for (let hop = 0; ; hop++) {
-    const lookup = await guardUrl(u, "calendar and contacts server");
+    const lookup = await guardUrl(u, "calendar and contacts server", { nextcloud: true });
     const auth: Record<string, string> = c.username || c.password ? { authorization: `Basic ${Buffer.from(`${c.username}:${c.password}`).toString("base64")}` } : {};
     const r = await httpRequest(u, {
       method: init.method, body: init.body, lookup, timeoutMs: 20_000, maxBytes: init.maxBytes ?? MAX_XML,

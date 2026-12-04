@@ -21,23 +21,28 @@ const INVITE_MAX_BYTES = 10 * 1024 * 1024;
 /**
  * Invitations that arrive by mail are put into the user's calendar as tentative entries, with the answer left open, so the
  * calendar app offers Accept / Tentative / Decline (and a server that handles invitations sends the reply to the organizer).
- * The calendar is the one chosen for the mail account in Settings; with none chosen, the user's first calendar that can be
- * written to (the one Settings offers first). Invitations that could not be added (the calendar or mail server out of reach)
+ * The calendar is the one chosen for the mail account in Settings; with none chosen, the user's own default calendar
+ * (defaultCalendar()). Invitations that could not be added (the calendar or mail server out of reach)
  * are tried again later (invite_queue).
  */
 
 export interface Link extends DavCfg { accountId: string; calendarUrl: string; calendarName: string; autoImport: boolean; collectionId: string | null; isDefault: boolean }
 const httpError = (statusCode: number, message: string) => Object.assign(new Error(message), { statusCode });
 
-/** The calendar invitations go to when none is chosen: the owner's first calendar that is shown and can be written to. */
+/**
+ * The calendar invitations go to when none is chosen: one of the owner's own calendars that is shown and can be written to.
+ * A calendar someone shared with them comes last (Nextcloud names those "…_shared_by_<owner>"), and Nextcloud's default
+ * calendar ("personal") first, so an invitation never lands in a colleague's calendar just because its name sorts first.
+ */
 export async function defaultCalendar(owner: string): Promise<{ id: string; name: string } | null> {
   const { rows: [c] } = await pool.query(
     `select c.id, c.name from dav_collections c join dav_accounts a on a.id = c.dav_account_id
-     where a.owner = $1 and c.kind = 'calendar' and c.enabled and not c.read_only order by a.created_at, lower(c.name) limit 1`, [owner]);
+     where a.owner = $1 and c.kind = 'calendar' and c.enabled and not c.read_only
+     order by (c.url like '%\\_shared\\_by\\_%') , (rtrim(c.url, '/') like '%/personal') desc, a.use_nextcloud desc, a.created_at, lower(c.name) limit 1`, [owner]);
   return c ?? null;
 }
 
-/** A calendar from Calendars & contacts: its address and name as they are now, signed in with its connection. */
+/** A calendar from Calendars and contacts: its address and name as they are now, signed in with its connection. */
 async function collectionLink(accountId: string, owner: string, collectionId: string, autoImport: boolean, isDefault: boolean): Promise<(Link & { useConnection: boolean }) | null> {
   const { rows: [c] } = await pool.query(
     `select c.url, c.name, row_to_json(d.*) as dav from dav_collections c join dav_accounts d on d.id = c.dav_account_id
@@ -110,7 +115,7 @@ export async function importIcs(link: Link, text: string, mine: string[], messag
   const r = await putObject(link, url, obj, !existing, tagged?.etag || undefined);
   if (r === "exists") return { action: "skipped", reason: "already in your calendar", uid: ev.uid };
   if (r === "changed") return { action: "skipped", reason: "the calendar entry changed meanwhile", uid: ev.uid };
-  // a calendar from Calendars & contacts: its copy is read again before the calendar is shown next
+  // a calendar from Calendars and contacts: its copy is read again before the calendar is shown next
   if (link.collectionId) await pool.query("update dav_collections set calendar_synced_at = null where id = $1", [link.collectionId]);
   await pool.query(
     `insert into calendar_imports (account_id, uid, recurrence_id, sequence, href, status, message_id) values ($1,$2,'',$3,$4,$5,$6)
@@ -294,7 +299,7 @@ export async function calendarRoutes(app: FastifyInstance) {
     return { linked: !!l, isDefault: !!l?.isDefault, collectionId: l?.collectionId ?? null, legacy: !!l && !l.collectionId, baseUrl: l?.baseUrl ?? "", username: l?.collectionId ? "" : l?.username ?? "", calendarUrl: l?.calendarUrl ?? "", calendarName: l?.calendarName ?? "", autoImport: l?.autoImport ?? true, suggestedUrl: process.env.NEXTCLOUD_URL ?? "" };
   });
 
-  // Invitations into one of the calendars connected under Calendars & contacts.
+  // Invitations into one of the calendars connected under Calendars and contacts.
   app.put<{ Params: { id: string } }>("/api/accounts/:id/calendar/collection", async (req) => {
     const b = z.object({ collectionId: z.string().uuid(), autoImport: z.boolean().default(true) }).parse(req.body);
     const owner = await ownerOf(req.params.id);
@@ -374,7 +379,7 @@ export async function calendarRoutes(app: FastifyInstance) {
       description: e.description.slice(0, 4000), // for a meeting link (Nextcloud Talk) in the text
       organizer: e.organizer, attendees: e.attendees.length, status: e.status,
       linked: !!link, calendarName: link?.calendarName ?? "", imported: imp?.status ?? null, answer: imp?.answer ?? "",
-      // a calendar from Calendars & contacts opens in the app's own calendar; an older Nextcloud link in Nextcloud's
+      // a calendar from Calendars and contacts opens in the app's own calendar; an older Nextcloud link in Nextcloud's
       inApp: !!link?.collectionId,
       calendarAppUrl: link && !link.collectionId ? `${link.baseUrl}/apps/calendar/` : null,
     };

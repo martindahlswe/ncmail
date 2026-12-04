@@ -6,7 +6,27 @@ All notable changes to NCMail are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+- **Settings are regrouped** into Preferences (Reading, Writing, Notifications and privacy, Appearance and keyboard),
+  Connections (Nextcloud, Calendars and contacts) and Accounts. An account has six pages instead of eight: Account and
+  servers are one page, Security is called Encryption, and the invitation calendar of every account is chosen in one
+  place, under Calendars and contacts > Invitations. The Nextcloud page shows what the connection is used for, and the
+  desktop app's Talk setting is there too.
+- **Your Nextcloud calendars and address books are connected by themselves** when Nextcloud is, also for users who
+  connected Nextcloud before. Disconnecting Nextcloud removes them too.
+- **Recipient suggestions come only from the address books switched on** under Calendars and contacts. Before, all
+  Nextcloud address books were also read a second way, so switching one off did not take its people out of the
+  suggestions. "Refresh contacts" on the Nextcloud page is gone (Refresh under Calendars and contacts does it).
+- **Invitations with no calendar chosen go to your own default calendar** (in Nextcloud, Personal), never to a
+  calendar someone shared with you, even when its name sorts first.
+
 ### Fixed
+- Calendars and contacts of the configured Nextcloud work when it is on a private address and private addresses are
+  blocked (the default when users sign in with Nextcloud). `NEXTCLOUD_URL` itself is always allowed.
+- Your email address in Nextcloud counts as yours in invitations, so your answer shows also when the invitation was
+  sent to that address rather than to one of your mail accounts.
+- An app password revoked in Nextcloud is noticed: Settings > Nextcloud says so and offers Reconnect, and inside
+  Nextcloud a new one is made by itself.
 - Changing a signature in the editor and saving it, without clicking **Fill from rich signature**, kept the old
   plain-text signature, so the plain-text part of every email still carried the old one. The plain-text signature now
   follows the rich one when it was only a copy of it and you did not change it yourself.

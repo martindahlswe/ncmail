@@ -429,7 +429,7 @@ describe("request gate without sign-in", async () => {
 
 describe("outbound address checks", async () => {
   const net = await import("node:net");
-  const { isPrivateIp, canonicalIp, guardHost, pinnedLookup, guardedLookup } = await import("../src/netguard.ts");
+  const { isPrivateIp, canonicalIp, guardHost, pinnedLookup, guardedLookup, guardUrl } = await import("../src/netguard.ts");
   const withPolicy = async (v: string, fn: () => Promise<void>) => {
     const old = process.env.NCMAIL_PRIVATE_HOSTS;
     process.env.NCMAIL_PRIVATE_HOSTS = v;
@@ -491,6 +491,20 @@ describe("outbound address checks", async () => {
     expect(await ask({ family: 6 })).toEqual([null, "2606:4700::1", 6]);
     expect(await ask({ all: true })).toEqual([null, [{ address: "93.184.216.34", family: 4 }, { address: "2606:4700::1", family: 6 }]]);
     expect(pinnedLookup(null)).toBeUndefined();
+  });
+
+  it("lets calendars and contacts reach the configured Nextcloud on a private address, and nothing else there", async () => {
+    const old = process.env.NEXTCLOUD_URL;
+    process.env.NEXTCLOUD_URL = "http://127.0.0.1:8080/";
+    try {
+      await withPolicy("block", async () => {
+        await expect(guardUrl(new URL("http://127.0.0.1:8080/remote.php/dav/"), "calendar", { nextcloud: true })).resolves.toBeUndefined();
+        // the same address typed as an ordinary server, another port on that host, or another private host stay refused
+        await expect(guardUrl(new URL("http://127.0.0.1:8080/remote.php/dav/"), "calendar")).rejects.toThrow(/private or local network/);
+        await expect(guardUrl(new URL("http://127.0.0.1:8081/"), "calendar", { nextcloud: true })).rejects.toThrow(/private or local network/);
+        await expect(guardUrl(new URL("http://10.0.0.5:8080/"), "calendar", { nextcloud: true })).rejects.toThrow(/private or local network/);
+      });
+    } finally { if (old === undefined) delete process.env.NEXTCLOUD_URL; else process.env.NEXTCLOUD_URL = old; }
   });
 
   it("connects to the address that was checked, not a fresh lookup of the name", async () => {

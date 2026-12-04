@@ -1,9 +1,9 @@
 import type { FastifyInstance } from "fastify";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { pool } from "../db.ts";
+import { pool, runOnce } from "../db.ts";
 import { decrypt, encrypt, seal, unseal } from "../crypto.ts";
-import { getNcLink } from "../nextcloud/link.ts";
+import { getNcLink, ncEmail, onNcLinked } from "../nextcloud/link.ts";
 import { parseVcard } from "../nextcloud/contacts.ts";
 import { addressbookQuery, davUrl, deleteObject, discover, getObject, httpError, listCollections, listEtags, multiget, putObject, type DavCreds } from "./client.ts";
 import { isDown, markDown, markUp, offlineChanges, unreachable, withinWait } from "../offline.ts";
@@ -245,27 +245,72 @@ export function syncContacts(a: AccountRow): Promise<number> {
 }
 
 /** Contacts from the user's address books matching what was typed (for recipient suggestions). Stale books refresh in the background. */
-export async function searchDavContacts(owner: string, q: string, limit: number): Promise<{ email: string; name: string }[]> {
+export async function searchDavContacts(owner: string, q: string, limit: number): Promise<{ email: string; name: string; nextcloud: boolean }[]> {
   const { rows: stale } = await pool.query(
     `select distinct a.* from dav_accounts a join dav_collections c on c.dav_account_id = a.id
      where a.owner = $1 and c.kind = 'addressbook' and c.enabled and (c.synced_at is null or c.synced_at < now() - interval '10 minutes')`, [owner]);
   for (const a of stale) syncContacts(a).catch(() => {});
   const esc = q.replace(/[\\%_]/g, (ch) => `\\${ch}`);
   const { rows } = await pool.query(
-    `select distinct on (e) e as email, k.name from dav_contacts k
+    `select distinct on (e) e as email, k.name, a.use_nextcloud as nextcloud from dav_contacts k
        join dav_collections c on c.id = k.collection_id join dav_accounts a on a.id = c.dav_account_id
        cross join lateral unnest(k.emails) e
      where a.owner = $1 and c.enabled and lower(k.name || ' ' || e || ' ' || k.org) like $2
-     order by e, k.name limit $3`, [owner, `%${esc}%`, limit * 2]);
+     order by e, a.use_nextcloud desc, k.name limit $3`, [owner, `%${esc}%`, limit * 2]);
   const pre = `${q}`;
   return rows.sort((x, y) => Number(y.email.startsWith(pre) || y.name.toLowerCase().startsWith(pre)) - Number(x.email.startsWith(pre) || x.name.toLowerCase().startsWith(pre)) || x.name.localeCompare(y.name)).slice(0, limit);
 }
 
-/** The addresses that are you: your mail accounts' sender addresses, and a calendar login that is an address. */
-async function myAddresses(owner: string, extra: string[] = []): Promise<string[]> {
-  const { rows } = await pool.query("select lower(i.email) as e from identities i join accounts a on a.id = i.account_id where a.owner = $1", [owner]);
-  return [...new Set([...rows.map((r) => r.e as string), ...extra.filter((x) => x.includes("@")).map((x) => x.toLowerCase())])];
+/** The addresses that are you: your mail accounts' sender addresses, your email address in Nextcloud, and a calendar login that is an address. */
+export async function myAddresses(owner: string, extra: string[] = []): Promise<string[]> {
+  const [{ rows }, nc] = await Promise.all([
+    pool.query("select lower(i.email) as e from identities i join accounts a on a.id = i.account_id where a.owner = $1", [owner]),
+    ncEmail(owner).catch(() => ""),
+  ]);
+  return [...new Set([...rows.map((r) => r.e as string), ...[nc, ...extra].filter((x) => x.includes("@")).map((x) => x.toLowerCase())])];
 }
+
+/**
+ * Connect the calendars and address books of the user's Nextcloud through its saved connection. Done by itself when
+ * Nextcloud is connected, so contacts and calendars work without a second step. Does nothing when there is no connection
+ * or it is connected here already; returns the new account's id.
+ */
+export async function connectNextcloudDav(owner: string, log?: { warn: (...a: any[]) => void }): Promise<string | null> {
+  const l = await getNcLink(owner);
+  if (!l) return null;
+  if ((await pool.query("select 1 from dav_accounts where owner = $1 and use_nextcloud", [owner])).rowCount) return null;
+  const c = { username: l.username, password: l.password };
+  const base = `${l.baseUrl.replace(/\/+$/, "")}/remote.php/dav/`;
+  const found = await discover(c, base);
+  const { rows: [a] } = await pool.query(
+    `insert into dav_accounts (owner, name, base_url, username, password_enc, use_nextcloud, calendar_home, addressbook_home)
+     select $1, 'Nextcloud', $2, $3, null, true, $4, $5
+     where not exists (select 1 from dav_accounts where owner = $1 and use_nextcloud)
+       and (select count(*) from dav_accounts where owner = $1) < ${MAX_ACCOUNTS}
+     returning *`,
+    [owner, base, c.username, found.calendarHome, found.addressbookHome]);
+  if (!a) return null; // connected at the same moment by another request
+  try { await storeCollections(a, c); }
+  catch (e) { await pool.query("delete from dav_accounts where id = $1", [a.id]); throw e; }
+  await syncContacts(a).catch((e) => log?.warn({ err: e?.message }, "copying contacts failed"));
+  return a.id;
+}
+onNcLinked.push((owner) => connectNextcloudDav(owner));
+
+/**
+ * Users who connected Nextcloud before its calendars and contacts were connected by themselves (before 0.7): connect them
+ * once. A user who cannot be connected now (Nextcloud out of reach) is tried again at the next start.
+ */
+export const connectLinkedNextclouds = (log: { info: (...a: any[]) => void; warn: (...a: any[]) => void }) => runOnce("nextcloud-dav-connect", async () => {
+  const { rows } = await pool.query("select owner from nextcloud_links l where not exists (select 1 from dav_accounts a where a.owner = l.owner and a.use_nextcloud)");
+  let failed = 0, done = 0;
+  for (const r of rows) {
+    try { if (await connectNextcloudDav(r.owner, log)) done++; }
+    catch (e: any) { failed++; log.warn({ owner: r.owner, err: e?.message }, "could not connect Nextcloud calendars and contacts"); }
+  }
+  if (done) log.info({ users: done }, "connected Nextcloud calendars and contacts");
+  if (failed) throw new Error(`${failed} not connected yet`);
+});
 
 // ---- event ids: which calendar, which object in it (its name), which occurrence ----
 const slash = (u: string) => (u.endsWith("/") ? u : `${u}/`);
@@ -320,27 +365,25 @@ export async function davRoutes(app: FastifyInstance) {
     const b = z.object({ name: z.string().max(100).optional(), url: z.string().max(500).optional(), username: z.string().max(256).optional(), password: z.string().max(1024).optional(), useNextcloud: z.boolean().optional() }).parse(req.body);
     const { rows: [{ n }] } = await pool.query("select count(*)::int as n from dav_accounts where owner = $1", [req.owner]);
     if (n >= MAX_ACCOUNTS) throw httpError(409, `You can connect at most ${MAX_ACCOUNTS} calendar and contacts servers.`);
-    let c: DavCreds, base: string;
     if (b.useNextcloud) {
-      const l = await getNcLink(req.owner);
-      if (!l) throw httpError(400, "Connect your Nextcloud first under Settings > Nextcloud.");
-      c = { username: l.username, password: l.password };
-      base = `${l.baseUrl.replace(/\/+$/, "")}/remote.php/dav/`;
-      const { rowCount } = await pool.query("select 1 from dav_accounts where owner = $1 and use_nextcloud", [req.owner]);
-      if (rowCount) throw httpError(409, "Your Nextcloud is already connected here.");
-    } else {
-      if (!b.url || !b.username || !b.password) throw httpError(400, "Enter the server address, your user name and your password.");
-      base = davUrl(b.url);
-      c = { username: b.username, password: b.password };
-      const { rowCount } = await pool.query("select 1 from dav_accounts where owner = $1 and username = $2 and base_url = $3", [req.owner, b.username, base]);
-      if (rowCount) throw httpError(409, "That server and user are already connected.");
+      if (!(await getNcLink(req.owner))) throw httpError(400, "Connect your Nextcloud first under Settings > Nextcloud.");
+      const id = await connectNextcloudDav(req.owner, req.log);
+      if (!id) throw httpError(409, "Your Nextcloud is already connected here.");
+      if (b.name?.trim()) await pool.query("update dav_accounts set name = $2 where id = $1", [id, b.name.trim()]);
+      reply.code(201);
+      return (await out(req.owner)).find((x) => x.id === id);
     }
+    if (!b.url || !b.username || !b.password) throw httpError(400, "Enter the server address, your user name and your password.");
+    const base = davUrl(b.url);
+    const c: DavCreds = { username: b.username, password: b.password };
+    const { rowCount } = await pool.query("select 1 from dav_accounts where owner = $1 and username = $2 and base_url = $3", [req.owner, b.username, base]);
+    if (rowCount) throw httpError(409, "That server and user are already connected.");
     const found = await discover(c, base);
-    const name = b.name?.trim() || (b.useNextcloud ? "Nextcloud" : new URL(base).hostname);
+    const name = b.name?.trim() || new URL(base).hostname;
     const { rows: [a] } = await pool.query(
       `insert into dav_accounts (owner, name, base_url, username, password_enc, use_nextcloud, calendar_home, addressbook_home)
-       values ($1, $2, $3, $4, $5, $6, $7, $8) returning *`,
-      [req.owner, name, base, c.username, b.useNextcloud ? null : encrypt(c.password), !!b.useNextcloud, found.calendarHome, found.addressbookHome]);
+       values ($1, $2, $3, $4, $5, false, $6, $7) returning *`,
+      [req.owner, name, base, c.username, encrypt(c.password), found.calendarHome, found.addressbookHome]);
     try { await storeCollections(a, c); }
     catch (e) { await pool.query("delete from dav_accounts where id = $1", [a.id]); throw e; }
     await syncContacts(a).catch((e) => req.log.warn({ err: e?.message }, "copying contacts failed"));
