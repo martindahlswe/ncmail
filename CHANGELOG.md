@@ -6,6 +6,15 @@ All notable changes to NCMail are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-04
+
+### Added
+- **Move recipients between To, Cc and Bcc** by dragging an address to another field (Cc and Bcc show up while you
+  drag), or from the address's menu (right-click, or the menu key or Shift+F10) with "Move to Cc" and the like.
+- **Answer invitations from the message.** The invitation box offers Going, Maybe and Not going next to Add to
+  calendar: answering adds the event to your calendar if needed and sets your answer there, so the organizer gets your
+  reply as when you answer in the calendar. The box shows your answer and lets you change it.
+
 ### Changed
 - **Settings are regrouped** into Preferences (Reading, Writing, Notifications and privacy, Appearance and keyboard),
   Connections (Nextcloud, Calendars and contacts) and Accounts. An account has six pages instead of eight: Account and
@@ -30,6 +39,11 @@ All notable changes to NCMail are documented here. The format follows
 - Changing a signature in the editor and saving it, without clicking **Fill from rich signature**, kept the old
   plain-text signature, so the plain-text part of every email still carried the old one. The plain-text signature now
   follows the rich one when it was only a copy of it and you did not change it yourself.
+- **Mail that arrived while a folder was syncing could be skipped.** When new messages came in during a sync, the sync
+  could record them as already fetched, so they did not show up until the folder was synced again from scratch. A sync
+  now records only as far as it actually looked.
+- Answering an invitation from the message, and reading your answer back, also recognises your email address in
+  Nextcloud, not only your mail accounts' sender addresses.
 
 ## [0.6.3] - 2026-12-04
 
@@ -436,7 +450,8 @@ into `custom_apps/`). The app supports Nextcloud 33, 34 and 35. See [docs/deploy
 - Shared folders follow the mail server's own permissions, which servers cache briefly, so a change can take a few
   minutes to show.
 
-[Unreleased]: https://github.com/martindahlswe/ncmail/compare/v0.6.3...HEAD
+[Unreleased]: https://github.com/martindahlswe/ncmail/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/martindahlswe/ncmail/compare/v0.6.3...v0.7.0
 [0.6.3]: https://github.com/martindahlswe/ncmail/compare/v0.6.2...v0.6.3
 [0.6.2]: https://github.com/martindahlswe/ncmail/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/martindahlswe/ncmail/compare/v0.6.0...v0.6.1
