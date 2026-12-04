@@ -151,6 +151,61 @@ describe("answers given in the calendar", () => {
   });
 });
 
+describe("answers given from the message", () => {
+  const find = async (box: string, subject: string) => (await api<any>(`/folders/${(await acct.folder(box)).id}/messages?limit=100`)).items.find((i: any) => i.subject === subject);
+  const answer = (id: string, a: string) => apiRaw(`/messages/${id}/invite/answer`, { body: { answer: a } });
+
+  it("answers an invitation already in the calendar, and lets you change the answer", async () => {
+    await receive("Invite: Going", ics({ uid: "evt-go@test", summary: "Going" }));
+    await waitFor(async () => objectFor("evt-go%40test"), { what: "the event" });
+    const item = await waitFor(async () => find("INBOX", "Invite: Going"), { what: "the message" });
+    expect(await answer(item.id, "accepted")).toMatchObject({ status: 200, data: { answer: "accepted" } });
+    const o = objectFor("evt-go%40test")!;
+    expect(o).toMatch(new RegExp(`ATTENDEE;CN=Me;PARTSTAT=ACCEPTED:mailto:${U}`)); // RSVP is answered
+    expect(o).toMatch(/LAST-MODIFIED:\d{8}T\d{6}Z/); // so the calendar server sends the reply to the organizer
+    expect((await api<any>(`/messages/${item.id}/invite`)).answer).toBe("accepted");
+    expect((await find("INBOX", "Invite: Going")).seen).toBe(true);
+    expect((await answer(item.id, "tentative")).data.answer).toBe("tentative");
+    expect(objectFor("evt-go%40test")).toContain("PARTSTAT=TENTATIVE");
+    expect((await api<any>(`/messages/${item.id}/invite`)).answer).toBe("tentative");
+  });
+
+  it("adds the invitation first when it is not in the calendar", async () => {
+    await receive("Invite: Not there", ics({ uid: "evt-nt@test", summary: "Not there" }));
+    await waitFor(async () => objectFor("evt-nt%40test"), { what: "the event" });
+    const item = await waitFor(async () => find("INBOX", "Invite: Not there"), { what: "the message" });
+    store.delete(`${CAL}evt-nt%40test.ics`); // removed in the calendar app
+    expect((await api<any>(`/messages/${item.id}/invite`)).answer).toBe("removed");
+    expect((await answer(item.id, "tentative")).data.answer).toBe("tentative");
+    const o = objectFor("evt-nt%40test")!;
+    expect(o).toContain("SUMMARY:Not there");
+    expect(o).toContain("PARTSTAT=TENTATIVE");
+    expect(await api<any>(`/messages/${item.id}/invite`)).toMatchObject({ imported: "tentative", answer: "tentative" });
+  });
+
+  it("files the invitation in Archive when you decline", async () => {
+    await receive("Invite: Not going", ics({ uid: "evt-ng@test", summary: "Not going" }));
+    await waitFor(async () => objectFor("evt-ng%40test"), { what: "the event" });
+    const item = await waitFor(async () => find("INBOX", "Invite: Not going"), { what: "the message" });
+    expect((await answer(item.id, "declined")).data.answer).toBe("declined");
+    expect(objectFor("evt-ng%40test")).toContain("PARTSTAT=DECLINED");
+    await waitFor(async () => !(await find("INBOX", "Invite: Not going")), { what: "the invitation to leave the inbox" });
+    await syncFolder((await acct.folder("Archive")).id);
+    expect(await find("Archive", "Invite: Not going")).toBeTruthy();
+  });
+
+  it("does not answer a cancellation, or a message without an invitation, or a made-up answer", async () => {
+    await receive("Invite: Called off", ics({ uid: "evt-off@test", method: "CANCEL" }));
+    const item = await waitFor(async () => find("INBOX", "Invite: Called off"), { what: "the message" });
+    const before = puts;
+    const r = await answer(item.id, "accepted");
+    expect(r.status).toBe(400);
+    expect(r.data.error).toMatch(/cancelled/);
+    expect((await answer(item.id, "maybe")).status).toBe(400);
+    expect(puts).toBe(before);
+  });
+});
+
 describe("invitations by mail", () => {
   it("adds a new invitation to the calendar as tentative, with the answer left open", async () => {
     await receive("Invite: Planning", ics({ uid: "evt-1@test" }));

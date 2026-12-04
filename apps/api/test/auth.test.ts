@@ -186,7 +186,8 @@ describe("accounts belong to their Nextcloud user", () => {
       [`/accounts/${acctId}/keys`, {}], [`/accounts/${acctId}/calendar`, {}], [`/accounts/${acctId}/identities`, {}],
       [`/accounts/${acctId}/sync`, { method: "POST" }], [`/accounts/${acctId}/send`, { body: { to: ["x@example.org"], subject: "hi", text: "x" } }],
       [`/accounts/${acctId}`, { method: "PATCH", body: { name: "stolen" } }], [`/messages/${msgId}`, { method: "DELETE" }],
-      [`/threads/1?folderId=${inbox}`, {}],
+      [`/threads/1?folderId=${inbox}`, {}], [`/messages/${msgId}/invite`, {}], [`/messages/${msgId}/invite/add`, { method: "POST" }],
+      [`/messages/${msgId}/invite/answer`, { body: { answer: "accepted" } }],
     ];
     for (const [path, o] of tries) expect((await call(path, { ...o, cookie: bob })).status, path).toBe(404);
   });
