@@ -1595,3 +1595,31 @@ describe("calendar objects (dav/events.ts)", async () => {
     expect(removeOccurrence(lone, o!.recurrenceId)).toBeNull();
   });
 });
+
+describe("HTTP requests to other servers (netguard httpRequest)", async () => {
+  const http = await import("node:http");
+  const { httpRequest } = await import("../src/netguard.ts");
+  // a server that starts its answer and then sends it slowly, like a server building a large address book
+  const slow = http.createServer((_req, res) => {
+    res.writeHead(207, { "content-type": "application/xml" });
+    res.write("<x>");
+    const t = setInterval(() => res.write("."), 50);
+    res.on("close", () => clearInterval(t));
+  });
+  // one that hangs up halfway through its answer
+  const rude = http.createServer((req, res) => { res.writeHead(200, { "content-length": "100" }); res.write("half"); setTimeout(() => req.socket.destroy(), 20); });
+  const listen = (s: import("node:http").Server) => new Promise<number>((ok) => s.listen(0, "127.0.0.1", () => ok((s.address() as any).port)));
+  let slowPort = 0, rudePort = 0;
+  beforeAll(async () => { slowPort = await listen(slow); rudePort = await listen(rude); return () => { slow.close(); rude.close(); }; });
+
+  it("says the time ran out when the answer takes too long, rather than that the connection closed", async () => {
+    const r = await httpRequest(new URL(`http://127.0.0.1:${slowPort}/`), { method: "GET", timeoutMs: 300 });
+    expect(r.status).toBe(207);
+    await expect(r.text()).rejects.toMatchObject({ code: "TIMEOUT" });
+  });
+
+  it("says the connection closed when the server hangs up", async () => {
+    const r = await httpRequest(new URL(`http://127.0.0.1:${rudePort}/`), { method: "GET", timeoutMs: 5000 });
+    await expect(r.text()).rejects.toThrow(/connection closed/);
+  });
+});

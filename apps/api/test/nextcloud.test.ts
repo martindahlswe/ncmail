@@ -56,8 +56,13 @@ beforeAll(async () => {
       if (obj && req.method === "GET") return send(200, obj.objects.get(url)!, { etag: `"${url.length}"`, "content-type": "text/calendar" });
       if (url === "/remote.php/dav/addressbooks/users/tester/" && req.method === "PROPFIND")
         return send(207, multistatus(`<d:response><d:href>/remote.php/dav/addressbooks/users/tester/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop></d:propstat></d:response><d:response><d:href>/remote.php/dav/addressbooks/users/tester/contacts/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/><card:addressbook/></d:resourcetype></d:prop></d:propstat></d:response>`));
-      if (url === "/remote.php/dav/addressbooks/users/tester/contacts/" && req.method === "REPORT")
-        return send(207, multistatus([...cards].map(([h, v]) => `<d:response><d:href>${h}</d:href><d:propstat><d:prop><card:address-data>${v.replace(/&/g, "&amp;").replace(/\r\n/g, "&#13;\n")}</card:address-data></d:prop></d:propstat></d:response>`).join("")));
+      // the cards with their ETags, then the cards asked for (addressbook-multiget names them; addressbook-query wants them all)
+      if (url === "/remote.php/dav/addressbooks/users/tester/contacts/" && req.method === "PROPFIND")
+        return send(207, multistatus(prop(url, "<d:resourcetype><d:collection/><card:addressbook/></d:resourcetype>") + [...cards].map(([h, v]) => prop(h, `<d:getetag>"${v.length}"</d:getetag><d:resourcetype/>`)).join("")));
+      if (url === "/remote.php/dav/addressbooks/users/tester/contacts/" && req.method === "REPORT") {
+        const asked = [...body.toString().matchAll(/<d:href>([^<]+)<\/d:href>/g)].map((x) => decodeURIComponent(x[1]!));
+        return send(207, multistatus([...cards].filter(([h]) => !asked.length || asked.includes(h)).map(([h, v]) => `<d:response><d:href>${h}</d:href><d:propstat><d:prop><d:getetag>"${v.length}"</d:getetag><card:address-data>${v.replace(/&/g, "&amp;").replace(/\r\n/g, "&#13;\n")}</card:address-data></d:prop></d:propstat></d:response>`).join("")));
+      }
       if (url.startsWith("/remote.php/dav/addressbooks/users/tester/contacts/") && req.method === "PUT") { if (req.headers["if-none-match"] === "*" && cards.has(url)) return send(412); cards.set(url, body.toString()); return send(201); }
       const m = url.match(/^\/remote\.php\/dav\/files\/tester(\/.*)?$/);
       if (m) {

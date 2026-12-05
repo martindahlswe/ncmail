@@ -165,8 +165,11 @@ export interface PlainResponse { status: number; ok: boolean; headers: { get(nam
  */
 export function httpRequest(url: URL, init: { method: string; headers?: Record<string, string>; body?: string; lookup?: LookupFunction; timeoutMs: number; /** stop reading the body past this many bytes */ maxBytes?: number }): Promise<PlainResponse> {
   const headers = { ...(init.body !== undefined ? { "content-length": String(Buffer.byteLength(init.body)) } : {}), ...init.headers };
+  // the time limit covers connecting and reading the whole answer; running out is told apart from the server hanging up
+  const signal = AbortSignal.timeout(init.timeoutMs);
+  const timedOut = () => Object.assign(new Error("The server took too long"), { code: "TIMEOUT" });
   return new Promise((resolve, reject) => {
-    const req = (url.protocol === "https:" ? https : http).request(url, { method: init.method, headers, lookup: init.lookup, agent: false, signal: AbortSignal.timeout(init.timeoutMs) }, (res) => {
+    const req = (url.protocol === "https:" ? https : http).request(url, { method: init.method, headers, lookup: init.lookup, agent: false, signal }, (res) => {
       const chunks: Buffer[] = [];
       const body = new Promise<string>((ok, fail) => {
         let size = 0;
@@ -176,14 +179,15 @@ export function httpRequest(url: URL, init: { method: string; headers?: Record<s
           chunks.push(c);
         });
         res.on("end", () => ok(Buffer.concat(chunks).toString("utf8")));
-        res.on("error", fail); res.on("aborted", () => fail(new Error("The connection closed")));
+        res.on("error", (e) => fail(signal.aborted ? timedOut() : e));
+        res.on("aborted", () => fail(signal.aborted ? timedOut() : new Error("The connection closed")));
       });
       body.catch(() => {});
       const status = res.statusCode ?? 0;
       const headers = { get: (name: string) => { const v = res.headers[name.toLowerCase()]; return v === undefined ? null : Array.isArray(v) ? v.join(", ") : String(v); } };
       resolve({ status, ok: status >= 200 && status < 300, headers, text: () => body });
     });
-    req.on("error", reject);
+    req.on("error", (e) => reject(signal.aborted ? timedOut() : e));
     req.end(init.body);
   });
 }

@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { startApi } from "./server.ts";
+import { dbQuery, startApi } from "./server.ts";
 
 /**
  * The Contacts view's API (dav/addressbook.ts) against a CardDAV server (Radicale from testing/docker-compose.yml): listing
@@ -146,3 +146,68 @@ describe("the Contacts view", () => {
     expect((await cards()).filter((c) => c.bookId === bookId).length).toBe(2);
   });
 });
+
+describe("copying address books", () => {
+  const BIG = `/${USER}/contacts-sync/`;
+  const vcard = (n: number, name = `Person ${String(n).padStart(2, "0")}`) =>
+    `BEGIN:VCARD\r\nVERSION:3.0\r\nUID:p${n}\r\nFN:${name}\r\nEMAIL:p${n}@example.org\r\nEND:VCARD\r\n`;
+  let accountId = "", bigId = "";
+  const big = async () => (await call("/addressbook/books")).data.find((b: any) => b.id === bigId);
+  const refresh = () => call(`/dav/accounts/${accountId}/refresh`, { method: "POST" });
+
+  beforeAll(async () => {
+    await dav(BIG, "DELETE");
+    expect((await dav(BIG, "MKCOL", `<?xml version="1.0"?><d:mkcol xmlns:d="DAV:" xmlns:card="urn:ietf:params:xml:ns:carddav"><d:set><d:prop><d:resourcetype><d:collection/><card:addressbook/></d:resourcetype><d:displayname>Big book</d:displayname></d:prop></d:set></d:mkcol>`)).status).toBe(201);
+    // more cards than one batch holds
+    for (let n = 1; n <= 60; n++) expect((await dav(`${BIG}p${n}.vcf`, "PUT", vcard(n), "text/vcard")).status).toBe(201);
+    accountId = (await call("/dav/accounts")).data[0].id;
+    const r = await refresh();
+    expect(r.status).toBe(200);
+    bigId = r.data.addressBooks.find((b: any) => b.name === "Big book").id;
+    await call(`/dav/collections/${bigId}`, { method: "PATCH", body: { enabled: true } });
+  });
+  afterAll(async () => { await dav(BIG, "DELETE"); });
+
+  it("reads a book larger than one batch", async () => {
+    expect((await big()).count).toBe(60);
+    const names = (await cards()).filter((c) => c.bookId === bigId).map((c) => c.name);
+    expect(names[0]).toBe("Person 01");
+    expect(names.at(-1)).toBe("Person 60");
+  });
+
+  it("later fetches only cards that are new or changed, and drops the ones deleted on the server", async () => {
+    const href = (n: number) => new URL(`${BIG}p${n}.vcf`, DAV).toString();
+    // an unchanged card is not fetched again (this mark on the copy stays), one copied without an ETag is
+    await dbQuery("ncmail_addressbook", "update dav_contacts set name = 'Kept as copied' where href = $1", [href(1)]);
+    await dbQuery("ncmail_addressbook", "update dav_contacts set name = 'No ETag', etag = '' where href = $1", [href(2)]);
+    await dav(`${BIG}p5.vcf`, "PUT", vcard(5, "Person Five Renamed"), "text/vcard");
+    await dav(`${BIG}p6.vcf`, "DELETE");
+    await dav(`${BIG}p61.vcf`, "PUT", vcard(61), "text/vcard");
+    const r = await refresh();
+    expect(r.status).toBe(200);
+    expect(r.data.synced).toBeGreaterThanOrEqual(60);
+    const names = (await cards()).filter((c) => c.bookId === bigId).map((c) => c.name);
+    expect(names).toHaveLength(60);
+    expect(names).toContain("Kept as copied");
+    expect(names).toContain("Person 02");
+    expect(names).toContain("Person Five Renamed");
+    expect(names).toContain("Person 61");
+    expect(names).not.toContain("Person 06");
+    // a card that is fetched afresh is whole again
+    const rows = await dbQuery("ncmail_addressbook", "select etag from dav_contacts where href = $1", [href(2)]);
+    expect(rows[0].etag).toBeTruthy();
+  });
+
+  it("keeps reading the other books when one cannot be read, and says which one failed", async () => {
+    await dbQuery("ncmail_addressbook", "update dav_collections set url = $2 where id = $1", [bigId, new URL(`/${USER}/no-such-book/`, DAV).toString()]);
+    await dav(`${BOOK}late.vcf`, "PUT", "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:late\r\nFN:Late Arrival\r\nEMAIL:late@example.org\r\nEND:VCARD\r\n", "text/vcard");
+    const r = await call("/addressbook/cards?refresh=1");
+    expect(r.data.errors).toEqual([expect.objectContaining({ account: "Radicale", error: expect.stringMatching(/Big book: .*404/) })]);
+    expect(r.data.cards.map((c: any) => c.name)).toContain("Late Arrival"); // the book after it was still read
+    expect(r.data.cards.filter((c: any) => c.bookId === bigId)).toHaveLength(60); // its last copy is kept
+    const listed = (await call("/dav/accounts")).data[0].addressBooks;
+    expect(listed.find((b: any) => b.id === bigId).error).toMatch(/404/);
+    expect(listed.find((b: any) => b.id === bookId).error).toBeNull();
+  });
+});
+
