@@ -6,6 +6,14 @@ All notable changes to NCMail are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.8.3] - 2026-12-05
+
+### Fixed
+- Large address books, such as Nextcloud's "Accounts" book with a photo for each user, could not be read: the server took longer to build the whole book than the 20-second limit, and the error said "The connection closed". Cards are now listed first and fetched a batch at a time, and later only the new or changed ones are fetched. A request that runs out of time now says so.
+- One address book that cannot be read no longer stops the others: its last copy is kept, and Settings shows the error next to it.
+- Switching an address book on or off, or pressing Refresh, while contacts were being copied waited for that copy, which still used the old choice of books. A new copy now follows it.
+- Settings counted every contact but said "with an address"; it now says "contacts".
+
 ## [0.8.2] - 2026-12-05
 
 ### Fixed
@@ -473,7 +481,8 @@ into `custom_apps/`). The app supports Nextcloud 33, 34 and 35. See [docs/deploy
 - Shared folders follow the mail server's own permissions, which servers cache briefly, so a change can take a few
   minutes to show.
 
-[Unreleased]: https://github.com/martindahlswe/ncmail/compare/v0.8.2...HEAD
+[Unreleased]: https://github.com/martindahlswe/ncmail/compare/v0.8.3...HEAD
+[0.8.3]: https://github.com/martindahlswe/ncmail/compare/v0.8.2...v0.8.3
 [0.8.2]: https://github.com/martindahlswe/ncmail/compare/v0.8.1...v0.8.2
 [0.8.1]: https://github.com/martindahlswe/ncmail/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/martindahlswe/ncmail/compare/v0.7.0...v0.8.0

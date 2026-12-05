@@ -5,7 +5,7 @@ import { pool, runOnce } from "../db.ts";
 import { decrypt, encrypt, seal, unseal } from "../crypto.ts";
 import { getNcLink, ncEmail, onNcLinked } from "../nextcloud/link.ts";
 import { summaryOf } from "./vcard.ts";
-import { addressbookQuery, davUrl, deleteObject, discover, getObject, httpError, listCollections, listEtags, multiget, putObject, type DavCreds } from "./client.ts";
+import { addressbookMultiget, addressbookQuery, davUrl, deleteObject, discover, getObject, httpError, listCollections, listEtags, multiget, putObject, type DavCreds } from "./client.ts";
 import { isDown, markDown, markUp, offlineChanges, unreachable, withinWait } from "../offline.ts";
 import { bounds, expand, hasMaster, newBudget, newObject, removeOccurrence, setAnswer, update, type EventFields } from "./events.ts";
 
@@ -214,33 +214,85 @@ export function startCalendarCopies(log: { warn: (...a: any[]) => void }) {
 
 // ---- contacts ----
 const syncing = new Map<string, Promise<number>>();
+const queued = new Map<string, Promise<number>>();
+/** Cards asked for in one request: small enough that a slow server (photos made on the fly) answers well within the time limit. */
+const BATCH = 25;
+
+type CardRow = { href: string; etag: string; sealed: string; name: string; emails: string[]; org: string; phones: string[] };
+const toRow = (x: { url: string; etag: string; data: string }): CardRow => ({ href: x.url, etag: x.etag, sealed: seal("card", x.data, x.url).toString("base64"), ...summaryOf(x.data) });
+const insertCards = (db: { query: typeof pool.query }, bookId: string, rows: CardRow[]) => rows.length ? db.query(
+  `insert into dav_contacts (collection_id, href, name, emails, org, phones, etag, sealed)
+   select $1, t.href, t.name, array(select jsonb_array_elements_text(t.emails)), t.org, array(select jsonb_array_elements_text(t.phones)), t.etag, decode(t.sealed, 'base64')
+   from jsonb_to_recordset($2::jsonb) as t(href text, name text, emails jsonb, org text, phones jsonb, etag text, sealed text)
+   where exists (select 1 from dav_collections where id = $1 and enabled) -- not into a book switched off meanwhile
+   on conflict (collection_id, href) do update set name = excluded.name, emails = excluded.emails, org = excluded.org, phones = excluded.phones,
+     etag = excluded.etag, sealed = excluded.sealed`, [bookId, JSON.stringify([...new Map(rows.map((r) => [r.href, r])).values()])]) : Promise.resolve(); // one row per card, even if an answer names it twice
+
 /**
- * Copies the cards of the account's enabled address books: the whole card (encrypted) for the Contacts view, and its name,
- * addresses, phone numbers and organisation for searching and suggestions. Returns how many cards there are.
+ * Brings one address book's copy up to date: the server lists its cards with their ETags, cards that are gone are removed, and
+ * new or changed ones are fetched a batch at a time (each batch kept as it comes, so a sync that is cut short resumes where it
+ * stopped). A server without multiget is read in one request instead. Returns how many cards the book has.
  */
-export function syncContacts(a: AccountRow): Promise<number> {
-  const running = syncing.get(a.id);
-  if (running) return running;
-  const p = (async () => {
-    const c = await creds(a);
-    const { rows: books } = await pool.query("select id, url from dav_collections where dav_account_id = $1 and kind = 'addressbook' and enabled", [a.id]);
-    let total = 0;
-    for (const b of books) {
-      const cards = await addressbookQuery(c, b.url);
-      const rows = cards.map((x) => ({ href: x.url, etag: x.etag, sealed: seal("card", x.data, x.url).toString("base64"), ...summaryOf(x.data) }));
-      total += rows.length;
+async function syncBook(c: DavCreds, b: { id: string; url: string }): Promise<number> {
+  const remote = await listEtags(c, b.url, "contacts");
+  const { rows: have } = await pool.query("select href, etag from dav_contacts where collection_id = $1", [b.id]);
+  const known = new Map(have.map((r) => [r.href as string, r.etag as string]));
+  const listed = new Map(remote.map((r) => [r.url, r.etag]));
+  const gone = have.map((r) => r.href as string).filter((h) => !listed.has(h));
+  if (gone.length) await pool.query("delete from dav_contacts where collection_id = $1 and href = any($2::text[])", [b.id, gone]);
+  const changed = remote.filter((r) => !r.etag || known.get(r.url) !== r.etag).map((r) => r.url);
+  for (let i = 0; i < changed.length; i += BATCH) {
+    const cards = await addressbookMultiget(c, b.url, changed.slice(i, i + BATCH));
+    if (cards === null) { // no multiget: the whole book in one answer, as before
+      const rows = (await addressbookQuery(c, b.url)).map(toRow);
       const db = await pool.connect();
       try {
         await db.query("begin");
         await db.query("delete from dav_contacts where collection_id = $1", [b.id]);
-        if (rows.length) await db.query(
-          `insert into dav_contacts (collection_id, href, name, emails, org, phones, etag, sealed)
-           select $1, t.href, t.name, array(select jsonb_array_elements_text(t.emails)), t.org, array(select jsonb_array_elements_text(t.phones)), t.etag, decode(t.sealed, 'base64')
-           from jsonb_to_recordset($2::jsonb) as t(href text, name text, emails jsonb, org text, phones jsonb, etag text, sealed text) on conflict do nothing`, [b.id, JSON.stringify(rows)]);
-        await db.query("update dav_collections set synced_at = now(), last_error = null where id = $1", [b.id]);
+        await insertCards(db, b.id, rows);
         await db.query("commit");
       } catch (e) { await db.query("rollback"); throw e; } finally { db.release(); }
+      return rows.length;
     }
+    await insertCards(pool, b.id, cards.map((x) => toRow({ ...x, etag: x.etag || listed.get(x.url) || "" })));
+  }
+  return remote.length;
+}
+
+/**
+ * Copies the cards of the account's enabled address books: the whole card (encrypted) for the Contacts view, and its name,
+ * addresses, phone numbers and organisation for searching and suggestions. Returns how many cards there are. A book that
+ * cannot be read keeps its last copy and its error (shown in the settings); the others are still read, and the error is
+ * thrown once they are done. `fresh`: which books are used changed, so a copy that is already running (with the old list)
+ * is followed by another rather than joined.
+ */
+export function syncContacts(a: AccountRow, opts: { fresh?: boolean } = {}): Promise<number> {
+  const running = syncing.get(a.id);
+  if (running && !opts.fresh) return running;
+  if (running) {
+    const waiting = queued.get(a.id);
+    if (waiting) return waiting;
+    const next = running.catch(() => {}).then(() => { queued.delete(a.id); return syncContacts(a); });
+    queued.set(a.id, next);
+    return next;
+  }
+  const p = (async () => {
+    const c = await creds(a);
+    const { rows: books } = await pool.query("select id, name, url from dav_collections where dav_account_id = $1 and kind = 'addressbook' and enabled order by lower(name)", [a.id]);
+    let total = 0;
+    const failed: string[] = [];
+    for (const b of books) {
+      try {
+        total += await syncBook(c, b);
+        await pool.query("update dav_collections set synced_at = now(), last_error = null where id = $1", [b.id]);
+      } catch (e: any) {
+        const msg = String(e?.message ?? e).slice(0, 500);
+        // synced_at marks the attempt too, so a book that keeps failing is tried again after the usual wait, not on every lookup
+        await pool.query("update dav_collections set synced_at = now(), last_error = $2 where id = $1", [b.id, msg]).catch(() => {});
+        failed.push(books.length > 1 ? `${b.name}: ${msg}` : msg);
+      }
+    }
+    if (failed.length) throw httpError(502, failed.join(" "));
     return total;
   })().finally(() => syncing.delete(a.id));
   syncing.set(a.id, p);
@@ -357,7 +409,7 @@ export async function davRoutes(app: FastifyInstance) {
     return accounts.map((a) => ({
       id: a.id, name: a.name, url: a.base_url, username: a.username, useNextcloud: a.use_nextcloud,
       calendars: cols.filter((c) => c.dav_account_id === a.id && c.kind === "calendar").map((c) => ({ id: c.id, name: c.name, color: c.color, enabled: c.enabled, readOnly: c.read_only, invitationsFor: links.filter((l) => l.collection_id === c.id).map((l) => l.name as string) })),
-      addressBooks: cols.filter((c) => c.dav_account_id === a.id && c.kind === "addressbook").map((c) => ({ id: c.id, name: c.name, enabled: c.enabled, contacts: c.contacts })),
+      addressBooks: cols.filter((c) => c.dav_account_id === a.id && c.kind === "addressbook").map((c) => ({ id: c.id, name: c.name, enabled: c.enabled, contacts: c.contacts, error: c.enabled ? c.last_error ?? null : null })),
     }));
   };
 
@@ -411,7 +463,7 @@ export async function davRoutes(app: FastifyInstance) {
     const a = await account(req.params.id, req.owner);
     const c = await creds(a);
     await storeCollections(a, c);
-    const contacts = await syncContacts(a);
+    const contacts = await syncContacts(a, { fresh: true }).catch(() => null); // what failed is shown on its address book
     return { ...(await out(req.owner)).find((x) => x.id === a.id), synced: contacts };
   });
 
@@ -427,7 +479,12 @@ export async function davRoutes(app: FastifyInstance) {
     const b = z.object({ enabled: z.boolean().optional(), color: z.string().regex(/^#[0-9a-f]{6}$/i).optional() }).parse(req.body);
     await pool.query("update dav_collections set enabled = coalesce($2, enabled), color = coalesce($3, color) where id = $1", [col.id, b.enabled ?? null, b.color?.toLowerCase() ?? null]);
     if (col.kind === "addressbook" && b.enabled === false) await pool.query("delete from dav_contacts where collection_id = $1", [col.id]);
-    if (col.kind === "addressbook" && b.enabled === true) await syncContacts(col.account).catch(() => {});
+    if (col.kind === "addressbook" && b.enabled !== undefined) {
+      if (!b.enabled) await pool.query("update dav_collections set last_error = null where id = $1", [col.id]);
+      // a copy that is running may still be reading this book (or not): the next one reads the books as they are now
+      const sync = syncContacts(col.account, { fresh: true });
+      if (b.enabled) await sync.catch(() => {}); else sync.catch(() => {});
+    }
     return { ok: true };
   });
 

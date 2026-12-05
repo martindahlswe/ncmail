@@ -24,6 +24,9 @@ const text = (v: unknown): string => (v === undefined || v === null ? "" : typeo
 /** A list of collections is a few kilobytes; a calendar's events for a few weeks, or an address book, may be more. */
 const MAX_XML = 4 * 1024 * 1024;
 export const MAX_DATA = 32 * 1024 * 1024;
+/** Most answers come in well under this; a slow server building a large answer (an address book with photos) gets longer. */
+const TIMEOUT = 20_000;
+export const DATA_TIMEOUT = 90_000;
 
 /** The address as typed, as a URL: https:// added when left out, no user name or password in it. */
 export function davUrl(input: string): string {
@@ -38,15 +41,15 @@ export function davUrl(input: string): string {
 }
 
 /** One request; redirects are followed (for /.well-known) only on the same host and never from https to http. */
-export async function davRequest(c: DavCreds, url: string, init: { method: string; headers?: Record<string, string>; body?: string; maxBytes?: number; follow?: boolean }): Promise<DavResponse> {
+export async function davRequest(c: DavCreds, url: string, init: { method: string; headers?: Record<string, string>; body?: string; maxBytes?: number; follow?: boolean; timeoutMs?: number }): Promise<DavResponse> {
   let u = new URL(url);
   for (let hop = 0; ; hop++) {
     const lookup = await guardUrl(u, "calendar and contacts server", { nextcloud: true });
     const auth: Record<string, string> = c.username || c.password ? { authorization: `Basic ${Buffer.from(`${c.username}:${c.password}`).toString("base64")}` } : {};
     const r = await httpRequest(u, {
-      method: init.method, body: init.body, lookup, timeoutMs: 20_000, maxBytes: init.maxBytes ?? MAX_XML,
+      method: init.method, body: init.body, lookup, timeoutMs: init.timeoutMs ?? TIMEOUT, maxBytes: init.maxBytes ?? MAX_XML,
       headers: { "user-agent": "NCMail", ...auth, ...init.headers },
-    }).catch((e: any) => { throw httpError(502, `Could not reach ${u.host} (${e?.code ?? e?.message ?? e}).`); });
+    }).catch((e: any) => { throw httpError(502, e?.code === "TIMEOUT" ? `${u.host} did not answer in time.` : `Could not reach ${u.host} (${e?.code ?? e?.message ?? e}).`); });
     if (init.follow && [301, 302, 303, 307, 308].includes(r.status) && hop < 5) {
       const loc = r.headers.get("location");
       if (!loc) break;
@@ -58,7 +61,9 @@ export async function davRequest(c: DavCreds, url: string, init: { method: strin
     }
     if (r.status === 401) throw httpError(400, "The server did not accept the user name and password. Some servers need an app password (Nextcloud, iCloud, Fastmail).");
     const body = () => r.text().catch((e: any) => {
-      throw httpError(502, e?.code === "TOO_LARGE" ? "The server sent more data than this answer can hold." : `Could not read the server's answer (${e?.message ?? e}).`);
+      throw httpError(502, e?.code === "TOO_LARGE" ? "The server sent more data than this answer can hold."
+        : e?.code === "TIMEOUT" ? `${u.host} took too long to send its answer.`
+        : `Could not read the server's answer (${e?.message ?? e}).`);
     });
     return { status: r.status, ok: r.ok, url: u.toString(), headers: r.headers, text: body };
   }
@@ -157,7 +162,7 @@ export async function calendarQuery(c: DavCreds, calendarUrl: string, from: Date
 /** Every contact card in an address book. */
 export async function addressbookQuery(c: DavCreds, bookUrl: string): Promise<DavObject[]> {
   const body = `<?xml version="1.0" encoding="utf-8"?><card:addressbook-query xmlns:d="DAV:" xmlns:card="urn:ietf:params:xml:ns:carddav"><d:prop><d:getetag/><card:address-data/></d:prop></card:addressbook-query>`;
-  const r = await davRequest(c, bookUrl, { method: "REPORT", maxBytes: MAX_DATA, headers: { depth: "1", "content-type": "application/xml; charset=utf-8" }, body });
+  const r = await davRequest(c, bookUrl, { method: "REPORT", maxBytes: MAX_DATA, timeoutMs: DATA_TIMEOUT, headers: { depth: "1", "content-type": "application/xml; charset=utf-8" }, body });
   if (r.status !== 207) throw httpError(502, `The contacts server answered ${r.status}.`);
   return (await multistatus(r)).filter((x) => x.props["address-data"] !== undefined && sameOrigin(x.href, r.url))
     .map((x) => ({ url: sameOrigin(x.href, r.url)!, etag: text(x.props.getetag), data: decodeRefs(text(x.props["address-data"])) }));
@@ -188,9 +193,9 @@ export async function deleteObject(c: DavCreds, url: string, etag?: string): Pro
 }
 
 /** Every object in a collection with its ETag: what changed since the last sync is what has another ETag. */
-export async function listEtags(c: DavCreds, collectionUrl: string): Promise<{ url: string; etag: string }[]> {
-  const r = await davRequest(c, collectionUrl, { method: "PROPFIND", maxBytes: MAX_DATA, headers: { depth: "1", "content-type": "application/xml; charset=utf-8" }, body: propfind("<d:getetag/><d:resourcetype/>") });
-  if (r.status !== 207) throw httpError(502, `The calendar server answered ${r.status}.`);
+export async function listEtags(c: DavCreds, collectionUrl: string, what = "calendar"): Promise<{ url: string; etag: string }[]> {
+  const r = await davRequest(c, collectionUrl, { method: "PROPFIND", maxBytes: MAX_DATA, timeoutMs: DATA_TIMEOUT, headers: { depth: "1", "content-type": "application/xml; charset=utf-8" }, body: propfind("<d:getetag/><d:resourcetype/>") });
+  if (r.status !== 207) throw httpError(502, `The ${what} server answered ${r.status}.`);
   const self = new URL(collectionUrl).pathname.replace(/\/+$/, "");
   return (await multistatus(r))
     .filter((x) => sameOrigin(x.href, r.url))
@@ -199,13 +204,30 @@ export async function listEtags(c: DavCreds, collectionUrl: string): Promise<{ u
     .map(({ url, etag }) => ({ url, etag }));
 }
 
+const hrefList = (urls: string[]) => urls.map((u) => `<d:href>${new URL(u).pathname.replace(/&/g, "&amp;").replace(/</g, "&lt;")}</d:href>`).join("");
+
 /** The calendar objects at these addresses, in one request (RFC 4791 calendar-multiget). */
 export async function multiget(c: DavCreds, calendarUrl: string, urls: string[]): Promise<DavObject[]> {
   if (!urls.length) return [];
-  const hrefs = urls.map((u) => `<d:href>${new URL(u).pathname.replace(/&/g, "&amp;").replace(/</g, "&lt;")}</d:href>`).join("");
+  const hrefs = hrefList(urls);
   const body = `<?xml version="1.0" encoding="utf-8"?><c:calendar-multiget xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:prop><d:getetag/><c:calendar-data/></d:prop>${hrefs}</c:calendar-multiget>`;
   const r = await davRequest(c, calendarUrl, { method: "REPORT", maxBytes: MAX_DATA, headers: { depth: "1", "content-type": "application/xml; charset=utf-8" }, body });
   if (r.status !== 207) throw httpError(502, `The calendar server answered ${r.status}.`);
   return (await multistatus(r)).filter((x) => x.props["calendar-data"] !== undefined && sameOrigin(x.href, r.url))
     .map((x) => ({ url: sameOrigin(x.href, r.url)!, etag: text(x.props.getetag), data: decodeRefs(text(x.props["calendar-data"])) }));
+}
+
+/**
+ * The contact cards at these addresses, in one request (RFC 6352 addressbook-multiget). Address books are read this way a
+ * few dozen cards at a time: one answer with every card (photos included) can take a server longer to build than any
+ * sensible time limit. Null when the server does not do multiget, so the caller can read the book in one go instead.
+ */
+export async function addressbookMultiget(c: DavCreds, bookUrl: string, urls: string[]): Promise<DavObject[] | null> {
+  if (!urls.length) return [];
+  const body = `<?xml version="1.0" encoding="utf-8"?><card:addressbook-multiget xmlns:d="DAV:" xmlns:card="urn:ietf:params:xml:ns:carddav"><d:prop><d:getetag/><card:address-data/></d:prop>${hrefList(urls)}</card:addressbook-multiget>`;
+  const r = await davRequest(c, bookUrl, { method: "REPORT", maxBytes: MAX_DATA, timeoutMs: DATA_TIMEOUT, headers: { depth: "1", "content-type": "application/xml; charset=utf-8" }, body });
+  if ([400, 403, 405, 415, 501].includes(r.status)) return null;
+  if (r.status !== 207) throw httpError(502, `The contacts server answered ${r.status}.`);
+  return (await multistatus(r)).filter((x) => x.props["address-data"] !== undefined && sameOrigin(x.href, r.url))
+    .map((x) => ({ url: sameOrigin(x.href, r.url)!, etag: text(x.props.getetag), data: decodeRefs(text(x.props["address-data"])) }));
 }
