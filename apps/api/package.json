@@ -18,7 +18,7 @@
     "@fastify/cors": "^11.4.3",
     "@fastify/etag": "^6.2.2",
     "@fastify/multipart": "^10.1.9",
-    "@fastify/static": "^10.1.12",
+    "@fastify/static": "^11.0.0",
     "@ncmail/shared": "workspace:*",
     "fast-xml-parser": "^5.12.1",
     "fastify": "^5.2.0",
