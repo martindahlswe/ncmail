@@ -188,6 +188,9 @@ test("looks up the mail servers when someone adds their own account", async ({ p
   await email.fill("pat@posteo.example");
   await email.blur();
   await expect(page.getByRole("status").filter({ hasText: "Found the servers for Posteo" })).toBeVisible();
+  // the servers found need no typing: they are folded away, and there to check
+  await expect(page.getByRole("textbox", { name: "Incoming mail (IMAP) server" })).toHaveCount(0);
+  await page.getByText("Set up servers manually").click();
   await expect(page.getByRole("textbox", { name: "Incoming mail (IMAP) server" })).toHaveValue("posteo.example");
   await expect(page.getByRole("textbox", { name: "Outgoing mail (SMTP) server" })).toHaveValue("posteo.example");
   await expect(page.getByRole("spinbutton", { name: "Outgoing mail (SMTP) port" })).toHaveValue("587");
