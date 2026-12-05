@@ -5,7 +5,7 @@ name: ncmail
 services:
   ncmail:
     # The release this file came with; set NCMAIL_VERSION in .env to update (docs/deployment.md#updating)
-    image: ghcr.io/martindahlswe/ncmail:${NCMAIL_VERSION:-0.8.4}
+    image: ghcr.io/martindahlswe/ncmail:${NCMAIL_VERSION:-0.8.5}
     restart: unless-stopped
     depends_on:
       postgres: { condition: service_healthy }
