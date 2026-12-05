@@ -6,6 +6,13 @@ All notable changes to NCMail are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.8.4] - 2026-12-05
+
+### Changed
+- **Messages follow the theme.** A message is shown in the theme's colours instead of always on white. In a dark theme the colours a message sets itself are turned around (light grounds go dark, dark text goes light, each keeping its hue; pictures and strong colours stay as they are). **Show original** shows a message as written, on a white sheet; a message with text over a picture is shown that way by itself.
+- **Settings follow the theme**: the settings menu takes the theme's sidebar (Denim's and Sapphire's blue, the macOS, KDE and GNOME sidebars and their selection), on/off settings are switches in the theme's accent colour, and dropdowns draw their own arrow.
+- **Clearer settings menu**: section headings stand out with an icon and a line between sections, their pages sit under them on a guide line, an account shows its initial, and each page names its section above its title.
+
 ## [0.8.3] - 2026-12-05
 
 ### Fixed
@@ -481,7 +488,8 @@ into `custom_apps/`). The app supports Nextcloud 33, 34 and 35. See [docs/deploy
 - Shared folders follow the mail server's own permissions, which servers cache briefly, so a change can take a few
   minutes to show.
 
-[Unreleased]: https://github.com/martindahlswe/ncmail/compare/v0.8.3...HEAD
+[Unreleased]: https://github.com/martindahlswe/ncmail/compare/v0.8.4...HEAD
+[0.8.4]: https://github.com/martindahlswe/ncmail/compare/v0.8.3...v0.8.4
 [0.8.3]: https://github.com/martindahlswe/ncmail/compare/v0.8.2...v0.8.3
 [0.8.2]: https://github.com/martindahlswe/ncmail/compare/v0.8.1...v0.8.2
 [0.8.1]: https://github.com/martindahlswe/ncmail/compare/v0.8.0...v0.8.1

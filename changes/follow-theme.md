@@ -1,4 +1,0 @@
-### Changed
-- **Messages follow the theme.** A message is shown in the theme's colours instead of always on white. In a dark theme the colours a message sets itself are turned around (light grounds go dark, dark text goes light, each keeping its hue; pictures and strong colours stay as they are). **Show original** shows a message as written, on a white sheet; a message with text over a picture is shown that way by itself.
-- **Settings follow the theme**: the settings menu takes the theme's sidebar (Denim's and Sapphire's blue, the macOS, KDE and GNOME sidebars and their selection), on/off settings are switches in the theme's accent colour, and dropdowns draw their own arrow.
-- **Clearer settings menu**: section headings stand out with an icon and a line between sections, their pages sit under them on a guide line, an account shows its initial, and each page names its section above its title.
