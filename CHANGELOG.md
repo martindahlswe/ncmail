@@ -6,6 +6,26 @@ All notable changes to NCMail are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.8.5] - 2026-12-05
+
+### Changed
+- **Simpler account setup:** adding an account asks only for the address, password and your name; the servers are looked
+  up and tested for you, and "Set up servers manually" opens only when needed.
+- **Compose toolbar** uses icons for lists, quotes, links, images and clearing formatting, and the send bar keeps Send
+  and "Send later" together with icon buttons for attachments, files from Nextcloud, security and discard.
+- **Settings** show a save bar with Reset only when there are unsaved changes, and the theme picker is grouped into
+  Basic, Match your desktop and Colour.
+- Message rows keep the sender picture while selecting, with a larger checkbox on top of it.
+- Empty lists and loading in settings, calendars and contacts show a clear message instead of bare text; New event and
+  New contact are hidden until a calendar or address book is connected.
+- **On phones:** a button to write a new message, a one-row reader toolbar with the rest under More, and no shadow
+  along the left edge.
+- Updated dependencies: @fastify/static 11 (files whose name starts with a dot are never served from the web build),
+  @fastify/compress, Tiptap (the editor packages together), Vite, Vitest and the React types.
+
+### Fixed
+- The IMAP security choice was cut off in the server settings.
+
 ## [0.8.4] - 2026-12-05
 
 ### Changed
@@ -488,7 +508,8 @@ into `custom_apps/`). The app supports Nextcloud 33, 34 and 35. See [docs/deploy
 - Shared folders follow the mail server's own permissions, which servers cache briefly, so a change can take a few
   minutes to show.
 
-[Unreleased]: https://github.com/martindahlswe/ncmail/compare/v0.8.4...HEAD
+[Unreleased]: https://github.com/martindahlswe/ncmail/compare/v0.8.5...HEAD
+[0.8.5]: https://github.com/martindahlswe/ncmail/compare/v0.8.4...v0.8.5
 [0.8.4]: https://github.com/martindahlswe/ncmail/compare/v0.8.3...v0.8.4
 [0.8.3]: https://github.com/martindahlswe/ncmail/compare/v0.8.2...v0.8.3
 [0.8.2]: https://github.com/martindahlswe/ncmail/compare/v0.8.1...v0.8.2
