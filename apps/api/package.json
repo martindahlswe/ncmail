@@ -14,7 +14,7 @@
     "test:upgrade": "tsx test/upgrade/run.ts"
   },
   "dependencies": {
-    "@fastify/compress": "^9.3.0",
+    "@fastify/compress": "^9.3.1",
     "@fastify/cors": "^11.4.3",
     "@fastify/etag": "^6.2.2",
     "@fastify/multipart": "^10.1.9",
