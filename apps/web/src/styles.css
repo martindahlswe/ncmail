@@ -425,6 +425,7 @@ html:root .split-btn > .menu > .btn:is(:hover, :active):not(:disabled) { backgro
 /* in-app confirm and prompt dialogs: above every other window */
 .modal-backdrop.dialog-layer { z-index: 120; }
 .modal.dialog { width: min(440px, 100%); }
+.modal.dialog.wide { width: min(600px, 100%); } /* three buttons in one row */
 /* dialog widths: small (a question, a short form), medium (a list), large (a wide table or columns) */
 .modal.sm { width: min(440px, 100%); } .modal.md { width: min(620px, 100%); } .modal.lg { width: min(920px, 100%); }
 .modal.dialog .modal-body { padding: 18px 20px 14px; gap: 10px; }
