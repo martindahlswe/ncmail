@@ -477,8 +477,8 @@ function MailApp() {
           <button className={mode === "contacts" ? "on" : ""} aria-pressed={mode === "contacts"} onClick={() => setMode("contacts")}><Icon name="users" size={14} /> Contacts</button>
         </div>}
         {shown === "mail" && accounts.length > 0 && <SearchBox ref={searchBox} onQuery={setQ} onEdit={toMail} />}
-        {/* Calendar and Contacts put their search and Refresh here, where mail's search is */}
-        {shown !== "mail" && <div className="view-tools" ref={setViewTools} style={{ display: "contents" }} />}
+        {/* Every view puts its Refresh here, after the search (Calendar and Contacts their search too) */}
+        <div className="view-tools" ref={setViewTools} style={{ display: "contents" }} />
         <div className="header-actions">
           <IconButton icon="help" label="Keyboard shortcuts" hint="?" onClick={() => setHelp(true)} size={17} />
         </div>
@@ -540,7 +540,7 @@ function MailApp() {
         {!folder ? (
           <main className="content"><div className="content-inner"><Skeleton label={loaded ? "Loading folders" : "Loading"} lines={4} /></div></main>
         ) : (
-          <MailView key={folder.id} rechecking={rechecking} focus={focus} onFocused={clearFocus} folder={folder} folders={unifiedOn ? allFolders : folders} accounts={accounts} onFolderUpdate={loadFolders} onUnseen={adjustUnseen} onCompose={openCompose} search={search} />
+          <MailView key={folder.id} rechecking={rechecking} focus={focus} onFocused={clearFocus} folder={folder} folders={unifiedOn ? allFolders : folders} accounts={accounts} onFolderUpdate={loadFolders} onUnseen={adjustUnseen} onCompose={openCompose} search={search} tools={viewTools} />
         )}
       </div>
       )}
