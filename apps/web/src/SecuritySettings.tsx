@@ -3,6 +3,7 @@ import type { AccountSummary } from "@ncmail/shared";
 import { api } from "./api.ts";
 import { Icon } from "./icons.tsx";
 import { Skeleton, useToast } from "./ui.tsx";
+import { fmtMediumDate } from "./format.ts";
 
 interface KeyView {
   id: string; kind: "pgp" | "smime"; hasPrivate: boolean; name: string; emails: string[]; fingerprint: string;
@@ -12,7 +13,7 @@ interface KeyList { identities: { identityId: string; name: string; email: strin
 
 const ACCEPT = ".asc,.gpg,.pgp,.key,.pub,.crt,.cer,.pem,.der,.p12,.pfx,.p7b,.p7c";
 const fp = (s: string) => (s.length > 24 ? s.slice(-16) : s).replace(/(.{4})/g, "$1 ").trim();
-const day = (d: string | null) => (d ? new Date(d).toLocaleDateString([], { dateStyle: "medium" }) : "never");
+const day = (d: string | null) => (d ? fmtMediumDate(new Date(d)) : "never");
 const toB64 = (f: File) => new Promise<string>((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result).split(",")[1] ?? ""); r.onerror = () => rej(r.error); r.readAsDataURL(f); });
 
 function KeyRow({ k, onDelete }: { k: KeyView; onDelete: () => void }) {

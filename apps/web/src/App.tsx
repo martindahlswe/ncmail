@@ -151,6 +151,7 @@ function MailApp() {
   const ctxMenu = useContextMenu();
   const [density] = usePref("density");
   const [undoSend] = usePref("undoSend");
+  usePref("dateStyle"); // re-render the views when the date format changes
   const [accounts, setAccounts] = useState<AccountSummary[]>(boot.accs);
   const [loaded, setLoaded] = useState(boot.known);
   const [accountId, setAccountId] = useState<string | null>(boot.aid);

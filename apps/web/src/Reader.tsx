@@ -4,7 +4,7 @@ import { load as cload, peek, patchCached } from "./cache.ts";
 import { replyInit, forwardInit, forwardAsAttachmentInit, replyToListInit } from "./replies.ts";
 import { allowImagesFrom, imagesAllowedFor, useReaderPrefs } from "./readerPrefs.ts";
 import { useIntegrations, type ToKind } from "./integrations.ts";
-import { api, can, folderPath, fullDateFmt, sortFolders, escapeHtml, fmtAddr, fmtSize, stripSubject, textToHtml, type BulkAction, type Folder, type MessageFull, type MessageItem } from "./api.ts";
+import { api, can, folderPath, sortFolders, escapeHtml, fmtAddr, fmtSize, stripSubject, textToHtml, type BulkAction, type Folder, type MessageFull, type MessageItem } from "./api.ts";
 import { Avatar } from "./ThreadBits.tsx";
 import { Icon } from "./icons.tsx";
 import { IconButton, Menu, useDialog, useMedia, useToast, type MenuItem } from "./ui.tsx";
@@ -21,6 +21,8 @@ import { recolor, themedCss, useLook, type Look } from "./messageLook.ts";
 import { isTalkLink, openTalk } from "./talk.ts";
 import { AttachmentPreview, NcFilePicker, PickTime, SourceModal, ToNextcloud } from "./modals.tsx";
 import type { ComposeInit } from "./Compose.tsx";
+import { fmtDateTime } from "./format.ts";
+import { usePref } from "./prefs.ts";
 
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]!));
 
@@ -101,7 +103,7 @@ interface Common {
   onBack: () => void;
 }
 
-const fullDate = (iso: string) => { const d = new Date(iso); return Number.isNaN(d.getTime()) ? "Invalid Date" : fullDateFmt.format(d); };
+const fullDate = (iso: string) => { const d = new Date(iso); return Number.isNaN(d.getTime()) ? "Invalid Date" : fmtDateTime(d); };
 
 /** One message: collapsed summary row, or expanded with toolbar, body and attachments. */
 function MessageView({ item, folder, expanded, onToggle, standalone, inThread, primary, ...c }: Common & {
@@ -527,6 +529,7 @@ export const Reader = memo(ReaderImpl);
 function ReaderImpl({ selection, folder, onEmpty, ...c }: Common & {
   selection: { messageId: string; threadId: string | null; item: MessageItem }; folder: Folder; onEmpty: () => void;
 }) {
+  usePref("dateStyle"); // dates follow the setting
   if (selection.threadId) return <ThreadView threadId={selection.threadId} folder={folder} onEmpty={onEmpty} {...c} />;
   return (
     <div className="reader">

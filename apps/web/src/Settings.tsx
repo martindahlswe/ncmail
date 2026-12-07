@@ -223,6 +223,23 @@ function Privacy() {
   );
 }
 
+function DateStyleField() {
+  const [style, setStyle] = usePref("dateStyle");
+  const sample = new Date(2026, 11, 7, 14, 30);
+  const example = (v: "auto" | "24h" | "12h") => new Intl.DateTimeFormat(v === "24h" ? "en-GB" : v === "12h" ? "en-US" : [], { day: "numeric", month: "long", year: "numeric", hour: "numeric", minute: "2-digit", ...(v === "24h" ? { hourCycle: "h23" as const } : v === "12h" ? { hourCycle: "h12" as const } : {}) }).format(sample);
+  return (
+    <label className="field">
+      <span className="field-label">Dates and times</span>
+      <select value={style} onChange={(e) => setStyle(e.target.value as typeof style)} style={{ justifySelf: "start" }}>
+        <option value="auto">As this browser shows them ({example("auto")})</option>
+        <option value="24h">24-hour clock, day first ({example("24h")})</option>
+        <option value="12h">12-hour clock, month first ({example("12h")})</option>
+      </select>
+      <span className="field-hint">Used everywhere: the message list, the reader, the calendar and contacts.</span>
+    </label>
+  );
+}
+
 function Look() {
   const [density, setDensity] = usePref("density");
   const [themeId] = usePref("theme");
@@ -246,6 +263,7 @@ function Look() {
           </div>
           <span className="field-hint">Compact shows more messages at once and hides the sender pictures.</span>
         </div>
+        <DateStyleField />
       </section>
       <section className="card">
         <h3>Keyboard</h3>

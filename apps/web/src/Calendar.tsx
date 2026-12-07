@@ -8,6 +8,7 @@ import { useNc } from "./nc.ts";
 import { useIntegrations } from "./integrations.ts";
 import { CopyPassword, MeetingOptions, newPassword, passwordIn, talkToken, useMeetingInfo, withLink, withoutLink, withoutPassword, withPassword, type MeetingOpts } from "./TalkMeeting.tsx";
 import "./calendar.css";
+import { fmtDayRange, fmtDayShort, fmtHour, fmtLongDay, fmtMonth, fmtShortDate, fmtTime, fmtTimeRange, fmtWeekday } from "./format.ts";
 
 /**
  * The calendar: the events of the calendars connected under Settings > Calendars and contacts (Nextcloud or any CalDAV server),
@@ -39,12 +40,6 @@ const parseDay = (s: string) => { const [y, m, d] = s.slice(0, 10).split("-").ma
 const startOf = (e: CalEvent) => (e.allDay ? parseDay(e.start) : new Date(e.start));
 const endOf = (e: CalEvent) => (e.allDay ? parseDay(e.end) : new Date(e.end));
 const sameDay = (a: Date, b: Date) => a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
-const timeFmt = new Intl.DateTimeFormat([], { hour: "2-digit", minute: "2-digit" });
-const dayFmt = new Intl.DateTimeFormat([], { weekday: "short", day: "numeric" });
-const longDayFmt = new Intl.DateTimeFormat([], { weekday: "long", day: "numeric", month: "long", year: "numeric" });
-const monthFmt = new Intl.DateTimeFormat([], { month: "long", year: "numeric" });
-const shortDateFmt = new Intl.DateTimeFormat([], { day: "numeric", month: "short" });
-const weekdayFmt = new Intl.DateTimeFormat([], { weekday: "short" });
 
 function rangeOf(view: View, anchor: Date): [Date, Date] {
   if (view === "day") return [sod(anchor), addDays(anchor, 1)];
@@ -53,25 +48,25 @@ function rangeOf(view: View, anchor: Date): [Date, Date] {
   return [sod(anchor), addDays(anchor, 30)];
 }
 function titleOf(view: View, anchor: Date): string {
-  if (view === "day") return longDayFmt.format(anchor);
-  if (view === "month") return monthFmt.format(anchor);
+  if (view === "day") return fmtLongDay(anchor);
+  if (view === "month") return fmtMonth(anchor);
   const [a, b] = rangeOf(view, anchor), last = addDays(b, -1);
-  return a.getMonth() === last.getMonth() ? `${a.getDate()}–${last.getDate()} ${monthFmt.format(a)}` : `${shortDateFmt.format(a)} – ${shortDateFmt.format(last)} ${last.getFullYear()}`;
+  return fmtDayRange(a, last);
 }
 function whenText(e: CalEvent): string {
   const s = startOf(e), en = endOf(e);
   if (e.allDay) {
     const last = addDays(en, -1);
-    return sameDay(s, last) ? `${longDayFmt.format(s)} · all day` : `${longDayFmt.format(s)} – ${longDayFmt.format(last)}`;
+    return sameDay(s, last) ? `${fmtLongDay(s)} · all day` : `${fmtLongDay(s)} – ${fmtLongDay(last)}`;
   }
-  return sameDay(s, en) ? `${longDayFmt.format(s)} · ${timeFmt.format(s)}–${timeFmt.format(en)}` : `${longDayFmt.format(s)} ${timeFmt.format(s)} – ${longDayFmt.format(en)} ${timeFmt.format(en)}`;
+  return sameDay(s, en) ? `${fmtLongDay(s)}, ${fmtTimeRange(s, en)}` : `${fmtLongDay(s)} ${fmtTime(s)} – ${fmtLongDay(en)} ${fmtTime(en)}`;
 }
 /** When a copy was made, as people say it: "10:42", "yesterday 18:05", "3 Dec 09:12". */
 function fmtSince(iso: string): string {
   const d = new Date(iso), now = new Date();
-  if (sameDay(d, now)) return timeFmt.format(d);
-  if (sameDay(d, addDays(now, -1))) return `yesterday ${timeFmt.format(d)}`;
-  return `${shortDateFmt.format(d)} ${timeFmt.format(d)}`;
+  if (sameDay(d, now)) return fmtTime(d);
+  if (sameDay(d, addDays(now, -1))) return `yesterday ${fmtTime(d)}`;
+  return `${fmtShortDate(d)} ${fmtTime(d)}`;
 }
 const REPEAT_TEXT: Record<string, string> = { daily: "Every day", weekly: "Every week", monthly: "Every month", yearly: "Every year", custom: "Repeats" };
 const STATUS_TEXT: Record<string, string> = { ACCEPTED: "Going", DECLINED: "Not going", TENTATIVE: "Maybe", "NEEDS-ACTION": "No answer", DELEGATED: "Delegated" };
@@ -193,7 +188,7 @@ export function CalendarApp({ navOpen, onCloseNav, onManage, showDay, onCompose 
     let start = new Date(d.getFullYear(), d.getMonth(), d.getDate(), 9);
     if (!allDay && cell.dataset.month === undefined) { const half = Math.floor(x.nativeEvent.offsetY / (HOUR / 2)); start = new Date(d.getFullYear(), d.getMonth(), d.getDate(), Math.floor(half / 2), (half % 2) * 30); }
     ctx(x, [
-      { label: allDay || cell.dataset.month !== undefined ? `New event on ${longDayFmt.format(d)}` : `New event at ${timeFmt.format(start)}`, icon: "plus", hint: "c", disabled: !writable.length, onClick: () => newAt(start, allDay) },
+      { label: allDay || cell.dataset.month !== undefined ? `New event on ${fmtLongDay(d)}` : `New event at ${fmtTime(start)}`, icon: "plus", hint: "c", disabled: !writable.length, onClick: () => newAt(start, allDay) },
       { label: "Go to today", icon: "calendar", hint: "t", onClick: () => setAnchor(sod(new Date())) },
     ]);
   };
@@ -299,15 +294,15 @@ function MiniMonth({ anchor, from, to, onPick }: { anchor: Date; from: Date; to:
   return (
     <div className="mini-month">
       <div className="mini-head">
-        <b>{monthFmt.format(month)}</b>
+        <b>{fmtMonth(month)}</b>
         <IconButton icon="left" label="Previous month" size={13} onClick={() => setMonth(new Date(month.getFullYear(), month.getMonth() - 1, 1))} />
         <IconButton icon="right" label="Next month" size={13} onClick={() => setMonth(new Date(month.getFullYear(), month.getMonth() + 1, 1))} />
       </div>
-      <div className="mini-grid" role="grid" aria-label={monthFmt.format(month)}>
-        {days.slice(0, 7).map((d) => <span key={`h${d.getDay()}`} className="mini-dow" aria-hidden="true">{weekdayFmt.format(d).slice(0, 2)}</span>)}
+      <div className="mini-grid" role="grid" aria-label={fmtMonth(month)}>
+        {days.slice(0, 7).map((d) => <span key={`h${d.getDay()}`} className="mini-dow" aria-hidden="true">{fmtWeekday(d).slice(0, 2)}</span>)}
         {days.map((d) => {
           const cls = ["mini-day", d.getMonth() !== month.getMonth() ? "out" : "", sameDay(d, today) ? "today" : "", d >= from && d < to ? "in" : "", sameDay(d, anchor) ? "on" : ""].join(" ");
-          return <button key={ymd(d)} className={cls} aria-label={longDayFmt.format(d)} onClick={() => onPick(d)}>{d.getDate()}</button>;
+          return <button key={ymd(d)} className={cls} aria-label={fmtLongDay(d)} onClick={() => onPick(d)}>{d.getDate()}</button>;
         })}
       </div>
     </div>
@@ -352,7 +347,7 @@ function TimeGrid({ days, events, selectedId, onOpen, onNew }: { days: Date[]; e
     <div className="tg">
       <div className="tg-head" style={cols}>
         <span />
-        {days.map((d) => <div key={ymd(d)} className={`tg-day${sameDay(d, now) ? " today" : ""}`}>{dayFmt.format(d)}</div>)}
+        {days.map((d) => <div key={ymd(d)} className={`tg-day${sameDay(d, now) ? " today" : ""}`}>{fmtDayShort(d)}</div>)}
       </div>
       <div className="tg-allday" style={cols}>
         <span className="tg-allday-label">All day</span>
@@ -364,7 +359,7 @@ function TimeGrid({ days, events, selectedId, onOpen, onNew }: { days: Date[]; e
       </div>
       <div className="tg-scroll" ref={scroller}>
         <div className="tg-body" style={{ ...cols, height: 24 * HOUR }}>
-          <div className="tg-hours">{Array.from({ length: 24 }, (_, h) => <span key={h} style={{ top: h * HOUR }}>{h ? `${pad(h)}:00` : ""}</span>)}</div>
+          <div className="tg-hours">{Array.from({ length: 24 }, (_, h) => <span key={h} style={{ top: h * HOUR }}>{h ? fmtHour(h) : ""}</span>)}</div>
           {days.map((d) => (
             <div key={ymd(d)} className="tg-col" data-day={ymd(d)} onClick={(ev) => {
               if (ev.target !== ev.currentTarget) return;
@@ -376,7 +371,7 @@ function TimeGrid({ days, events, selectedId, onOpen, onNew }: { days: Date[]; e
                   style={{ top: s.top, height: s.height, left: `calc(${(s.col / s.cols) * 100}% + 2px)`, width: `calc(${100 / s.cols}% - 4px)`, ["--ev" as any]: s.e.color || "var(--c-primary)" }}
                   data-ev={s.e.id} onClick={() => onOpen(s.e)}>
                   <b>{s.e.title}</b>
-                  {s.height >= 36 && <span>{timeFmt.format(startOf(s.e))}–{timeFmt.format(endOf(s.e))}{s.e.location ? ` · ${s.e.location}` : ""}</span>}
+                  {s.height >= 36 && <span>{fmtTimeRange(startOf(s.e), endOf(s.e))}{s.e.location ? ` · ${s.e.location}` : ""}</span>}
                 </button>
               ))}
               {sameDay(d, now) && <div className="tg-now" style={{ top: ((now.getHours() * 60 + now.getMinutes()) / 60) * HOUR }} />}
@@ -390,7 +385,7 @@ function TimeGrid({ days, events, selectedId, onOpen, onNew }: { days: Date[]; e
 function EventChip({ e, selected, onOpen, showTime }: { e: CalEvent; selected?: boolean; onOpen: (e: CalEvent) => void; showTime?: boolean }) {
   return (
     <button className={`ev-chip${e.allDay ? " allday" : ""}${selected ? " sel" : ""}`} style={{ ["--ev" as any]: e.color || "var(--c-primary)" }} data-ev={e.id} onClick={(x) => { x.stopPropagation(); onOpen(e); }} title={e.title}>
-      {showTime && !e.allDay && <span className="ev-time">{timeFmt.format(startOf(e))}</span>}
+      {showTime && !e.allDay && <span className="ev-time">{fmtTime(startOf(e))}</span>}
       <span className="ev-title">{e.title}</span>
     </button>
   );
@@ -402,7 +397,7 @@ function MonthGrid({ anchor, from, events, onOpen, onNew, onDay }: { anchor: Dat
   const days = Array.from({ length: 42 }, (_, i) => addDays(from, i));
   return (
     <div className="mg">
-      <div className="mg-head">{days.slice(0, 7).map((d) => <span key={d.getDay()}>{weekdayFmt.format(d)}</span>)}</div>
+      <div className="mg-head">{days.slice(0, 7).map((d) => <span key={d.getDay()}>{fmtWeekday(d)}</span>)}</div>
       <div className="mg-grid">
         {days.map((d) => {
           const list = events.filter((e) => startOf(e) < addDays(d, 1) && (endOf(e) > d || (+endOf(e) === +startOf(e) && sameDay(startOf(e), d))))
@@ -410,7 +405,7 @@ function MonthGrid({ anchor, from, events, onOpen, onNew, onDay }: { anchor: Dat
           const more = list.length - 3;
           return (
             <div key={ymd(d)} data-day={ymd(d)} data-month="" className={`mg-cell${d.getMonth() !== anchor.getMonth() ? " out" : ""}${sameDay(d, today) ? " today" : ""}`} onClick={(x) => { if (x.target === x.currentTarget) onNew(d); }}>
-              <button className="mg-date" aria-label={longDayFmt.format(d)} onClick={() => onDay(d)}>{d.getDate()}</button>
+              <button className="mg-date" aria-label={fmtLongDay(d)} onClick={() => onDay(d)}>{d.getDate()}</button>
               {list.slice(0, more > 0 ? 2 : 3).map((e) => <EventChip key={e.id} e={e} onOpen={onOpen} showTime />)}
               {more > 0 && <button className="mg-more" onClick={() => onDay(d)}>{more + 1} more</button>}
             </div>
@@ -431,10 +426,10 @@ function Agenda({ from, to, events, onOpen }: { from: Date; to: Date; events: Ca
     <div className="agenda">
       {groups.map((g) => (
         <section key={ymd(g.d)} className="agenda-day">
-          <h2 className={sameDay(g.d, new Date()) ? "today" : ""}>{longDayFmt.format(g.d)}</h2>
+          <h2 className={sameDay(g.d, new Date()) ? "today" : ""}>{fmtLongDay(g.d)}</h2>
           {g.list.map((e) => (
             <button key={e.id} className="agenda-row" data-ev={e.id} onClick={() => onOpen(e)}>
-              <span className="agenda-time">{e.allDay ? "All day" : `${timeFmt.format(startOf(e))}–${timeFmt.format(endOf(e))}`}</span>
+              <span className="agenda-time">{e.allDay ? "All day" : fmtTimeRange(startOf(e), endOf(e))}</span>
               <span className="cal-swatch" style={{ background: e.color || "var(--c-primary)" }} />
               <span className="agenda-title">{e.title}{e.location && <span className="hint"> · {e.location}</span>}</span>
               {e.recurring && <Icon name="refresh" size={13} />}
@@ -562,7 +557,7 @@ function EventEditor({ event, init, calendars, onClose, onSaved }: { event?: Cal
     let made: string | null = null;
     try {
       if (plan) {
-        const when = d.allDay ? longDayFmt.format(parseDay(d.startDate)) : `${longDayFmt.format(new Date(start))}, ${hm(new Date(start))}–${hm(new Date(end))}`;
+        const when = d.allDay ? fmtLongDay(parseDay(d.startDate)) : `${fmtLongDay(new Date(start))}, ${fmtTimeRange(new Date(start), new Date(end))}`;
         const r = await api<{ token: string; url: string }>("/nextcloud/talk/meeting", { method: "POST", body: JSON.stringify({
           name, public: plan.public, password: plan.public ? plan.password ?? "" : "", lobby: plan.lobby && !d.allDay, start: startUnix, end: endUnix, description: `${name}: ${when}`,
         }) });

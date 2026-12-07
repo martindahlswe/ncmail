@@ -4,6 +4,7 @@ import { Icon } from "./icons.tsx";
 import { useToast } from "./ui.tsx";
 import { openTalk, talkLinkIn } from "./talk.ts";
 import { useNc } from "./nc.ts";
+import { fmtFullDate, fmtWith } from "./format.ts";
 
 interface Invite {
   method: string; summary: string; start: string; end: string; allDay: boolean; location: string; status: string;
@@ -18,7 +19,7 @@ function when(i: Invite) {
     const zoned = s.match(/^(.*?)(?: (.+))?$/)!;
     const d = new Date(zoned[1]!);
     if (isNaN(+d)) return s;
-    return day ? d.toLocaleDateString([], { dateStyle: "full" }) : d.toLocaleString([], { dateStyle: "medium", timeStyle: "short", ...(zoned[2] && !zoned[1]!.endsWith("Z") ? { timeZone: "UTC" } : {}) }) + (zoned[2] ? ` (${zoned[2]})` : "");
+    return day ? fmtFullDate(d) : fmtWith(d, { day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit", ...(zoned[2] && !zoned[1]!.endsWith("Z") ? { timeZone: "UTC" } : {}) }) + (zoned[2] ? ` (${zoned[2]})` : "");
   };
   return i.end && i.end !== i.start ? `${f(i.start)} to ${f(i.end)}` : f(i.start);
 }

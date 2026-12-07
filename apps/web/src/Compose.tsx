@@ -13,6 +13,7 @@ import { NcFilePicker, PickTime } from "./modals.tsx";
 import { Menu } from "./ui.tsx";
 import { getPref } from "./prefs.ts";
 import { MESSAGE_PICTURES } from "./pictures.ts";
+import { fmtTime } from "./format.ts";
 
 export interface ComposeInit {
   accountId?: string; identityId?: string; to?: string; cc?: string; bcc?: string; subject?: string; body?: string;
@@ -153,7 +154,7 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
         const r = await postDraft(l, draftUid.current);
         draftUid.current = r.uid ?? undefined;
         draftAccount.current = l.sender.account.id;
-        setStatus(`Draft saved ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`);
+        setStatus(`Draft saved ${fmtTime(new Date())}`);
         onChanged(); refresh();
       } catch (e: any) {
         dirty.current = true;

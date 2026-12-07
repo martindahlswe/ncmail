@@ -4,6 +4,7 @@ import { Icon } from "./icons.tsx";
 import { EmptyState, IconButton, useDialog, useToast, isTyping, type MenuItem } from "./ui.tsx";
 import { useContextMenu } from "./ContextMenu.tsx";
 import "./contacts.css";
+import { fmtLongDate } from "./format.ts";
 
 /**
  * Contacts: the people in the address books connected under Settings > Calendars and contacts (Nextcloud or any CardDAV
@@ -25,12 +26,10 @@ type Fields = Omit<Card, "id" | "bookId" | "readOnly" | "etag" | "uid" | "photo"
 const TYPE_TEXT: Record<string, string> = { home: "Home", work: "Work", mobile: "Mobile", other: "Other", fax: "Fax", pager: "Pager", main: "Main", iphone: "iPhone" };
 const typeText = (t: string) => TYPE_TEXT[t] ?? (t ? t[0]!.toUpperCase() + t.slice(1) : "");
 const EMAIL_TYPES = ["", "home", "work", "other"], PHONE_TYPES = ["", "mobile", "home", "work", "main", "fax", "other"], PLACE_TYPES = ["", "home", "work", "other"];
-const bdayFmt = new Intl.DateTimeFormat([], { day: "numeric", month: "long", year: "numeric" });
-const bdayNoYearFmt = new Intl.DateTimeFormat([], { day: "numeric", month: "long" });
 function birthdayText(b: string): string {
-  if (/^--\d{2}-\d{2}$/.test(b)) return bdayNoYearFmt.format(new Date(2000, Number(b.slice(2, 4)) - 1, Number(b.slice(5, 7))));
+  if (/^--\d{2}-\d{2}$/.test(b)) return fmtLongDate(new Date(2000, Number(b.slice(2, 4)) - 1, Number(b.slice(5, 7))), false);
   const m = b.match(/^(\d{4})-(\d{2})-(\d{2})$/);
-  return m ? bdayFmt.format(new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]))) : b;
+  return m ? fmtLongDate(new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]))) : b;
 }
 /** The letter a contact is filed under (accents folded, so Ö is not after Z on its own unless the language says so). */
 const letterOf = (name: string) => { const c = name.trim().charAt(0).toLocaleUpperCase(); return /\p{L}/u.test(c) ? c : "#"; };

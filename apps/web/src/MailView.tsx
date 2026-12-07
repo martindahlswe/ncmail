@@ -20,6 +20,7 @@ import { PickTime, SourceModal } from "./modals.tsx";
 import { timeMenu, whenLabel } from "./schedule.tsx";
 import { refreshLabels, useLabels, type Label } from "./labels.ts";
 import type { ComposeInit } from "./Compose.tsx";
+import { fmtShortDate, fmtTime } from "./format.ts";
 
 const PAGE = 50;
 const LATER_PAGE = 150;
@@ -95,6 +96,7 @@ const MessageRow = memo(function MessageRow({ m, index, rowKey, start, height, m
   m: MessageItem; index: number; rowKey: string; start: number; height: number; many: boolean; isChecked: boolean; anyChecked: boolean; ctx: boolean; active: boolean;
   showFolder: boolean; showAccount: boolean; allLabels: Label[]; fns: RowFns;
 }) {
+  usePref("dateStyle"); // the date column follows the setting
   const who = many ? (m.names ?? []).slice(0, 3).join(", ") : m.fromName || m.fromAddr;
   return (
     <div className={`msg-row${isChecked ? " checked" : ""}${anyChecked ? " any" : ""}${ctx ? " ctx-target" : ""}`} onContextMenu={(e) => fns.context(e, m, rowKey)}
@@ -195,7 +197,7 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
   // cut off from the mail server: say so, with when the copy was made, instead of "syncing…"
   const reach = useReach(folder.accountId, accounts.map((a) => a.id));
   const pending = usePendingChanges();
-  const asOf = folder.lastSyncedAt ? new Date(folder.lastSyncedAt).toLocaleString([], new Date(folder.lastSyncedAt).toDateString() === new Date().toDateString() ? { hour: "2-digit", minute: "2-digit" } : { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "";
+  const asOf = folder.lastSyncedAt ? (new Date(folder.lastSyncedAt).toDateString() === new Date().toDateString() ? fmtTime(new Date(folder.lastSyncedAt)) : `${fmtShortDate(new Date(folder.lastSyncedAt))} ${fmtTime(new Date(folder.lastSyncedAt))}`) : "";
   const scroller = useRef<HTMLDivElement>(null);
   const gen = useRef(0); // guards against stale responses after switching folder/filter
 
