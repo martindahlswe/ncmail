@@ -11,6 +11,7 @@ import { FolderTree } from "./FolderTree.tsx";
 import { SearchBox, type SearchHandle } from "./SearchBox.tsx";
 import { Icon } from "./icons.tsx";
 import { IconButton, isTyping, Skeleton, useDialog, useToast } from "./ui.tsx";
+import { confirmDiscard } from "./settingsKit.tsx";
 import { runLastUndo } from "./undoStack.ts";
 import { usePref } from "./prefs.ts";
 import { Resizer } from "./Resizer.tsx";
@@ -419,12 +420,14 @@ function MailApp() {
   };
 
   // ---- keyboard shortcuts that work everywhere (list and message ones live in MailView / Reader) ----
+  // leaving Settings with unsaved edits asks first (Esc, the backdrop, the close button)
+  const closeSettings = useCallback(async () => { if (await confirmDiscard(dialog)) setView("mail"); }, [dialog]);
   useEffect(() => {
     if (view !== "settings") return;
-    const h = (e: KeyboardEvent) => { if (e.key === "Escape" && !e.defaultPrevented) setView("mail"); };
+    const h = (e: KeyboardEvent) => { if (e.key === "Escape" && !e.defaultPrevented) closeSettings(); };
     window.addEventListener("keydown", h);
     return () => window.removeEventListener("keydown", h);
-  }, [view]);
+  }, [view, closeSettings]);
   const goPending = useRef(false);
   const goTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => {
@@ -540,9 +543,9 @@ function MailApp() {
       </div>
       )}
       {view === "settings" && (
-        <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && setView("mail")}>
+        <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && closeSettings()}>
           <div className="modal settings-modal" role="dialog" aria-label="Settings">
-            <button className="btn icon sm ghost settings-close" aria-label="Close settings" title="Close (Esc)" onClick={() => setView("mail")}><Icon name="x" size={18} /></button>
+            <IconButton icon="x" label="Close settings" hint="Esc" size={18} className="settings-close" onClick={closeSettings} />
             <Suspense fallback={<div className="settings"><p className="hint" style={{ padding: 24 }}>Loading…</p></div>}>
               <Settings accounts={accounts} page={settingsPage} onPage={setSettingsPage} onChanged={loadAccounts}
                 onAdded={(a) => { setAccountId(a.id); setView("mail"); loadAccounts(); }}
