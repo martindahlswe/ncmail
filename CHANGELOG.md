@@ -6,6 +6,64 @@ All notable changes to NCMail are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.9.2] - 2026-12-07
+
+### Added
+- **Search in Calendar**: "Search events" in the header finds events on screen by title, place or notes. Esc clears it.
+- Events with a Talk meeting show a small camera, and events you answered "Maybe" to have a dashed outline.
+- **Dates and times** setting under Settings › Appearance and keyboard: as your browser shows them, a 24-hour clock with the day first, or a 12-hour clock with the month first.
+- Leaving Settings, or going to another settings page, with unsaved changes asks whether to discard them first.
+- The theme picker works with the arrow keys, and the Automatic, macOS, KDE and GNOME tiles show both their light and their dark look.
+
+### Changed
+- The header names the view you are in (Mail, Calendar or Contacts), and every view has its search and Refresh in the same place in the header.
+- A Talk meeting shows as a card in the event's Location, with Copy link and Remove meeting. Who can join, the password and the lobby are plain fields, and the password row has Copy, New password and Remove buttons.
+- The meeting's link and password are no longer shown in Notes. They are still added to the event and the invitation when you save, and older events are read as before.
+- Removing a meeting and deleting an event ask the same question: keep the Talk conversation or delete it. Cancel does nothing.
+- The event panel has a Talk meeting section with Join meeting, the password, the lobby time and who can join. People are counted as shown, and you show as "You".
+- Contacts: "Write to <name>", "Edit" and "Delete…" use the same words in the menu and on the card. "New contact" stays visible (disabled) when no address book can be written to.
+- **Deleting forever is asked the same way everywhere**: one question for a message, a selection or a conversation in Trash, and "Delete forever" is the word for it (folders included).
+- "Delete all junk" is now **"Move all junk to Trash"**, says how many moved and has Undo.
+- The read/unread button in a message switches between "Mark as read" and "Mark as unread"; `u` and `Shift I` keep the message open, like the button.
+- Snooze is the same list of times everywhere, the phone's More menu included; the times show as plain text, not as keys.
+- Moves from the sidebar are worded like moves from the list ("Archived 3 messages", "Moved 1 message to Clients/Acme"), and toasts count what they did ("Snoozed 2 messages until …").
+- Naming a saved search asks in a dialog; the label or saved search being shown is marked in the sidebar, and `label:` is in the search tips.
+- Settings are named the same way in every hint: "Settings › Work › Encryption".
+- Shortcut hints are written as in the keyboard help ("⌘ Enter", "Ctrl S", "Shift I"); the toolbar's Snooze and Move to show theirs too.
+- Empty and loading lists and messages use the same empty and loading look as the rest of the app.
+- "Save to Nextcloud…" and "Attach files" are proper buttons that can be reached with the keyboard.
+- Settings save the same way everywhere: forms with several fields (filters, invitations, account and servers, sender addresses and signatures) keep your changes in a bar with Discard and Save; a single switch, list or colour saves at once with a short "Saved".
+- Removing or switching off something in Settings (labels, saved searches, sender addresses, keys, filters, invitations, the text index, an account) always asks first, and the buttons that ask end in "…".
+- Errors in Settings show in the card they belong to; successes as a short message.
+- More consistent settings pages: one heading style, hints below their fields, "(optional)" after optional fields, "User name" everywhere, the same order of security choices, and the same add buttons and fold-outs.
+- **Readable text on the accent colour in every theme**: primary buttons, switches and badges in Dark, Indigo, Onyx and KDE use dark text on their light accent; with the desktop app's system accent, macOS, KDE and GNOME pick white or dark text from how light the accent is.
+- KDE draws the main button (New message, Send, Join meeting) filled with the accent, like the other themes, and Send's arrow matches it.
+- Menus and right-click menus follow the macOS and KDE looks; the entry under the pointer and the one reached with the arrow keys look the same.
+- The keyboard focus is a solid ring, and field edges and switches that are off stand out more.
+- A question that deletes or removes something has a red button and starts on Cancel.
+- Success messages at the bottom of the window have their own colour; messages stay while the pointer or the focus is on them, and longer when they offer Undo.
+- Keyboard help lists the message actions in the order of the toolbar.
+
+### Fixed
+- Week and day views open with the 07:00 label fully visible, and event times are never cut off.
+- Event times are easier to read on dark themes.
+- Closing the event or contact editor with the close button no longer saves it, and removing a row in the contact editor no longer submits the form.
+- The contact editor asks before throwing away changes when you press Esc or click outside it.
+- Deleting a saved search could not be undone and failed silently; it now says so, with Undo.
+- A message that could not be sent offered "Dismiss" next to the toast's own Dismiss, but deleted the message: it is now "Discard…" and asks first.
+- The composer's trash button deleted a saved draft without asking.
+- Pressing `c` without a mail account opened an empty composer.
+- Label chips in a light colour had unreadable white text.
+- Failing to mark or star a message now says why.
+- The password of a calendar server was shown in clear text while you typed a new one.
+- Some failures in Settings (removing a key, stopping invitations, switching off filters) went unnoticed.
+- Error messages at the bottom of the window were hard to read in dark themes, and screen readers now announce them at once.
+- Coloured status labels (Valid, Connected, Needs reconnecting) were too faint in some themes.
+- In Automatic, dropdown lists and date pickers stayed light when the system was dark.
+- Menus opened from a button can be used with the arrow keys, Home and End, and submenus of right-click menus from the keyboard; entries that are on or off say so to screen readers.
+- Questions are announced with their title and text, and a password asked for in a question is hidden.
+- The button to remove a saved search can be seen when it has the keyboard focus.
+
 ## [0.9.1] - 2026-12-07
 
 ### Added
@@ -553,7 +611,8 @@ into `custom_apps/`). The app supports Nextcloud 33, 34 and 35. See [docs/deploy
 - Shared folders follow the mail server's own permissions, which servers cache briefly, so a change can take a few
   minutes to show.
 
-[Unreleased]: https://github.com/martindahlswe/ncmail/compare/v0.9.1...HEAD
+[Unreleased]: https://github.com/martindahlswe/ncmail/compare/v0.9.2...HEAD
+[0.9.2]: https://github.com/martindahlswe/ncmail/compare/v0.9.1...v0.9.2
 [0.9.1]: https://github.com/martindahlswe/ncmail/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/martindahlswe/ncmail/compare/v0.8.5...v0.9.0
 [0.8.5]: https://github.com/martindahlswe/ncmail/compare/v0.8.4...v0.8.5
