@@ -6,6 +6,17 @@ All notable changes to NCMail are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.9.3] - 2026-12-07
+
+### Changed
+- **Contacts in the macOS theme** looks like Mail there: Mac font sizes, rounded rows with a solid accent-coloured selection, hairline dividers, a quiet "Choose a contact" hint, a Mac-style contact card, and smaller address book checkboxes that line up with "All contacts". In the desktop app's native Mac window the contact list and card are solid, with only the sidebar translucent.
+
+### Fixed
+- Contacts in a narrow window: with no contact chosen, the list has the whole height instead of sharing it with "Choose a contact".
+
+### Security
+- Updated minimatch to 11.0.10 (used by the web build's file server) for a low-severity cache issue in its shared matcher.
+
 ## [0.9.2] - 2026-12-07
 
 ### Added
@@ -611,7 +622,8 @@ into `custom_apps/`). The app supports Nextcloud 33, 34 and 35. See [docs/deploy
 - Shared folders follow the mail server's own permissions, which servers cache briefly, so a change can take a few
   minutes to show.
 
-[Unreleased]: https://github.com/martindahlswe/ncmail/compare/v0.9.2...HEAD
+[Unreleased]: https://github.com/martindahlswe/ncmail/compare/v0.9.3...HEAD
+[0.9.3]: https://github.com/martindahlswe/ncmail/compare/v0.9.2...v0.9.3
 [0.9.2]: https://github.com/martindahlswe/ncmail/compare/v0.9.1...v0.9.2
 [0.9.1]: https://github.com/martindahlswe/ncmail/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/martindahlswe/ncmail/compare/v0.8.5...v0.9.0
