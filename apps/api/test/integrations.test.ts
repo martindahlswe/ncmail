@@ -12,7 +12,12 @@ let acctId = "", msgId = "", ncUrl = "";
 let talk = true;
 const objects = new Map<string, string>();
 const chats: { token: string; message: string }[] = [];
-const created: { roomType: number; roomName: string }[] = [];
+const created: Record<string, unknown>[] = [];
+/** Talk's conversations in the mock, by token, and what the mock Talk can do */
+const rooms = new Map<string, any>();
+const calls: string[] = [];
+let talkFeatures = ["chat-v2"], talkConfig: Record<string, unknown> = {}, policy = "";
+let failLobby = false;
 
 const call = async (path: string, o: { method?: string; body?: unknown } = {}) => {
   const r = await fetch(`${api.url}/api${path}`, { method: o.method ?? (o.body !== undefined ? "POST" : "GET"), headers: o.body !== undefined ? { "content-type": "application/json" } : undefined, body: o.body !== undefined ? JSON.stringify(o.body) : undefined });
@@ -33,11 +38,33 @@ beforeAll(async () => {
       const send = (code: number, b = "", h: Record<string, string> = { "content-type": "application/json" }) => res.writeHead(code, h).end(b);
       if (!authOk(req.headers.authorization)) return send(401);
       if (url === "/ocs/v2.php/cloud/user") return send(200, json({ id: NC.user }));
-      if (url === "/ocs/v1.php/cloud/capabilities") return send(200, json({ capabilities: { core: {}, ...(talk ? { spreed: { features: ["chat-v2"] } } : {}) } }));
+      if (url === "/ocs/v1.php/cloud/capabilities") return send(200, json({ capabilities: { core: {}, ...(talk ? { spreed: { features: talkFeatures, config: { conversations: talkConfig } } } : {}) } }));
       if (url === "/remote.php/dav/calendars/tester/" && req.method === "PROPFIND")
         return send(207, `<?xml version="1.0"?><d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:response><d:href>/remote.php/dav/calendars/tester/</d:href><d:propstat><d:status>HTTP/1.1 200 OK</d:status><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop></d:propstat></d:response>${cal("/remote.php/dav/calendars/tester/personal/", "Personal", ["VEVENT"])}${cal("/remote.php/dav/calendars/tester/tasks/", "Tasks", ["VTODO"])}</d:multistatus>`, { "content-type": "application/xml" });
       if (url.startsWith("/remote.php/dav/calendars/tester/") && req.method === "PUT") { objects.set(url, body); return send(201, ""); }
-      if (url === "/ocs/v2.php/apps/spreed/api/v4/room" && req.method === "POST") { created.push(JSON.parse(body)); return send(201, json({ token: "meet42", displayName: JSON.parse(body).roomName, type: 3 })); }
+      if (url === "/ocs/v2.php/apps/spreed/api/v4/room" && req.method === "POST") {
+        const b = JSON.parse(body); created.push(b);
+        if (b.password && policy) return send(400, JSON.stringify({ ocs: { meta: { status: "failure", statuscode: 400 }, data: { message: policy } } }));
+        const token = `meet${42 + rooms.size}`;
+        rooms.set(token, { token, displayName: b.roomName, type: b.roomType, hasPassword: !!b.password, lobbyState: 0, lobbyTimer: 0, participantType: 1, canDeleteConversation: true, objectType: b.objectType ?? "" });
+        return send(201, json(rooms.get(token)));
+      }
+      const room = url.match(/^\/ocs\/v2\.php\/apps\/spreed\/api\/v4\/room\/(\w+)(\/.*)?$/);
+      if (room) {
+        const r = rooms.get(room[1]!), sub = room[2] ?? "", b = body ? JSON.parse(body) : {};
+        if (!r) return send(404, JSON.stringify({ ocs: { meta: { status: "failure", statuscode: 404 }, data: [] } }));
+        calls.push(`${req.method} ${sub || "/"} ${body}`);
+        if (req.method === "GET" && !sub) return send(200, json(r));
+        if (req.method === "DELETE" && !sub) { rooms.delete(r.token); return send(200, json([])); }
+        if (req.method === "PUT" && !sub) { r.displayName = b.roomName; return send(200, json([])); }
+        if (sub === "/public") { r.type = req.method === "POST" ? 3 : 2; return send(200, json([])); }
+        if (sub === "/password") {
+          if (policy && b.password) return send(400, JSON.stringify({ ocs: { meta: { status: "failure", statuscode: 400 }, data: { message: policy } } }));
+          r.hasPassword = !!b.password; return send(200, json([]));
+        }
+        if (sub === "/webinar/lobby") { if (failLobby) return send(500, ""); r.lobbyState = b.state; r.lobbyTimer = b.timer ?? 0; return send(200, json([])); }
+        if (sub === "/description") { r.description = b.description; return send(200, json([])); }
+      }
       if (url === "/ocs/v2.php/apps/spreed/api/v4/room") return send(200, json([
         { token: "abc123", displayName: "Team", type: 2, readOnly: 0, lastActivity: 2 },
         { token: "ro999", displayName: "Announcements", type: 2, readOnly: 1, lastActivity: 3 },
@@ -65,13 +92,16 @@ afterAll(async () => { await call(`/accounts/${acctId}`, { method: "DELETE" }).c
 
 describe("Nextcloud apps", () => {
   it("offers nothing until Nextcloud is connected", async () => {
-    expect((await call("/nextcloud/integrations")).data).toEqual({ connected: false, tasks: false, calendar: false, talk: false });
+    expect((await call("/nextcloud/integrations")).data).toEqual({ connected: false, tasks: false, calendar: false, talk: false, talkOptions: null });
     expect((await call(`/messages/${msgId}/task`, { body: { list: `${ncUrl}/remote.php/dav/calendars/tester/tasks/`, title: "x" } })).status).toBe(400);
   });
 
   it("offers what that Nextcloud has: task lists, calendars, Talk", async () => {
     expect((await call("/nextcloud/connect-password", { body: { username: NC.user, password: NC.app } })).status).toBe(200);
-    expect((await call("/nextcloud/integrations")).data).toEqual({ connected: true, tasks: true, calendar: true, talk: true });
+    expect((await call("/nextcloud/integrations")).data).toEqual({
+      connected: true, tasks: true, calendar: true, talk: true,
+      talkOptions: { forcePasswords: false, createWithPassword: false, lobby: false, eventRooms: false, description: 0 },
+    });
     expect((await call("/nextcloud/calendars?kind=tasks")).data.map((c: any) => c.name)).toEqual(["Tasks"]);
     expect((await call("/nextcloud/calendars?kind=events")).data.map((c: any) => c.name)).toEqual(["Personal"]);
     // only conversations you can write to (not read-only, not the bot)
@@ -83,9 +113,72 @@ describe("Nextcloud apps", () => {
 
   it("makes a public Talk conversation for a meeting", async () => {
     const r = await call("/nextcloud/talk/meeting", { body: { name: "Budget meeting" } });
-    expect(r.data).toEqual({ token: "meet42", name: "Budget meeting", url: `${ncUrl}/call/meet42` });
+    expect(r.data).toEqual({ token: expect.stringMatching(/^meet\d+$/), name: "Budget meeting", url: `${ncUrl}/call/${r.data.token}`, public: true, hasPassword: false, lobby: false });
     expect(created.at(-1)).toEqual({ roomType: 3, roomName: "Budget meeting" });
     expect((await call("/nextcloud/talk/meeting", { body: { name: " " } })).status).toBe(400);
+    // only the people added in Talk: a group conversation, never a password
+    await call("/nextcloud/talk/meeting", { body: { name: "Board", public: false, password: "ignored-1A" } });
+    expect(created.at(-1)).toEqual({ roomType: 2, roomName: "Board" });
+  });
+
+  it("reports what this Talk can do for meetings", async () => {
+    talkFeatures = ["chat-v2", "conversation-creation-password", "webinary-lobby", "dashboard-event-rooms", "room-description"];
+    talkConfig = { "force-passwords": true, "description-length": 20 };
+    expect((await call("/nextcloud/integrations")).data.talkOptions).toEqual({ forcePasswords: true, createWithPassword: true, lobby: true, eventRooms: true, description: 20 });
+  });
+
+  it("sets password, lobby, event and description on a new meeting", async () => {
+    // a Talk that forces passwords: none given is refused before anything is made
+    const before = created.length;
+    expect(await call("/nextcloud/talk/meeting", { body: { name: "Open", public: true } })).toMatchObject({ status: 400, data: { error: expect.stringMatching(/needs a password/) } });
+    expect(created.length).toBe(before);
+    const r = await call("/nextcloud/talk/meeting", { body: { name: "Planning", password: "Abc-def-ghi-123", lobby: true, start: 1_800_000_000, end: 1_800_003_600, description: "Planning on 15 January at 10:00" } });
+    expect(r.data).toMatchObject({ public: true, hasPassword: true, lobby: true });
+    expect(created.at(-1)).toEqual({ roomType: 3, roomName: "Planning", password: "Abc-def-ghi-123", objectType: "event", objectId: "1800000000#1800003600" });
+    const room = rooms.get(r.data.token);
+    expect(room).toMatchObject({ lobbyState: 1, lobbyTimer: 1_800_000_000, description: "Planning on 15 Janua" }); // cut to Talk's length
+  });
+
+  it("passes Talk's own password policy message on", async () => {
+    policy = "Password needs to be at least 20 characters long";
+    expect(await call("/nextcloud/talk/meeting", { body: { name: "Short", password: "Abc-123" } })).toEqual({ status: 400, data: expect.objectContaining({ error: policy }) });
+    // an older Talk sets the password after making the conversation: refused, the conversation goes again
+    talkFeatures = ["chat-v2", "webinary-lobby"];
+    const n = rooms.size;
+    expect((await call("/nextcloud/talk/meeting", { body: { name: "Short", password: "Abc-123" } })).data.error).toBe(policy);
+    expect(rooms.size).toBe(n);
+    policy = "";
+    failLobby = true;
+    expect((await call("/nextcloud/talk/meeting", { body: { name: "Lobby", password: "Abc-def-ghi-123", lobby: true, start: 1_800_000_000 } })).status).toBe(502);
+    expect(rooms.size).toBe(n);
+    failLobby = false;
+    talkConfig = {};
+  });
+
+  it("reads, changes and deletes a meeting", async () => {
+    const { token } = (await call("/nextcloud/talk/meeting", { body: { name: "Weekly", password: "Abc-def-ghi-123" } })).data;
+    expect((await call(`/nextcloud/talk/meeting/${token}`)).data).toEqual({
+      token, name: "Weekly", url: `${ncUrl}/call/${token}`, public: true, hasPassword: true, lobby: false, lobbyTimer: 0, canModerate: true, canDelete: true, eventRoom: false,
+    });
+    let r = await call(`/nextcloud/talk/meeting/${token}`, { method: "PATCH", body: { name: "Weekly sync", lobby: true, start: 1_800_000_000 } });
+    expect(r.data).toMatchObject({ name: "Weekly sync", lobby: true, lobbyTimer: 1_800_000_000 });
+    r = await call(`/nextcloud/talk/meeting/${token}`, { method: "PATCH", body: { start: 1_800_007_200 } }); // the event moved
+    expect(r.data.lobbyTimer).toBe(1_800_007_200);
+    r = await call(`/nextcloud/talk/meeting/${token}`, { method: "PATCH", body: { password: "" } });
+    expect(r.data.hasPassword).toBe(false);
+    r = await call(`/nextcloud/talk/meeting/${token}`, { method: "PATCH", body: { public: false, lobby: false } });
+    expect(r.data).toMatchObject({ public: false, lobby: false });
+    // someone else's: you may not change it or delete it
+    rooms.get(token).participantType = 3; rooms.get(token).canDeleteConversation = false;
+    expect((await call(`/nextcloud/talk/meeting/${token}`, { method: "PATCH", body: { name: "Mine now" } })).status).toBe(403);
+    expect((await call(`/nextcloud/talk/meeting/${token}`, { method: "DELETE" })).status).toBe(403);
+    expect(rooms.get(token).displayName).toBe("Weekly sync");
+    rooms.get(token).participantType = 1; rooms.get(token).canDeleteConversation = true;
+    expect((await call(`/nextcloud/talk/meeting/${token}`, { method: "DELETE" })).data).toEqual({ ok: true });
+    expect(rooms.has(token)).toBe(false);
+    expect((await call(`/nextcloud/talk/meeting/${token}`)).status).toBe(404);
+    expect((await call("/nextcloud/talk/meeting/..%2Fx")).status).toBe(400);
+    talkFeatures = ["chat-v2"];
   });
 
   it("turns a message into a task with a link back to it", async () => {

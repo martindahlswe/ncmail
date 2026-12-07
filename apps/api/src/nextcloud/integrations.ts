@@ -23,9 +23,37 @@ async function ocs(l: NcLink, method: string, path: string, body?: unknown) {
     ...(body ? { body: JSON.stringify(body) } : {}),
   });
   const j: any = await r.json().catch(() => null);
-  if (!r.ok) throw httpError(502, j?.ocs?.meta?.message || `Nextcloud answered ${r.status}`);
+  if (!r.ok) {
+    // Talk says what was wrong in data.message (a password its policy refuses, say): pass that on, and a refusal stays a refusal
+    const said = typeof j?.ocs?.data?.message === "string" && j.ocs.data.message ? j.ocs.data.message : j?.ocs?.meta?.message;
+    throw httpError([400, 403, 404].includes(r.status) ? r.status : 502, said || `Nextcloud answered ${r.status}`);
+  }
   return j?.ocs?.data;
 }
+
+// ---- Talk meetings ----
+const TALK = "/ocs/v2.php/apps/spreed/api/v4";
+const roomToken = z.string().regex(/^[a-z0-9]{4,64}$/i);
+/** What this Talk can do for a meeting, from its capabilities (Talk 21 and later have most of it). */
+export function talkOptions(caps: any) {
+  const s = caps?.capabilities?.spreed;
+  if (!s) return null;
+  const f: string[] = Array.isArray(s.features) ? s.features : [];
+  const c = s.config?.conversations ?? {};
+  return {
+    forcePasswords: c["force-passwords"] === true,
+    createWithPassword: f.includes("conversation-creation-password"),
+    lobby: f.includes("webinary-lobby"),
+    eventRooms: f.includes("dashboard-event-rooms"),
+    description: f.includes("room-description") ? Math.max(0, Number(c["description-length"]) || 500) : 0,
+  };
+}
+const capsOf = (l: NcLink) => ocs(l, "GET", "/ocs/v1.php/cloud/capabilities").catch(() => null);
+const meetingOf = (l: NcLink, r: any) => ({
+  token: String(r.token), name: String(r.displayName ?? r.name ?? r.token), url: `${base(l)}/call/${r.token}`,
+  public: r.type === 3, hasPassword: !!r.hasPassword, lobby: r.lobbyState === 1, lobbyTimer: Number(r.lobbyTimer) || 0,
+  canModerate: r.participantType === 1 || r.participantType === 2, canDelete: !!r.canDeleteConversation, eventRoom: r.objectType === "event",
+});
 
 // ---- iCalendar ----
 const esc = escText;
@@ -62,13 +90,13 @@ export async function integrationRoutes(app: FastifyInstance) {
   // What this Nextcloud offers (checked once per visit by the web app)
   app.get("/api/nextcloud/integrations", async (req) => {
     const l = await getNcLink(req.owner);
-    if (!l) return { connected: false, tasks: false, calendar: false, talk: false };
+    if (!l) return { connected: false, tasks: false, calendar: false, talk: false, talkOptions: null };
     const [caps, events, tasks] = await Promise.all([
       ocs(l, "GET", "/ocs/v1.php/cloud/capabilities").catch(() => null),
       discoverCalendars(cfgOf(l), "VEVENT").catch(() => []),
       discoverCalendars(cfgOf(l), "VTODO").catch(() => []),
     ]);
-    return { connected: true, tasks: tasks.length > 0, calendar: events.length > 0, talk: !!caps?.capabilities?.spreed };
+    return { connected: true, tasks: tasks.length > 0, calendar: events.length > 0, talk: !!caps?.capabilities?.spreed, talkOptions: talkOptions(caps) };
   });
 
   app.get<{ Querystring: { kind?: string } }>("/api/nextcloud/calendars", async (req) => {
@@ -86,15 +114,78 @@ export async function integrationRoutes(app: FastifyInstance) {
       .map((r: any) => ({ token: String(r.token), name: String(r.displayName ?? r.name ?? r.token) }));
   });
 
-  // A new Talk conversation for a meeting (an event's "Add Talk meeting"): public, so guests without an account can join from its
-  // link, as Nextcloud Calendar's own "Add Talk conversation" makes it. The link goes in the event; the conversation is the user's.
+  // A new Talk conversation for a meeting (an event's "Add Talk meeting"). Public lets guests without an account join from its link,
+  // as Nextcloud Calendar's own "Add Talk conversation" does; a group conversation is only for the people added to it in Talk.
+  // Password, lobby and description are set right after it is made where Talk cannot take them at once; if one of those fails,
+  // the conversation goes again, so a failed meeting leaves nothing behind.
   app.post("/api/nextcloud/talk/meeting", async (req) => {
-    const b = z.object({ name: z.string().trim().min(1).max(255) }).parse(req.body);
+    const unix = z.number().int().positive();
+    const b = z.object({
+      name: z.string().trim().min(1).max(255), public: z.boolean().default(true), password: z.string().max(200).default(""),
+      lobby: z.boolean().default(false), start: unix.optional(), end: unix.optional(), description: z.string().max(2000).default(""),
+    }).parse(req.body);
     const l = await requireNcLink(req.owner);
-    const room: any = await ocs(l, "POST", "/ocs/v2.php/apps/spreed/api/v4/room", { roomType: 3, roomName: b.name });
+    const o = talkOptions(await capsOf(l));
+    const password = b.public ? b.password : "";
+    if (o?.forcePasswords && b.public && !password) throw httpError(400, "This Nextcloud needs a password on conversations anyone with the link can join.");
+    if (b.lobby && b.start === undefined) throw httpError(400, "The lobby needs the meeting's start.");
+    const event = !!o?.eventRooms && b.start !== undefined && b.end !== undefined && b.end > b.start;
+    const room: any = await ocs(l, "POST", `${TALK}/room`, {
+      roomType: b.public ? 3 : 2, roomName: b.name,
+      ...(password && o?.createWithPassword ? { password } : {}),
+      ...(event ? { objectType: "event", objectId: `${b.start}#${b.end}` } : {}),
+    });
     const token = String(room?.token ?? "");
-    if (!/^[a-z0-9]{4,64}$/i.test(token)) throw httpError(502, "Nextcloud Talk did not make the conversation.");
-    return { token, name: String(room.displayName ?? b.name), url: `${base(l)}/call/${token}` };
+    if (!roomToken.safeParse(token).success) throw httpError(502, "Nextcloud Talk did not make the conversation.");
+    const at = `${TALK}/room/${token}`;
+    try {
+      if (password && !o?.createWithPassword) await ocs(l, "PUT", `${at}/password`, { password });
+      if (b.lobby && o?.lobby) await ocs(l, "PUT", `${at}/webinar/lobby`, { state: 1, timer: b.start });
+    } catch (e) {
+      await ocs(l, "DELETE", at).catch(() => {});
+      throw e;
+    }
+    // the description only helps; a Talk that refuses it still has the meeting
+    if (b.description.trim() && o?.description) await ocs(l, "PUT", `${at}/description`, { description: b.description.trim().slice(0, o.description) }).catch(() => {});
+    return { token, name: String(room.displayName ?? b.name), url: `${base(l)}/call/${token}`, public: b.public, hasPassword: !!password, lobby: b.lobby && !!o?.lobby };
+  });
+
+  // A meeting's settings as Talk has them, for the event editor and panel (Talk never gives a password back, only whether there is one)
+  app.get<{ Params: { token: string } }>("/api/nextcloud/talk/meeting/:token", async (req) => {
+    const token = roomToken.parse(req.params.token);
+    const l = await requireNcLink(req.owner);
+    return meetingOf(l, await ocs(l, "GET", `${TALK}/room/${token}`));
+  });
+
+  // Change a meeting you moderate: name, who can join, password ("" takes it away), lobby and when it opens
+  app.patch<{ Params: { token: string } }>("/api/nextcloud/talk/meeting/:token", async (req) => {
+    const token = roomToken.parse(req.params.token);
+    const b = z.object({
+      name: z.string().trim().min(1).max(255).optional(), public: z.boolean().optional(), password: z.string().max(200).optional(),
+      lobby: z.boolean().optional(), start: z.number().int().positive().optional(),
+    }).parse(req.body);
+    const l = await requireNcLink(req.owner);
+    const at = `${TALK}/room/${token}`;
+    const now = meetingOf(l, await ocs(l, "GET", at));
+    if (!now.canModerate) throw httpError(403, "Only a moderator of this conversation can change it.");
+    if (b.name !== undefined && b.name !== now.name) await ocs(l, "PUT", at, { roomName: b.name });
+    if (b.public === true && !now.public) await ocs(l, "POST", `${at}/public`, b.password ? { password: b.password } : undefined);
+    if (b.public === false && now.public) await ocs(l, "DELETE", `${at}/public`);
+    if (b.password !== undefined && (b.public ?? now.public)) await ocs(l, "PUT", `${at}/password`, { password: b.password });
+    const lobby = b.lobby ?? now.lobby;
+    if (b.lobby !== undefined || (lobby && b.start !== undefined)) {
+      await ocs(l, "PUT", `${at}/webinar/lobby`, { state: lobby ? 1 : 0, ...(lobby && (b.start ?? now.lobbyTimer) ? { timer: b.start ?? now.lobbyTimer } : {}) });
+    }
+    return meetingOf(l, await ocs(l, "GET", at));
+  });
+
+  app.delete<{ Params: { token: string } }>("/api/nextcloud/talk/meeting/:token", async (req) => {
+    const token = roomToken.parse(req.params.token);
+    const l = await requireNcLink(req.owner);
+    const at = `${TALK}/room/${token}`;
+    if (!meetingOf(l, await ocs(l, "GET", at)).canDelete) throw httpError(403, "You cannot delete this conversation.");
+    await ocs(l, "DELETE", at);
+    return { ok: true };
   });
 
   // A calendar URL must be one of the user's own calendars (never an address from the request reaching elsewhere)
