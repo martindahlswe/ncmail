@@ -108,7 +108,7 @@ export function DialogProvider({ children }: { children: React.ReactNode }) {
       {open && (
         <div className="modal-backdrop dialog-layer" onMouseDown={(e) => e.target === e.currentTarget && finish(false)}
           onKeyDown={(e) => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); finish(false); } }}>
-          <form className="modal dialog" role={danger ? "alertdialog" : "dialog"} aria-labelledby={`${ids}-title`} aria-describedby={open.message ? `${ids}-message` : undefined}
+          <form className="modal dialog" role={open.kind === "confirm" && open.danger ? "alertdialog" : "dialog"} aria-labelledby={`${ids}-title`} aria-describedby={open.message ? `${ids}-message` : undefined}
             onSubmit={(e) => { e.preventDefault(); finish(true); }}>
             <div className="modal-body">
               <h2 className="dialog-title" id={`${ids}-title`}>{open.title}</h2>

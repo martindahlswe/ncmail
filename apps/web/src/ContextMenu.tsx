@@ -113,7 +113,9 @@ function Panel({ items, x, y, root, close, onLeft, filter, focusFirst }: { items
   const choose = (it: MenuItem) => { if (it.disabled || it.divider) return; if (it.children) { return; } close(); it.onClick?.(); };
   const move = (d: number | "first" | "last") => {
     if (!live.length) return;
-    const at = live.findIndex((r) => r.i === hi);
+    // from the focused entry if there is one (a key can come before the highlight has been drawn)
+    const focused = buttons.current.indexOf(document.activeElement as HTMLButtonElement);
+    const at = live.findIndex((r) => r.i === (focused >= 0 ? focused : hi));
     const next = d === "first" ? 0 : d === "last" ? live.length - 1 : (at + d + live.length) % live.length;
     setHi(live[next]!.i); setChild(-1);
   };
