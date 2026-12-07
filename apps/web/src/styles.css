@@ -403,7 +403,7 @@ html:root .split-btn > .menu > .btn { background: var(--c-primary); color: var(-
 .modal.dialog .modal-body { padding: 18px 20px 14px; gap: 10px; }
 .dialog-title { font-size: 15px; }
 .dialog-message { color: var(--c-muted); line-height: 1.45; white-space: pre-line; }
-.dialog-foot { justify-content: flex-end; }
+.dialog-foot { justify-content: flex-end; flex-wrap: wrap; }
 .from-row, .rcpt-row { display: grid; grid-template-columns: 56px 1fr; align-items: center; gap: 8px; }
 .from-row > .hint, .rcpt-row > .hint { font-size: 13px; }
 .rcpt-row.top { align-items: start; } .rcpt-row.top > .hint { padding-top: 8px; }

@@ -91,7 +91,7 @@ export function DialogProvider({ children }: { children: React.ReactNode }) {
             <div className="modal-foot dialog-foot">
               <button type="button" className="btn" onClick={() => finish(false)}>{open.kind !== "prompt" ? open.cancelLabel ?? "Cancel" : "Cancel"}</button>
               {open.kind === "choose" ? open.choices.map((c, i) => (
-                <button key={c.value} type={i ? "button" : "submit"} className={`btn ${c.danger ? "danger" : i ? "" : "primary"}`} autoFocus={!i} onClick={i ? () => finish(true, c.value) : undefined}>{c.label}</button>
+                <button key={c.value} type={i ? "button" : "submit"} className={`btn ${c.danger ? "danger" : i ? "" : "primary"}`} autoFocus={!i && !c.danger} onClick={i ? () => finish(true, c.value) : undefined}>{c.label}</button>
               )).reverse() /* the main choice last, next to where the OK button sits */ : <button type="submit" className={`btn ${open.kind === "confirm" && open.danger ? "danger" : "primary"}`} autoFocus={open.kind === "confirm"}
                 disabled={open.kind === "prompt" && !text.trim()}>
                 {open.confirmLabel ?? "OK"}
@@ -166,7 +166,7 @@ export function IconButton({ icon, label, hint, onClick, disabled, active, dange
   icon: IconName; label: string; hint?: string; onClick?: () => void; disabled?: boolean; active?: boolean; danger?: boolean; size?: number; className?: string;
 }) {
   return (
-    <button className={`btn sm ghost icon${active ? " on" : ""}${danger ? " danger" : ""} ${className}`} title={hint ? `${label} (${hint})` : label} aria-label={label} disabled={disabled} onClick={onClick}>
+    <button type="button" className={`btn sm ghost icon${active ? " on" : ""}${danger ? " danger" : ""} ${className}`} title={hint ? `${label} (${hint})` : label} aria-label={label} disabled={disabled} onClick={onClick}>
       <Icon name={icon} size={size} filled={active && icon === "star"} />
     </button>
   );

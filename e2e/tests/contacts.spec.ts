@@ -88,7 +88,7 @@ test("writes an email to a contact", async ({ page }) => {
   await page.goto("/");
   await page.getByRole("button", { name: "Contacts", exact: true }).click();
   await page.getByRole("listbox", { name: "Contacts" }).getByRole("option", { name: /Anna Berg/ }).click();
-  await page.getByRole("region", { name: "Contact" }).getByRole("button", { name: "Write email" }).click();
+  await page.getByRole("region", { name: "Contact" }).getByRole("button", { name: "Write to Anna Berg" }).click();
   const composer = page.getByRole("dialog", { name: "New message" });
   await expect(composer.locator(".rcpt-chip", { hasText: "Anna Berg" })).toBeVisible();
 });
@@ -101,6 +101,7 @@ test("changes a contact, sending what was opened so a change made elsewhere is n
   await page.getByRole("region", { name: "Contact" }).getByRole("button", { name: "Edit" }).click();
   const editor = page.getByRole("dialog", { name: "Edit contact" });
   await editor.getByRole("textbox", { name: "Last name" }).fill("Berg-Holm");
+  await expect(editor.getByRole("button", { name: "Remove email 1" })).toBeVisible(); // singular, like "Add phone"
   await editor.getByRole("button", { name: "Add phone" }).click();
   await editor.getByRole("combobox", { name: "Phones 2 type" }).selectOption("work");
   await editor.getByRole("textbox", { name: "Phones 2", exact: true }).fill("+46 18 000 000");
@@ -163,8 +164,8 @@ test("works from the keyboard and the right-click menu", async ({ page }) => {
   // a row's menu, then "e" edits the open contact and Enter writes to it
   await list.getByRole("option", { name: /Anna Berg/ }).click({ button: "right" });
   const menu = page.locator(".ctx");
-  for (const item of ["Write to Anna Berg", "Find messages from Anna Berg", "Copy email address", "Edit…", "Delete…"]) await expect(menu.getByRole("menuitem", { name: item })).toBeVisible();
-  await menu.getByRole("menuitem", { name: "Edit…" }).click();
+  for (const item of ["Write to Anna Berg", "Find messages from Anna Berg", "Copy email address", "Edit", "Delete…"]) await expect(menu.getByRole("menuitem", { name: item })).toBeVisible();
+  await menu.getByRole("menuitem", { name: "Edit" }).click();
   await expect(page.getByRole("dialog", { name: "Edit contact" })).toBeVisible();
   await page.keyboard.press("Escape");
   await list.getByRole("option", { name: /Anna Berg/ }).click();
@@ -180,11 +181,38 @@ test("works from the keyboard and the right-click menu", async ({ page }) => {
   // a read-only contact offers no editing
   await list.getByRole("option", { name: /Doris Director/ }).click({ button: "right" });
   await expect(menu.getByRole("menuitem", { name: "Write to Doris Director" })).toBeVisible();
-  await expect(menu.getByRole("menuitem", { name: "Edit…" })).toHaveCount(0);
+  await expect(menu.getByRole("menuitem", { name: "Edit" })).toHaveCount(0);
   await page.keyboard.press("Escape");
 
   // "g i" goes back to Mail, in the Inbox
   await page.keyboard.press("g");
   await page.keyboard.press("i");
   await expect(page.getByRole("region", { name: "Messages" })).toBeVisible();
+});
+
+test("asks before throwing away changes in the editor, and searches from the header", async ({ page }) => {
+  const sent = await playServer(page);
+  await page.goto("/");
+  await page.getByRole("button", { name: "Contacts", exact: true }).click();
+  await expect(page.locator(".header .brand")).toHaveText("Contacts");
+  const search = page.locator(".header").getByRole("searchbox", { name: "Search contacts" });
+  await search.fill("nobody at all");
+  await expect(page.getByText("Nobody matches", { exact: true })).toBeVisible();
+  await search.press("Escape");
+  await expect(search).toHaveValue("");
+  await page.getByRole("listbox", { name: "Contacts" }).getByRole("option", { name: /Anna Berg/ }).click();
+  const contact = page.getByRole("region", { name: "Contact" });
+  await expect(contact.getByRole("button", { name: "Delete…" })).toBeVisible();
+  await contact.getByRole("button", { name: "Edit", exact: true }).click();
+  const editor = page.getByRole("dialog", { name: "Edit contact" });
+  await editor.getByRole("textbox", { name: "Last name" }).fill("Berg-Holm");
+  await page.keyboard.press("Escape");
+  const ask = page.getByRole("dialog", { name: "Save your changes to this contact?" });
+  await expect(ask).toBeVisible();
+  await ask.getByRole("button", { name: "Cancel" }).click();
+  await expect(editor.getByRole("textbox", { name: "Last name" })).toHaveValue("Berg-Holm");
+  await editor.getByRole("button", { name: "Close" }).click();
+  await ask.getByRole("button", { name: "Discard changes" }).click();
+  await expect(editor).toHaveCount(0);
+  expect(sent.filter((x) => x.method === "PUT")).toEqual([]);
 });
