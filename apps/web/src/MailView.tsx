@@ -819,7 +819,7 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
           </div>
         )}
         <div className={`list-scroll${search && searchBusy && items.length ? " stale" : ""}`} aria-busy={search ? searchBusy : undefined} ref={scroller} onContextMenu={onListContext}>
-          {items.length === 0 && (!ready || (!!search && searchBusy)) && Array.from({ length: 8 }, (_, i) => <div key={i} className="skeleton" />)}
+          {items.length === 0 && (!ready || (!!search && searchBusy)) && Array.from({ length: 8 }, (_, i) => <div key={i} className="skeleton-row" />)}
           {items.length === 0 && ready && !(search && searchBusy) && (
             <div className="empty">
               <Icon name={search ? "search" : folderIconFor(folder)} size={40} />

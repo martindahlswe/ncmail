@@ -210,7 +210,7 @@ test("⌘/Ctrl+S saves the draft, and the shortcuts list covers the keys", async
 
   await page.keyboard.press("?");
   const help = page.getByRole("dialog", { name: "Keyboard shortcuts" });
-  for (const t of ["Go to Junk", "Mark as read", "Move to…", "Snooze…", "Save the draft", "With messages selected, these act on the selection."]) await expect(help.getByText(t, { exact: true })).toBeVisible();
+  for (const t of ["Go to Junk", "Mark as read", "Move to", "Snooze", "Save the draft", "With messages selected, these act on the selection."]) await expect(help.getByText(t, { exact: true })).toBeVisible();
   await expect(help.getByText(/opens more actions for whatever has the focus/)).toBeVisible();
   await expect(help.getByRole("heading", { name: "Calendar" })).toHaveCount(0); // a desktop-app view
 });

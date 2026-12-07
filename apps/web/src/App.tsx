@@ -116,7 +116,7 @@ function Shell() {
       <div className="layout">
         <nav className="nav"><span className="btn primary new"><Icon name="compose" size={16} /> New message</span></nav>
         <div className="mail">
-          <section className="list-pane"><div className="list-head" /><div className="list-scroll">{Array.from({ length: 8 }, (_, i) => <div key={i} className="skeleton" />)}</div></section>
+          <section className="list-pane"><div className="list-head" /><div className="list-scroll">{Array.from({ length: 8 }, (_, i) => <div key={i} className="skeleton-row" />)}</div></section>
           <section className="reader-pane" />
         </div>
       </div>

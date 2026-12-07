@@ -1,5 +1,5 @@
 import { Fragment, useEffect } from "react";
-import { Icon } from "./icons.tsx";
+import { IconButton } from "./ui.tsx";
 
 const K = ({ children }: { children: React.ReactNode }) => <kbd>{children}</kbd>;
 /** ⌘ on Apple devices, Ctrl elsewhere. */
@@ -14,8 +14,10 @@ const MAIL: Group[] = [
   ] },
   { title: "Act on messages", note: "With messages selected, these act on the selection.", rows: [
     [<K>c</K>, "Write a new message"], [<><K>r</K> <K>a</K></>, "Reply, reply all"], [<K>l</K>, "Reply to the mailing list"], [<K>f</K>, "Forward"],
-    [<K>e</K>, "Archive"], [<><K>#</K> <K>Delete</K></>, "Delete"], [<K>!</K>, "Report spam"], [<K>s</K>, "Star or unstar"],
-    [<K>u</K>, "Mark as unread"], [<><K>Shift</K> <K>I</K></>, "Mark as read"], [<K>v</K>, "Move to…"], [<K>b</K>, "Snooze…"],
+    // in the order of the message toolbar: Archive, Delete, Spam | read/unread, Star, Snooze | Move to
+    [<K>e</K>, "Archive"], [<><K>#</K> <K>Delete</K></>, "Delete"], [<K>!</K>, "Report spam"],
+    [<><K>Shift</K> <K>I</K></>, "Mark as read"], [<K>u</K>, "Mark as unread"], [<K>s</K>, "Star or unstar"], [<K>b</K>, "Snooze"],
+    [<K>v</K>, "Move to"],
     [<K>x</K>, "Select or deselect"], [<><K>Shift</K> <K>↓</K> <K>↑</K></>, "Extend the selection"], [<><K>{MOD}</K> <K>A</K></>, "Select all loaded"], [<K>z</K>, "Undo the last action"],
   ] },
   { title: "Writing", rows: [
@@ -59,8 +61,8 @@ export function Help({ onClose, views }: { onClose: () => void; views?: boolean 
   }, [onClose]);
   return (
     <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal" style={{ width: "min(900px, 100%)" }} role="dialog" aria-label="Keyboard shortcuts">
-        <div className="modal-head"><b>Keyboard shortcuts</b><span style={{ flex: 1 }} /><button className="btn icon sm ghost" aria-label="Close" onClick={onClose}><Icon name="x" /></button></div>
+      <div className="modal lg" role="dialog" aria-label="Keyboard shortcuts">
+        <div className="modal-head"><b>Keyboard shortcuts</b><span style={{ flex: 1 }} /><IconButton icon="x" label="Close" hint="Esc" onClick={onClose} /></div>
         <p className="hint help-intro">Right-click, the menu key or <kbd>Shift</kbd> <kbd>F10</kbd> opens more actions for whatever has the focus.</p>
         <Cols groups={MAIL} />
         {views && <><div className="help-divider" /><Cols groups={DESKTOP} /></>}
