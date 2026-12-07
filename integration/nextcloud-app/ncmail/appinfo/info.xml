@@ -16,7 +16,7 @@ What you get:
 - An **Administration > Mail** page to set up your organisation's mail servers once, with connection checks
 
 It deliberately has no OAuth2 sign-in (use passwords or app passwords) and is in English only.]]></description>
-	<version>0.8.5</version>
+	<version>0.9.0</version>
 	<licence>apache</licence>
 	<author>Martin Dahl</author>
 	<namespace>NcMail</namespace>
