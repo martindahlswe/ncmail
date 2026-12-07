@@ -2,3 +2,6 @@ playwright-report/
 test-results/
 playwright-report-nextcloud/
 test-results-nextcloud/
+# screenshots are kept for Linux (CI) only; NCMAIL_SCREENSHOTS=1 elsewhere names them for that system
+**/*-snapshots/*-darwin.png
+**/*-snapshots/*-win32.png
