@@ -237,7 +237,7 @@ export function IconButton({ icon, label, hint, onClick, disabled, active, dange
   icon: IconName; label: string; hint?: string; onClick?: () => void; disabled?: boolean; active?: boolean; danger?: boolean; size?: number; className?: string;
 }) {
   return (
-    <button className={`btn sm ghost icon${active ? " on" : ""}${danger ? " danger" : ""} ${className}`} title={hint ? `${label} (${hint})` : label} aria-label={label} disabled={disabled} onClick={onClick}>
+    <button type="button" className={`btn sm ghost icon${active ? " on" : ""}${danger ? " danger" : ""} ${className}`} title={hint ? `${label} (${hint})` : label} aria-label={label} disabled={disabled} onClick={onClick}>
       <Icon name={icon} size={size} filled={active && icon === "star"} />
     </button>
   );

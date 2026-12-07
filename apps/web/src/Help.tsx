@@ -35,7 +35,7 @@ const DESKTOP: Group[] = [
     [<K>c</K>, "New event"], [<><K>#</K> <K>Delete</K></>, "Delete the open event (asks first)"], [<K>Esc</K>, "Close the event"],
   ] },
   { title: "Contacts", rows: [
-    [<><K>↑</K> <K>↓</K></>, "Next / previous contact"], [<K>/</K>, "Search contacts"], [<K>c</K>, "New contact"], [<K>e</K>, "Edit the contact"], [<K>Enter</K>, "Write to the contact"],
+    [<><K>↑</K> <K>↓</K></>, "Next / previous contact"], [<K>/</K>, "Search contacts"], [<K>c</K>, "New contact"], [<K>e</K>, "Edit the contact"], [<K>Enter</K>, "Write to them"],
   ] },
 ];
 

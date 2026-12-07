@@ -11,6 +11,7 @@ import { FolderTree } from "./FolderTree.tsx";
 import { SearchBox, type SearchHandle } from "./SearchBox.tsx";
 import { Icon } from "./icons.tsx";
 import { IconButton, isTyping, Skeleton, useDialog, useToast } from "./ui.tsx";
+import { confirmDiscard } from "./settingsKit.tsx";
 import { runLastUndo } from "./undoStack.ts";
 import { usePref } from "./prefs.ts";
 import { Resizer } from "./Resizer.tsx";
@@ -170,6 +171,7 @@ function MailApp() {
   const [views, setViews] = useState(!!desktop);
   useEffect(() => { authCheck().then((m) => setViews(!!desktop || !!m?.desktop)); }, []);
   const shown: Mode = views ? mode : "mail";
+  const [viewTools, setViewTools] = useState<HTMLElement | null>(null); // the header's place for a view's search and Refresh
   const shownRef = useRef(shown); shownRef.current = shown;
   // changes made offline that the server would not take: said once
   const onPendingFailed = useCallback((list: { action: string; error: string }[]) => {
@@ -419,12 +421,14 @@ function MailApp() {
   };
 
   // ---- keyboard shortcuts that work everywhere (list and message ones live in MailView / Reader) ----
+  // leaving Settings with unsaved edits asks first (Esc, the backdrop, the close button)
+  const closeSettings = useCallback(async () => { if (await confirmDiscard(dialog)) setView("mail"); }, [dialog]);
   useEffect(() => {
     if (view !== "settings") return;
-    const h = (e: KeyboardEvent) => { if (e.key === "Escape" && !e.defaultPrevented) setView("mail"); };
+    const h = (e: KeyboardEvent) => { if (e.key === "Escape" && !e.defaultPrevented) closeSettings(); };
     window.addEventListener("keydown", h);
     return () => window.removeEventListener("keydown", h);
-  }, [view]);
+  }, [view, closeSettings]);
   const goPending = useRef(false);
   const goTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => {
@@ -465,7 +469,7 @@ function MailApp() {
         <IconButton icon="menu" label="Menu" className="menu-btn" onClick={() => setNavOpen((o) => !o)} />
         <div className="brand">
           <img className="brand-icon" src="/brand/icon.svg" alt="" />
-          <span>Mail</span>
+          <span>{shown === "calendar" ? "Calendar" : shown === "contacts" ? "Contacts" : "Mail"}</span>
         </div>
         {views && <div className="seg mode-switch" role="group" aria-label="Mail, calendar or contacts">
           <button className={mode === "mail" ? "on" : ""} aria-pressed={mode === "mail"} onClick={() => setMode("mail")}><Icon name="mail" size={14} /> Mail</button>
@@ -473,7 +477,8 @@ function MailApp() {
           <button className={mode === "contacts" ? "on" : ""} aria-pressed={mode === "contacts"} onClick={() => setMode("contacts")}><Icon name="users" size={14} /> Contacts</button>
         </div>}
         {shown === "mail" && accounts.length > 0 && <SearchBox ref={searchBox} onQuery={setQ} onEdit={toMail} />}
-        {shown !== "mail" && <span style={{ flex: 1 }} />}
+        {/* Every view puts its Refresh here, after the search (Calendar and Contacts their search too) */}
+        <div className="view-tools" ref={setViewTools} style={{ display: "contents" }} />
         <div className="header-actions">
           <IconButton icon="help" label="Keyboard shortcuts" hint="?" onClick={() => setHelp(true)} size={17} />
         </div>
@@ -481,13 +486,13 @@ function MailApp() {
       {shown === "calendar" ? (
         <div className={`layout${navOpen ? " nav-open" : ""}`}>
           <Suspense fallback={<main className="content"><p className="hint">Loading…</p></main>}>
-            <CalendarApp showDay={calendarDay} onCompose={(to, subject) => { if (accounts.length) setCompose({ to, subject, accountId: accountId ?? undefined }); else toast({ kind: "error", message: "Add a mail account first." }); }} navOpen={navOpen} onCloseNav={() => setNavOpen(false)} onManage={() => { setSettingsPage({ kind: "dav" }); setView("settings"); setNavOpen(false); }} />
+            <CalendarApp tools={viewTools} showDay={calendarDay} onCompose={(to, subject) => { if (accounts.length) setCompose({ to, subject, accountId: accountId ?? undefined }); else toast({ kind: "error", message: "Add a mail account first." }); }} navOpen={navOpen} onCloseNav={() => setNavOpen(false)} onManage={() => { setSettingsPage({ kind: "dav" }); setView("settings"); setNavOpen(false); }} />
           </Suspense>
         </div>
       ) : shown === "contacts" ? (
         <div className={`layout${navOpen ? " nav-open" : ""}`}>
           <Suspense fallback={<main className="content"><p className="hint">Loading…</p></main>}>
-            <ContactsApp navOpen={navOpen} onCloseNav={() => setNavOpen(false)} onManage={() => { setSettingsPage({ kind: "dav" }); setView("settings"); setNavOpen(false); }}
+            <ContactsApp tools={viewTools} navOpen={navOpen} onCloseNav={() => setNavOpen(false)} onManage={() => { setSettingsPage({ kind: "dav" }); setView("settings"); setNavOpen(false); }}
               onCompose={(to) => { if (accounts.length) setCompose({ to, accountId: accountId ?? undefined }); else toast({ kind: "error", message: "Add a mail account first." }); }} />
           </Suspense>
           <div className="scrim" onClick={() => setNavOpen(false)} />
@@ -535,14 +540,14 @@ function MailApp() {
         {!folder ? (
           <main className="content"><div className="content-inner"><Skeleton label={loaded ? "Loading folders" : "Loading"} lines={4} /></div></main>
         ) : (
-          <MailView key={folder.id} rechecking={rechecking} focus={focus} onFocused={clearFocus} folder={folder} folders={unifiedOn ? allFolders : folders} accounts={accounts} onFolderUpdate={loadFolders} onUnseen={adjustUnseen} onCompose={openCompose} search={search} />
+          <MailView key={folder.id} rechecking={rechecking} focus={focus} onFocused={clearFocus} folder={folder} folders={unifiedOn ? allFolders : folders} accounts={accounts} onFolderUpdate={loadFolders} onUnseen={adjustUnseen} onCompose={openCompose} search={search} tools={viewTools} />
         )}
       </div>
       )}
       {view === "settings" && (
-        <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && setView("mail")}>
+        <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && closeSettings()}>
           <div className="modal settings-modal" role="dialog" aria-label="Settings">
-            <button className="btn icon sm ghost settings-close" aria-label="Close settings" title="Close (Esc)" onClick={() => setView("mail")}><Icon name="x" size={18} /></button>
+            <IconButton icon="x" label="Close settings" hint="Esc" size={18} className="settings-close" onClick={closeSettings} />
             <Suspense fallback={<div className="settings"><p className="hint" style={{ padding: 24 }}>Loading…</p></div>}>
               <Settings accounts={accounts} page={settingsPage} onPage={setSettingsPage} onChanged={loadAccounts}
                 onAdded={(a) => { setAccountId(a.id); setView("mail"); loadAccounts(); }}
