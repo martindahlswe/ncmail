@@ -420,3 +420,5 @@ html.native-chrome[data-ncmail-theme="gnome"] .header :is(button, input, select,
   :root[data-ncmail-theme="macos"] .header, :root[data-ncmail-theme="gnome"] .header { background: var(--c-bg); }
   :root[data-ncmail-theme="macos"] .header::after, :root[data-ncmail-theme="gnome"] .header::after { left: 0; }
 }
+/* the recipient field is the frame; the text box inside it has none of its own */
+:root[data-ncmail-theme="kde"] .rcpt input { border: 0; }
