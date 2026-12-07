@@ -147,6 +147,7 @@ function Panel({ items, x, y, root, close, onLeft, filter, focusFirst }: { items
             <span className="menu-check">{it.checked && <Icon name="check" size={14} />}</span>
             {it.icon && <Icon name={it.icon} size={15} />}
             <span className="menu-label">{it.label}</span>
+            {it.detail && <span className="menu-detail">{it.detail}</span>}
             {it.hint && <kbd>{it.hint}</kbd>}
             {it.children && <Icon name="chevronRight" size={13} />}
           </button>

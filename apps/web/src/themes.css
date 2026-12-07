@@ -183,7 +183,7 @@
 :root[data-ncmail-theme="macos"] :is(.menu-pop, .ctx-panel) { padding: 5px; border-radius: 8px; box-shadow: 0 0 0 .5px var(--mac-hairline), 0 8px 26px rgb(0 0 0 / .2); }
 :root[data-ncmail-theme="macos"] .menu-item { height: 24px; border-radius: 5px; font-size: 13px; }
 :root[data-ncmail-theme="macos"] .menu-item:is(:hover, .hi):not(:disabled) { background: var(--c-primary); color: var(--c-primary-text); }
-:root[data-ncmail-theme="macos"] .menu-item:is(:hover, .hi):not(:disabled) :is(.menu-check, kbd, .icon) { color: inherit; }
+:root[data-ncmail-theme="macos"] .menu-item:is(:hover, .hi):not(:disabled) :is(.menu-check, .menu-detail, kbd, .icon) { color: inherit; }
 :root[data-ncmail-theme="macos"] .menu-item:is(:hover, .hi):not(:disabled) kbd { background: transparent; border-color: color-mix(in srgb, var(--c-primary-text) 45%, transparent); }
 :root[data-ncmail-theme="macos"] .menu-sep { margin: 4px 8px; background: var(--mac-hairline); }
 

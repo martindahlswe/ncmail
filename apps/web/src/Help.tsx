@@ -1,9 +1,8 @@
 import { Fragment, useEffect } from "react";
 import { IconButton } from "./ui.tsx";
+import { MOD } from "./wording.ts";
 
 const K = ({ children }: { children: React.ReactNode }) => <kbd>{children}</kbd>;
-/** ⌘ on Apple devices, Ctrl elsewhere. */
-const MOD = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘" : "Ctrl";
 type Group = { title: string; rows: [React.ReactNode, string][]; note?: string };
 
 const MAIL: Group[] = [
