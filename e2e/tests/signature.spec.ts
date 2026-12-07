@@ -39,8 +39,9 @@ test("pasting HTML source into the signature keeps its layout, in messages too",
   await expect(settings.getByRole("textbox", { name: "Signature HTML" })).toHaveValue(SOURCE);
   await expect(settings.getByText("Pasted as HTML")).toBeVisible();
   await expect(settings.frameLocator('iframe[title="Signature preview"]').getByText("Ada Lovelace")).toBeVisible();
-  await settings.getByRole("button", { name: "Save signature" }).click();
+  await settings.getByRole("group", { name: "Unsaved changes" }).getByRole("button", { name: "Save" }).click();
   await expect.poll(async () => (await api<any[]>((await identity()).url.replace(/\/[^/]+$/, ""))).find((i) => i.signatureIsHtml)?.signatureHtml ?? "").toContain("border-collapse:collapse");
+  await expect(settings.getByRole("group", { name: "Unsaved changes" })).toHaveCount(0); // saved: the editor closes
   await page.keyboard.press("Escape");
   await page.reload(); // the composer reads the sender addresses at start
 
@@ -96,8 +97,9 @@ test("a signature typed in the editor is saved and used, without filling in the 
   await settings.getByRole("button", { name: "Add signature" }).first().click();
   await settings.locator(".ProseMirror").click();
   await page.keyboard.type("Kind regards, Ada");
-  await settings.getByRole("button", { name: "Save signature" }).click();
+  await settings.getByRole("group", { name: "Unsaved changes" }).getByRole("button", { name: "Save" }).click();
   await expect.poll(async () => (await api<any[]>((await identity()).url.replace(/\/[^/]+$/, "")))[0]?.signatureHtml ?? "").toContain("Kind regards, Ada");
+  await expect(settings.getByRole("group", { name: "Unsaved changes" })).toHaveCount(0); // saved: the editor closes
   await page.keyboard.press("Escape");
 
   // a new message, without reloading the page, carries it
@@ -134,8 +136,9 @@ test("changing the signature in the editor also changes the plain-text one it wa
   await settings.locator(".ProseMirror").click();
   await page.keyboard.press(process.platform === "darwin" ? "Meta+A" : "Control+A");
   await page.keyboard.type("Best wishes, new me");
-  await settings.getByRole("button", { name: "Save signature" }).click();
+  await settings.getByRole("group", { name: "Unsaved changes" }).getByRole("button", { name: "Save" }).click();
   await expect.poll(async () => (await api<any[]>(url.replace(/\/[^/]+$/, "")))[0]?.signatureHtml ?? "").toContain("Best wishes, new me");
+  await expect(settings.getByRole("group", { name: "Unsaved changes" })).toHaveCount(0); // saved: the editor closes
   await page.keyboard.press("Escape");
 
   const subject = `Changed signature ${Date.now().toString(36)}`;

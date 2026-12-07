@@ -194,7 +194,7 @@ test("looks up the mail servers when someone adds their own account", async ({ p
   await expect(page.getByRole("textbox", { name: "Incoming mail (IMAP) server" })).toHaveValue("posteo.example");
   await expect(page.getByRole("textbox", { name: "Outgoing mail (SMTP) server" })).toHaveValue("posteo.example");
   await expect(page.getByRole("spinbutton", { name: "Outgoing mail (SMTP) port" })).toHaveValue("587");
-  await expect(page.getByRole("textbox", { name: "Incoming mail (IMAP) username" })).toHaveValue("pat@posteo.example");
+  await expect(page.getByRole("textbox", { name: "Incoming mail (IMAP) user name" })).toHaveValue("pat@posteo.example");
 });
 
 test("searches as you type and keeps the results until new ones arrive", async ({ page }) => {
@@ -213,6 +213,88 @@ test("searches as you type and keeps the results until new ones arrive", async (
   release();
   await expect(row(page, "Holiday plans")).toBeVisible();
   await expect(row(page, "Lunch on Friday?")).toHaveCount(0);
-  await page.getByRole("button", { name: "Close search" }).click();
+  await page.getByRole("region", { name: "Messages" }).getByRole("button", { name: "Clear search" }).click();
   await expect(row(page, "Invoice 1042")).toBeVisible();
+});
+
+test("u and Shift I mark the open message, which stays open, and its button follows", async ({ page }) => {
+  const seen = async () => (await inboxMessages()).find((m) => m.subject === "Lunch on Friday?")!.seen;
+  await row(page, "Lunch on Friday?").click();
+  await expect(page.frameLocator('iframe[title="Message"]').getByText("Shall we try the new place")).toBeVisible();
+  const reader = page.getByRole("region", { name: "Message" });
+  await expect(reader.getByRole("button", { name: "Mark as unread" })).toBeVisible();
+  await expect.poll(seen).toBe(true);
+  await page.keyboard.press("u");
+  await expect(reader.getByRole("button", { name: "Mark as read" })).toBeVisible();
+  await expect(page.frameLocator('iframe[title="Message"]').getByText("Shall we try the new place")).toBeVisible();
+  await expect.poll(seen).toBe(false);
+  await page.keyboard.press("Shift+I");
+  await expect(reader.getByRole("button", { name: "Mark as unread" })).toBeVisible();
+  await expect.poll(seen).toBe(true);
+  await reader.getByRole("button", { name: "Mark as unread" }).click(); // as it was
+  await expect.poll(seen).toBe(false);
+});
+
+test("the composer's trash button asks before it deletes the draft", async ({ page }) => {
+  const subject = `Trashed draft ${Date.now().toString(36)}`;
+  const composer = await startDraft(page, subject);
+  await expect(composer.getByText(/^Draft saved/)).toBeVisible({ timeout: 15_000 });
+  await composer.getByRole("button", { name: "Delete draft…" }).click();
+  const ask = page.getByRole("alertdialog", { name: "Delete this draft?" });
+  await expect(ask).toBeVisible();
+  await ask.getByRole("button", { name: "Cancel" }).click();
+  await expect(ask).toHaveCount(0);
+  await expect(composer).toBeVisible();
+  await expect.poll(async () => (await drafts()).items.some((m) => m.subject === subject), { timeout: 15_000 }).toBe(true);
+  await composer.getByRole("button", { name: "Delete draft…" }).click();
+  await ask.getByRole("button", { name: "Delete draft" }).click();
+  await expect(composer).toHaveCount(0);
+  await expect.poll(async () => (await drafts()).items.some((m) => m.subject === subject), { timeout: 15_000 }).toBe(false);
+});
+
+test("deleting a saved search says so, shows a failure, and Undo brings it back", async ({ page }) => {
+  const [acct] = await api<{ id: string }[]>("/accounts");
+  const name = `Saved ${Date.now().toString(36)}`;
+  await api(`/accounts/${acct!.id}/saved-searches`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name, query: "from:alex" }) });
+  try {
+    await page.reload();
+    const nav = page.getByRole("navigation", { name: "Folders" });
+    await expect(nav.getByText(name, { exact: true })).toBeVisible();
+    // the server refuses: it is said, and the search stays
+    await page.route("**/api/accounts/*/saved-searches/*", (route) => (route.request().method() === "DELETE" ? route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ error: "Database is busy" }) }) : route.continue()));
+    await nav.getByText(name, { exact: true }).hover();
+    await nav.getByRole("button", { name: `Delete saved search ${name}` }).click();
+    await expect(page.getByText(`“${name}” was not deleted`, { exact: false })).toBeVisible();
+    await expect(nav.getByText(name, { exact: true })).toBeVisible();
+    await page.unroute("**/api/accounts/*/saved-searches/*");
+    // deleted, with Undo
+    await nav.getByText(name, { exact: true }).hover();
+    await nav.getByRole("button", { name: `Delete saved search ${name}` }).click();
+    await expect(page.getByText(`Deleted saved search “${name}”`)).toBeVisible();
+    await expect(nav.getByText(name, { exact: true })).toHaveCount(0);
+    await page.getByRole("button", { name: "Undo" }).click();
+    await expect(nav.getByText(name, { exact: true })).toBeVisible();
+  } finally {
+    for (const s of await api<{ id: string; name: string }[]>(`/accounts/${acct!.id}/saved-searches`)) if (s.name === name) await fetch(`${API}/accounts/${acct!.id}/saved-searches/${s.id}`, { method: "DELETE" });
+  }
+});
+
+test("a message that could not be sent is discarded only after asking, not by the toast's X", async ({ page }) => {
+  const deletes: string[] = [];
+  await page.route("**/api/outbox", (route) => route.fulfill({ contentType: "application/json", body: JSON.stringify([
+    { id: "stuck-1", subject: "Stuck message", status: "failed", error: "Relay refused", to: ["pat@example.net"], sendAt: new Date().toISOString() },
+  ]) }));
+  await page.route("**/api/outbox/stuck-1", (route) => { deletes.push(route.request().method()); return route.fulfill({ status: 204 }); });
+  await page.reload();
+  const toast = page.locator(".toast", { hasText: "could not be sent" });
+  await expect(toast).toBeVisible();
+  // the action says what it does, apart from the toast's own Dismiss (X)
+  await expect(toast.getByRole("button", { name: "Dismiss" })).toHaveCount(1);
+  await toast.getByRole("button", { name: "Discard…" }).click();
+  const ask = page.getByRole("alertdialog", { name: "Discard this message?" });
+  await expect(ask).toBeVisible();
+  expect(deletes).toEqual([]);
+  await ask.getByRole("button", { name: "Discard message" }).click();
+  await expect.poll(() => deletes).toEqual(["DELETE"]);
+  await expect(page.getByText("Message discarded")).toBeVisible();
 });

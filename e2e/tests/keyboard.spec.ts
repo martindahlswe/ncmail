@@ -187,6 +187,50 @@ test("Shift+F10 opens the menu of what has the focus, and v moves with a filtera
   await page.keyboard.press("Escape");
 });
 
+test("menus from a button and right-click submenus work with the arrow keys", async ({ page }) => {
+  const active = () => page.evaluate(() => (document.activeElement?.textContent ?? "").trim());
+  // a button's menu: the focus goes into it, arrows, Home and End move, Esc gives the focus back to the button
+  const sort = page.getByRole("button", { name: "Sort" });
+  await sort.focus();
+  await page.keyboard.press("Enter");
+  const pop = page.locator(".menu-pop");
+  await expect(pop.getByRole("menuitemcheckbox", { name: "Newest first" })).toHaveAttribute("aria-checked", "true");
+  await expect(pop.getByRole("menuitemcheckbox", { name: "Oldest first" })).toHaveAttribute("aria-checked", "false");
+  await expect.poll(active).toBe("Newest first");
+  await page.keyboard.press("ArrowDown");
+  await expect.poll(active).toBe("Oldest first");
+  await page.keyboard.press("End");
+  await expect.poll(active).toBe("Largest first");
+  await page.keyboard.press("Home");
+  await expect.poll(active).toBe("Newest first");
+  await page.keyboard.press("Escape");
+  await expect(pop).toHaveCount(0);
+  await expect(sort).toBeFocused();
+
+  // a right-click submenu: Right goes into it, its arrows stay in it, Left comes back
+  await row(page, "Holiday plans").click();
+  await page.locator("button.msg", { hasText: "Holiday plans" }).focus(); // (WebKit gives a clicked button no focus)
+  await expect.poll(() => page.evaluate(() => !!document.activeElement?.matches("button.msg.active"))).toBe(true);
+  await page.keyboard.press("Shift+F10");
+  const menu = page.locator(".ctx");
+  await expect(menu.getByRole("menuitem", { name: /^Snooze/ })).toBeVisible();
+  for (let i = 0; i < 30 && !/^Snooze/.test(await active()); i++) await page.keyboard.press("ArrowDown");
+  expect(await active()).toMatch(/^Snooze/);
+  const inSub = () => page.evaluate(() => !!document.activeElement?.closest(".ctx-sub"));
+  await page.keyboard.press("ArrowRight");
+  await expect(menu.locator(".ctx-sub")).toBeVisible();
+  await expect.poll(inSub).toBe(true);
+  const first = await active();
+  await page.keyboard.press("ArrowDown");
+  await expect.poll(active).not.toBe(first);
+  await expect.poll(inSub).toBe(true); // the parent did not take the key and close the submenu
+  await page.keyboard.press("ArrowLeft");
+  await expect(menu.locator(".ctx-sub")).toHaveCount(0);
+  await expect.poll(active).toMatch(/^Snooze/);
+  await page.keyboard.press("Escape");
+  await expect(menu).toHaveCount(0);
+});
+
 test("the key after g only goes to the folder", async ({ page }) => {
   await row(page, "Holiday plans").click();
   await page.keyboard.press("g");
@@ -210,7 +254,7 @@ test("⌘/Ctrl+S saves the draft, and the shortcuts list covers the keys", async
 
   await page.keyboard.press("?");
   const help = page.getByRole("dialog", { name: "Keyboard shortcuts" });
-  for (const t of ["Go to Junk", "Mark as read", "Move to…", "Snooze…", "Save the draft", "With messages selected, these act on the selection."]) await expect(help.getByText(t, { exact: true })).toBeVisible();
+  for (const t of ["Go to Junk", "Mark as read", "Move to", "Snooze", "Save the draft", "With messages selected, these act on the selection."]) await expect(help.getByText(t, { exact: true })).toBeVisible();
   await expect(help.getByText(/opens more actions for whatever has the focus/)).toBeVisible();
   await expect(help.getByRole("heading", { name: "Calendar" })).toHaveCount(0); // a desktop-app view
 });

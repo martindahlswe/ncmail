@@ -78,7 +78,7 @@ test("an event's right-click menu, and Delete on the open event", async ({ page 
   const ev = page.getByRole("button", { name: "Planning" }).first();
   await ev.click({ button: "right" });
   const menu = page.locator(".ctx");
-  for (const item of ["Open", "Edit…", "Email the attendees", "Delete…"]) await expect(menu.getByRole("menuitem", { name: item })).toBeVisible();
+  for (const item of ["Open", "Edit", "Email the attendees", "Delete…"]) await expect(menu.getByRole("menuitem", { name: item })).toBeVisible();
   await menu.getByRole("menuitem", { name: "Email the attendees" }).click();
   const compose = page.getByRole("dialog", { name: "New message" });
   await expect(compose.getByText("ada@example.org")).toBeVisible();
@@ -97,6 +97,30 @@ test("an event's right-click menu, and Delete on the open event", async ({ page 
   await page.keyboard.press("Delete");
   await page.getByRole("alertdialog").getByRole("button", { name: "Delete" }).click();
   await expect.poll(() => deleted).toEqual(["ev1"]);
+});
+
+test("names the view in the header, and searches the events on screen", async ({ page }) => {
+  await playServer(page);
+  await page.goto("/");
+  await expect(page.locator(".header .brand")).toHaveText("Mail");
+  await page.getByRole("button", { name: "Calendar", exact: true }).click();
+  await expect(page.locator(".header .brand")).toHaveText("Calendar");
+  await expect(page.getByRole("button", { name: "Planning" }).first()).toBeVisible();
+  // the search sits in the header, where mail's does, with Refresh next to it
+  const search = page.locator(".header").getByRole("searchbox", { name: "Search events" });
+  await expect(page.locator(".header").getByRole("button", { name: "Refresh" })).toBeVisible();
+  await page.locator("body").press("/");
+  await expect(search).toBeFocused();
+  await search.fill("plan");
+  await expect(page.locator(".agenda-row", { hasText: "Planning" })).toBeVisible();
+  await search.fill("budget");
+  await expect(page.getByText(/^No events match “budget”/)).toBeVisible();
+  await search.press("Escape");
+  await expect(search).toHaveValue("");
+  await expect(page.locator(".tg-event", { hasText: "Planning" })).toBeVisible();
+  await page.getByRole("button", { name: "Contacts", exact: true }).click();
+  await expect(page.locator(".header .brand")).toHaveText("Contacts");
+  await expect(page.locator(".header").getByRole("searchbox", { name: "Search contacts" })).toBeVisible();
 });
 
 const NC = "https://cloud.example.org";
@@ -135,18 +159,23 @@ test("adds a Talk meeting to a new event when it is saved", async ({ page }) => 
   await editor.getByRole("textbox", { name: "Title" }).fill("Kickoff");
   await editor.getByRole("button", { name: "Add Talk meeting" }).click();
   // the options, and nothing made in Talk yet
-  await expect(editor.getByRole("radio", { name: "Anyone with the link (guests too)" })).toBeChecked();
+  // the meeting stands where the place would, to be made on Save; no "add them in Talk" before there is a conversation
+  await expect(editor.getByText("The link is made when you save")).toBeVisible();
+  await expect(editor.getByText("Changes to the meeting are made in Talk when you save.")).toBeVisible();
+  await expect(editor.getByText("The meeting link and password go into the invitation when you save.")).toBeVisible();
+  await expect(editor.getByRole("radio", { name: "Anyone with the link, guests too" })).toBeChecked();
   await expect(editor.getByRole("radio", { name: "Only people added in Talk" })).not.toBeChecked();
-  await editor.getByRole("checkbox", { name: "Ask for a password" }).check();
+  await editor.getByRole("button", { name: "Add password" }).click();
   const pw = await editor.getByRole("textbox", { name: "Talk password" }).inputValue();
   expect(pw).toMatch(/^[A-Za-z0-9]{5}-[A-Za-z0-9]{5}-[A-Za-z0-9]{5}$/);
-  await expect(editor.getByRole("checkbox", { name: "Put the password in the event's notes" })).toBeChecked();
-  await expect(editor.getByText("Talk never shows a password again after it's set.")).toBeVisible();
-  await editor.getByRole("checkbox", { name: /waits in the lobby until/ }).check();
+  for (const b of ["Copy the password", "New password", "Remove the password"]) await expect(editor.getByRole("button", { name: b })).toBeVisible();
+  await editor.getByRole("checkbox", { name: /Guests wait in the lobby until the meeting starts at/ }).check();
+  await expect(editor.getByText("Moderators can let them in earlier.")).toBeVisible();
   // only people added in Talk: no password to set
   await editor.getByRole("radio", { name: "Only people added in Talk" }).check();
-  await expect(editor.getByRole("checkbox", { name: "Ask for a password" })).toHaveCount(0);
-  await editor.getByRole("radio", { name: "Anyone with the link (guests too)" }).check();
+  await expect(editor.getByRole("group", { name: "Meeting password" })).toHaveCount(0);
+  await expect(editor.getByText("Add them to the conversation in Talk.")).toHaveCount(0);
+  await editor.getByRole("radio", { name: "Anyone with the link, guests too" }).check();
   expect(talk).toEqual([]);
   await editor.getByRole("button", { name: "Save" }).click();
   await expect(editor).toHaveCount(0);
@@ -188,27 +217,54 @@ test("changes your own Talk meeting with the event, and asks before deleting it"
   await page.goto("/");
   await page.getByRole("button", { name: "Calendar", exact: true }).click();
   await page.getByRole("button", { name: "Planning" }).first().click();
-  // the panel: the password from the notes, the lobby from Talk
+  // the panel: a Talk section with the password from the event, the lobby and who can join from Talk; the notes without Talk lines
   const panel = page.getByRole("complementary", { name: "Event" });
-  await expect(panel.getByText(pw, { exact: true })).toBeVisible();
-  await expect(panel.getByText("Guests wait in the lobby until it starts")).toBeVisible();
-  await panel.getByRole("button", { name: "Edit" }).click();
+  const talkSection = panel.getByRole("region", { name: "Talk meeting" });
+  await expect(talkSection.getByRole("button", { name: "Join meeting" })).toBeVisible();
+  await expect(talkSection.getByText(pw, { exact: true })).toBeVisible();
+  await expect(talkSection.getByText(/^Guests wait in the lobby until (10[:.]00|10:00\sAM)$/)).toBeVisible();
+  await expect(talkSection.getByText("Anyone with the link can join")).toBeVisible();
+  await expect(panel.getByText("Agenda", { exact: true })).toBeVisible();
+  await expect(panel.getByText(/Talk password:|\/call\//)).toHaveCount(0);
+  // the people, counted as shown, and you as yourself
+  await expect(panel.getByText("2 people")).toBeVisible();
+  await expect(panel.getByText("You", { exact: true })).toBeVisible();
+  await expect(panel.getByRole("button", { name: "Delete…" })).toBeVisible();
+  await panel.getByRole("button", { name: "Edit", exact: true }).click();
   const editor = page.getByRole("dialog", { name: "Edit event" });
+  // the meeting where the place would be; the fields hold only your own place and notes
+  await expect(editor.getByText("Nextcloud Talk meeting")).toBeVisible();
+  await expect(editor.getByText("cloud.example.org/call/abc123")).toBeVisible();
+  await expect(editor.getByRole("button", { name: "Copy link" })).toBeVisible();
+  await expect(editor.getByRole("textbox", { name: "Location" })).toHaveValue("");
+  await expect(editor.getByRole("textbox", { name: "Notes" })).toHaveValue("Agenda");
+  // the password row: Copy, New password, Remove; a new one shows with Undo
   await expect(editor.getByText("Password is set")).toBeVisible();
-  await expect(editor.getByRole("checkbox", { name: /waits in the lobby until/ })).toBeChecked();
+  for (const b of ["Copy the password", "New password", "Remove the password"]) await expect(editor.getByRole("button", { name: b })).toBeVisible();
+  await editor.getByRole("button", { name: "New password" }).click();
+  await expect(editor.getByRole("textbox", { name: "Talk password" })).not.toHaveValue(pw);
+  await editor.getByRole("button", { name: "Undo" }).click();
+  await expect(editor.getByText("Password is set")).toBeVisible();
+  await expect(editor.getByRole("checkbox", { name: /Guests wait in the lobby until the meeting starts at/ })).toBeChecked();
   await editor.getByRole("textbox", { name: "Title" }).fill("Planning 2");
   await editor.getByRole("button", { name: "Save" }).click();
   await expect(editor).toHaveCount(0);
   expect(talk.filter((t) => t.method === "PATCH")).toEqual([{ method: "PATCH", path: "/abc123", body: expect.objectContaining({ name: "Planning 2", start: expect.any(Number) }) }]);
-  expect(saved.at(-1)!.body).toMatchObject({ title: "Planning 2", location: MINE.url });
+  // the link and the password go back into the event, so the invitation has them
+  expect(saved.at(-1)!.body).toMatchObject({ title: "Planning 2", location: MINE.url, description: `Agenda\n\nTalk password: ${pw}` });
 
-  // Remove in the editor: keep the conversation or delete it, deleted once the event is saved without it
+  // Remove meeting…: one question; Cancel backs out, then delete the conversation once the event is saved without it
   await page.getByRole("button", { name: "Planning" }).first().click({ button: "right" });
-  await page.locator(".ctx").getByRole("menuitem", { name: "Edit…" }).click();
-  await editor.getByRole("button", { name: "Remove the meeting" }).click();
-  const ask = page.getByRole("dialog", { name: "Delete the Talk conversation too?" });
-  await expect(ask.getByRole("button", { name: "Keep it" })).toBeVisible();
-  await ask.getByRole("button", { name: "Delete conversation" }).click();
+  await page.locator(".ctx").getByRole("menuitem", { name: "Edit" }).click();
+  await editor.getByRole("button", { name: "Remove meeting…" }).click();
+  const ask = page.getByRole("dialog", { name: "Remove the Talk meeting from “Planning”?" });
+  await expect(ask.getByText("The link and password come off the event. The conversation in Talk can stay, or you can delete it with its chat and files for everyone in it.")).toBeVisible();
+  await expect(ask.getByRole("button")).toHaveText(["Cancel", "Keep the conversation", "Delete the conversation"]);
+  await ask.getByRole("button", { name: "Cancel" }).click();
+  await expect(editor.getByText("cloud.example.org/call/abc123")).toBeVisible();
+  await editor.getByRole("button", { name: "Remove meeting…" }).click();
+  await ask.getByRole("button", { name: "Delete the conversation" }).click();
+  await expect(editor.getByText("cloud.example.org/call/abc123")).toHaveCount(0);
   await expect(editor.getByRole("textbox", { name: "Location" })).toHaveValue("");
   await expect(editor.getByRole("textbox", { name: "Notes" })).toHaveValue("Agenda");
   expect(talk.some((t) => t.method === "DELETE")).toBe(false);
@@ -229,19 +285,25 @@ test("asks about the Talk conversation when the event is deleted, and leaves som
     // someone else's conversation: managed in Talk, nothing to change here
     meeting.canModerate = false; meeting.canDelete = false;
     await page.getByRole("button", { name: "Planning" }).first().click({ button: "right" });
-    await page.locator(".ctx").getByRole("menuitem", { name: "Edit…" }).click();
+    await page.locator(".ctx").getByRole("menuitem", { name: "Edit" }).click();
     const editor = page.getByRole("dialog", { name: "Edit event" });
     await expect(editor.getByText("Managed in Talk")).toBeVisible();
-    await expect(editor.getByRole("button", { name: "Open in Talk" })).toBeVisible();
+    await expect(editor.getByRole("button", { name: "Join meeting" })).toBeVisible();
+    await expect(editor.getByRole("button", { name: "Remove meeting…" })).toHaveCount(0); // only off this event: nothing to ask
     await expect(editor.getByRole("radio")).toHaveCount(0);
     await editor.getByRole("button", { name: "Cancel" }).click();
-    // your own: deleting the event asks about the conversation
+    // your own: deleting the event asks once, with the conversation in the same question; Cancel deletes nothing
     meeting.canModerate = true; meeting.canDelete = true;
     await page.getByRole("button", { name: "Planning" }).first().click();
     await page.keyboard.press("Delete");
-    await page.getByRole("alertdialog").getByRole("button", { name: "Delete" }).click();
+    const ask = page.getByRole("dialog", { name: "Delete “Planning”?" });
+    await expect(ask.getByRole("button")).toHaveText(["Cancel", "Keep the conversation", "Delete the conversation"]);
+    await ask.getByRole("button", { name: "Cancel" }).click();
+    await expect(ask).toHaveCount(0);
+    expect(deleted).toEqual([]);
+    await page.keyboard.press("Delete");
+    await ask.getByRole("button", { name: "Delete the conversation" }).click();
     await expect.poll(() => deleted).toEqual(["ev1"]);
-    await page.getByRole("dialog", { name: "Delete the Talk conversation too?" }).getByRole("button", { name: "Delete conversation" }).click();
     await expect.poll(() => talk.filter((t) => t.method === "DELETE").map((t) => t.path)).toEqual(["/abc123"]);
   } finally { EVENT.location = ""; }
 });
@@ -257,7 +319,7 @@ test("offers no Talk meeting for an event you were only invited to", async ({ pa
   await page.goto("/");
   await page.getByRole("button", { name: "Calendar", exact: true }).click();
   await page.getByRole("button", { name: "Planning" }).first().click({ button: "right" });
-  await page.locator(".ctx").getByRole("menuitem", { name: "Edit…" }).click();
+  await page.locator(".ctx").getByRole("menuitem", { name: "Edit" }).click();
   const editor = page.getByRole("dialog", { name: "Edit event" });
   await expect(editor.getByRole("textbox", { name: "Title" })).toHaveValue("Planning");
   await expect(editor.getByRole("button", { name: "Add Talk meeting" })).toHaveCount(0);
