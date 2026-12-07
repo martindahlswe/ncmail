@@ -169,6 +169,7 @@ function MailApp() {
   const [views, setViews] = useState(!!desktop);
   useEffect(() => { authCheck().then((m) => setViews(!!desktop || !!m?.desktop)); }, []);
   const shown: Mode = views ? mode : "mail";
+  const [viewTools, setViewTools] = useState<HTMLElement | null>(null); // the header's place for a view's search and Refresh
   const shownRef = useRef(shown); shownRef.current = shown;
   // changes made offline that the server would not take: said once
   const onPendingFailed = useCallback((list: { action: string; error: string }[]) => {
@@ -445,7 +446,7 @@ function MailApp() {
         <IconButton icon="menu" label="Menu" className="menu-btn" onClick={() => setNavOpen((o) => !o)} />
         <div className="brand">
           <img className="brand-icon" src="/brand/icon.svg" alt="" />
-          <span>Mail</span>
+          <span>{shown === "calendar" ? "Calendar" : shown === "contacts" ? "Contacts" : "Mail"}</span>
         </div>
         {views && <div className="seg mode-switch" role="group" aria-label="Mail, calendar or contacts">
           <button className={mode === "mail" ? "on" : ""} aria-pressed={mode === "mail"} onClick={() => setMode("mail")}><Icon name="mail" size={14} /> Mail</button>
@@ -453,7 +454,8 @@ function MailApp() {
           <button className={mode === "contacts" ? "on" : ""} aria-pressed={mode === "contacts"} onClick={() => setMode("contacts")}><Icon name="users" size={14} /> Contacts</button>
         </div>}
         {shown === "mail" && accounts.length > 0 && <SearchBox ref={searchBox} onQuery={setQ} onEdit={toMail} />}
-        {shown !== "mail" && <span style={{ flex: 1 }} />}
+        {/* Calendar and Contacts put their search and Refresh here, where mail's search is */}
+        {shown !== "mail" && <div className="view-tools" ref={setViewTools} style={{ display: "contents" }} />}
         <div className="header-actions">
           <IconButton icon="help" label="Keyboard shortcuts" hint="?" onClick={() => setHelp(true)} size={17} />
         </div>
@@ -461,13 +463,13 @@ function MailApp() {
       {shown === "calendar" ? (
         <div className={`layout${navOpen ? " nav-open" : ""}`}>
           <Suspense fallback={<main className="content"><p className="hint">Loading…</p></main>}>
-            <CalendarApp showDay={calendarDay} onCompose={(to, subject) => { if (accounts.length) setCompose({ to, subject, accountId: accountId ?? undefined }); else toast({ kind: "error", message: "Add a mail account first." }); }} navOpen={navOpen} onCloseNav={() => setNavOpen(false)} onManage={() => { setSettingsPage({ kind: "dav" }); setView("settings"); setNavOpen(false); }} />
+            <CalendarApp tools={viewTools} showDay={calendarDay} onCompose={(to, subject) => { if (accounts.length) setCompose({ to, subject, accountId: accountId ?? undefined }); else toast({ kind: "error", message: "Add a mail account first." }); }} navOpen={navOpen} onCloseNav={() => setNavOpen(false)} onManage={() => { setSettingsPage({ kind: "dav" }); setView("settings"); setNavOpen(false); }} />
           </Suspense>
         </div>
       ) : shown === "contacts" ? (
         <div className={`layout${navOpen ? " nav-open" : ""}`}>
           <Suspense fallback={<main className="content"><p className="hint">Loading…</p></main>}>
-            <ContactsApp navOpen={navOpen} onCloseNav={() => setNavOpen(false)} onManage={() => { setSettingsPage({ kind: "dav" }); setView("settings"); setNavOpen(false); }}
+            <ContactsApp tools={viewTools} navOpen={navOpen} onCloseNav={() => setNavOpen(false)} onManage={() => { setSettingsPage({ kind: "dav" }); setView("settings"); setNavOpen(false); }}
               onCompose={(to) => { if (accounts.length) setCompose({ to, accountId: accountId ?? undefined }); else toast({ kind: "error", message: "Add a mail account first." }); }} />
           </Suspense>
           <div className="scrim" onClick={() => setNavOpen(false)} />
