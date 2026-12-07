@@ -6,6 +6,24 @@ All notable changes to NCMail are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-07
+
+### Added
+- **Talk meeting options:** choose who can join a new meeting (anyone with the link, guests too, or only the people added
+  in Talk), ask for a password (a generated one you can copy, put in the event's notes if you want), and keep everyone
+  but moderators in the lobby until the meeting starts. Passwords are required where your Nextcloud forces them.
+- **Your own Talk meetings follow the event:** the editor shows and changes who can join, the password and the lobby of a
+  meeting you moderate; renaming the event renames the conversation, and moving it moves when the lobby opens. A meeting
+  someone else runs shows "Managed in Talk" with a link to it.
+- Removing a meeting from an event, or deleting the event, asks whether to delete the Talk conversation too (when you may).
+- The event panel shows the meeting's password from the notes, with a copy button, and when guests wait in the lobby.
+
+### Changed
+- "Add Talk meeting" makes the conversation when you save the event, not when you click it: Cancel, or an event that
+  cannot be saved, leaves nothing behind in Talk.
+- Talk's own message is shown when it refuses something (a password its policy does not accept, say), not "Nextcloud
+  answered 400".
+
 ## [0.9.0] - 2026-12-07
 
 ### Added
@@ -535,7 +553,8 @@ into `custom_apps/`). The app supports Nextcloud 33, 34 and 35. See [docs/deploy
 - Shared folders follow the mail server's own permissions, which servers cache briefly, so a change can take a few
   minutes to show.
 
-[Unreleased]: https://github.com/martindahlswe/ncmail/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/martindahlswe/ncmail/compare/v0.9.1...HEAD
+[0.9.1]: https://github.com/martindahlswe/ncmail/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/martindahlswe/ncmail/compare/v0.8.5...v0.9.0
 [0.8.5]: https://github.com/martindahlswe/ncmail/compare/v0.8.4...v0.8.5
 [0.8.4]: https://github.com/martindahlswe/ncmail/compare/v0.8.3...v0.8.4
