@@ -82,8 +82,10 @@ async function open(page: Page, look: Look, view: "mail" | "contacts") {
 for (const look of LOOKS) {
   test(`Mail: ${name(look)}`, async ({ page }) => {
     await open(page, look, "mail");
-    // the count next to the folder name says "syncing…" for as long as the service is still at it: not part of the look
-    await expect(page).toHaveScreenshot(`mail-${name(look)}.png`, { maxDiffPixelRatio: 0.002, mask: [page.locator(".list-head .hint")] });
+    // the count next to the folder name says "syncing…" for as long as the service is still at it: hidden (its place kept),
+    // as it is not part of the look and its length changes
+    await page.addStyleTag({ content: ".list-head .hint { visibility: hidden; }" });
+    await expect(page).toHaveScreenshot(`mail-${name(look)}.png`, { maxDiffPixelRatio: 0.002 });
   });
 }
 // Contacts is a view of the desktop app (views.spec.ts): its looks there, and once in a plain light and dark theme
