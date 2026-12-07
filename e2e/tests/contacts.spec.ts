@@ -216,3 +216,21 @@ test("asks before throwing away changes in the editor, and searches from the hea
   await expect(editor).toHaveCount(0);
   expect(sent.filter((x) => x.method === "PUT")).toEqual([]);
 });
+
+test("in a narrow window the list and the card take turns", async ({ page }) => {
+  await playServer(page);
+  await page.setViewportSize({ width: 760, height: 800 });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Contacts", exact: true }).click();
+  const list = page.getByRole("listbox", { name: "Contacts" });
+  await expect(list.getByRole("option")).toHaveCount(4);
+  // nothing chosen: the list has the room, with no "Choose a contact" below it
+  await expect(page.getByRole("region", { name: "Contact", exact: true })).toBeHidden();
+
+  await list.getByRole("option", { name: /Anna Berg/ }).click();
+  await expect(page.getByRole("heading", { name: "Anna Berg" })).toBeVisible();
+  await expect(list).toBeHidden();
+  await page.getByRole("button", { name: "Back to the list" }).click();
+  await expect(list).toBeVisible();
+  await expect(page.getByRole("region", { name: "Contact", exact: true })).toBeHidden();
+});
