@@ -112,16 +112,20 @@ Press `?` in the app for the full list.
 | `c` | Write a new message |
 | `r` / `a` / `f` | Reply / reply all / forward |
 | `l` | Reply to the mailing list |
-| `e` / `#` / `!` | Archive / delete / report spam |
-| `s` / `u` | Star / mark as unread |
+| `e` / `#` (or `Delete`) / `!` | Archive / delete / report spam |
+| `s` / `u` / `Shift`+`I` | Star / mark as unread / mark as read |
+| `v` / `b` | Move to… / snooze… |
 | `x` | Select or deselect |
 | `⌘/Ctrl`+click | Add or remove a message from the selection |
 | `Shift`+click, `Shift`+`↓`/`↑` | Select a range |
 | `⌘/Ctrl`+`A` | Select all loaded messages |
 | `z` | Undo the last action |
+| `Shift`+`F10` or the menu key | The right-click menu of what has the focus |
 | `/` | Search |
-| `g` then `i`, `s`, `d`, `a`, `t` | Go to Inbox, Sent, Drafts, Archive, Trash |
-| `⌘/Ctrl`+`Enter` | Send |
+| `g` then `i`, `s`, `d`, `a`, `t`, `j` | Go to Inbox, Sent, Drafts, Archive, Trash, Junk |
+| `⌘/Ctrl`+`Enter` / `⌘/Ctrl`+`S` | Send / save the draft |
+
+With messages selected, the message keys act on all of them. In the desktop app, Calendar and Contacts have their own: `t` today, `j`/`k` to move, `d`/`w`/`m`/`a` for the view and `c` for a new event; `/` to search, `c` for a new contact, `e` to edit and `Enter` to write to them.
 
 ## Limits
 

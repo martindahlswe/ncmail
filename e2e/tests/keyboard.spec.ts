@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { E2E_PORT } from "../fixtures.ts";
 
 /** The app without a mouse: tab order, visible focus, dialogs that hold and return the focus, and the main shortcuts. */
 const row = (page: Page, subject: string) => page.getByRole("region", { name: "Messages" }).getByText(subject, { exact: true });
@@ -104,4 +105,129 @@ test("writes and sends a message with the keyboard alone", async ({ page }) => {
   await page.keyboard.type("Only keys were pressed.");
   await page.keyboard.press(process.platform === "darwin" ? "Meta+Enter" : "Control+Enter");
   await expect(page.getByRole("dialog", { name: "New message" })).toHaveCount(0);
+});
+
+const API = `http://127.0.0.1:${E2E_PORT}/api`;
+async function inbox() {
+  const [acct] = await (await fetch(`${API}/accounts`)).json() as { id: string }[];
+  const folder = ((await (await fetch(`${API}/accounts/${acct!.id}/folders`)).json()) as any[]).find((f) => f.specialUse === "\\Inbox");
+  return ((await (await fetch(`${API}/folders/${folder.id}/messages?threads=0`)).json()) as { items: any[] }).items;
+}
+const msg = async (subject: string) => (await inbox()).find((m) => m.subject === subject);
+const MOD = process.platform === "darwin" ? "Meta" : "Control";
+const check = (page: Page, subject: string) => page.locator(".msg-row", { hasText: subject }).locator(".msg-check").click();
+
+test("⌘/Ctrl keys typed in a message are the browser's, not mail shortcuts", async ({ page, browserName }) => {
+  await row(page, "Holiday plans").click();
+  const body = page.frameLocator('iframe[title="Message"]').getByText("Are you around in the last week of December?");
+  await body.click();
+  for (const k of ["c", "a", "f"]) await page.keyboard.press(`${MOD}+${k}`); // (⌘R would reload the page)
+  await page.waitForTimeout(500);
+  await expect(page.getByRole("dialog", { name: "New message" })).toHaveCount(0);
+  // a plain key still works from inside the message (Playwright's WebKit does not deliver keys into the message frame's listener)
+  if (browserName === "webkit") return;
+  await body.click();
+  await page.keyboard.press("r");
+  await expect(page.getByRole("dialog", { name: "New message" })).toBeVisible();
+});
+
+test("shortcuts act on the checked messages", async ({ page }) => {
+  await check(page, "Holiday plans");
+  await check(page, "Invoice 1042");
+  await page.keyboard.press("s");
+  await expect.poll(async () => [(await msg("Holiday plans")).flagged, (await msg("Invoice 1042")).flagged]).toEqual([true, true]);
+  await check(page, "Holiday plans");
+  await check(page, "Invoice 1042");
+  await page.keyboard.press("s");
+  await expect.poll(async () => [(await msg("Holiday plans")).flagged, (await msg("Invoice 1042")).flagged]).toEqual([false, false]);
+
+  await check(page, "Holiday plans");
+  await check(page, "Invoice 1042");
+  await page.keyboard.press("u");
+  await expect.poll(async () => [(await msg("Holiday plans")).seen, (await msg("Invoice 1042")).seen]).toEqual([false, false]);
+  await check(page, "Holiday plans");
+  await check(page, "Invoice 1042");
+  await page.keyboard.press("Shift+I");
+  await expect.poll(async () => [(await msg("Holiday plans")).seen, (await msg("Invoice 1042")).seen]).toEqual([true, true]);
+
+  // the Mac's delete key (Backspace) deletes, and z puts it back
+  await check(page, "Invoice 1042");
+  await page.keyboard.press("Backspace");
+  await expect(row(page, "Invoice 1042")).toHaveCount(0);
+  await expect(page.getByText("Moved 1 message to Trash")).toBeVisible(); // the server's answer carries the undo
+  await page.keyboard.press("z");
+  await expect(row(page, "Invoice 1042")).toBeVisible();
+  await expect.poll(async () => !!(await msg("Invoice 1042")), { timeout: 20_000 }).toBe(true);
+});
+
+test("Shift+F10 opens the menu of what has the focus, and v moves with a filterable list", async ({ page }) => {
+  await page.keyboard.press("j");
+  await expect.poll(() => page.evaluate(() => !!document.activeElement?.matches("button.msg.active"))).toBe(true);
+  await page.keyboard.press("Shift+F10");
+  const menu = page.locator(".ctx");
+  await expect(menu.getByRole("menuitem", { name: /^Reply r$/ })).toBeVisible();
+  await expect(menu.getByRole("menuitem", { name: /^Find messages from/ })).toBeVisible();
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Escape");
+  await expect(menu).toHaveCount(0);
+  await expect.poll(() => page.evaluate(() => !!document.activeElement?.matches("button.msg.active"))).toBe(true);
+
+  await page.keyboard.press("v");
+  await expect(menu.getByRole("menuitem", { name: "Archive" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(menu).toHaveCount(0);
+  await page.keyboard.press("b");
+  await expect(menu.getByRole("menuitem", { name: /Tomorrow/ })).toBeVisible();
+  await page.keyboard.press("Escape");
+
+  // a folder's menu from the keyboard
+  await page.getByRole("navigation", { name: "Folders" }).getByRole("button", { name: /Sent/ }).focus();
+  await page.keyboard.press("Shift+F10");
+  await expect(menu.getByRole("menuitem", { name: /Open/ })).toBeVisible();
+  await page.keyboard.press("Escape");
+});
+
+test("the key after g only goes to the folder", async ({ page }) => {
+  await row(page, "Holiday plans").click();
+  await page.keyboard.press("g");
+  await page.keyboard.press("a"); // not also Reply all
+  await expect(page.locator(".nav-item.active .nav-name").first()).toHaveText("Archive");
+  await page.waitForTimeout(300);
+  await expect(page.getByRole("dialog", { name: "New message" })).toHaveCount(0);
+  await page.keyboard.press("g");
+  await page.keyboard.press("i");
+  await expect(row(page, "Holiday plans")).toBeVisible();
+});
+
+test("⌘/Ctrl+S saves the draft, and the shortcuts list covers the keys", async ({ page }) => {
+  await page.keyboard.press("c");
+  const compose = page.getByRole("dialog", { name: "New message" });
+  await expect(compose).toBeVisible();
+  await page.keyboard.press(`${MOD}+s`);
+  await expect(compose.getByText("Nothing to save yet")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(compose).toHaveCount(0);
+
+  await page.keyboard.press("?");
+  const help = page.getByRole("dialog", { name: "Keyboard shortcuts" });
+  for (const t of ["Go to Junk", "Mark as read", "Move to…", "Snooze…", "Save the draft", "With messages selected, these act on the selection."]) await expect(help.getByText(t, { exact: true })).toBeVisible();
+  await expect(help.getByText(/opens more actions for whatever has the focus/)).toBeVisible();
+  await expect(help.getByRole("heading", { name: "Calendar" })).toHaveCount(0); // a desktop-app view
+});
+
+test("right-click menus on people in a message and on the account", async ({ page }) => {
+  await row(page, "Holiday plans").click();
+  await page.locator(".sender-main").first().click({ button: "right" });
+  const menu = page.locator(".ctx");
+  for (const t of [/^Write to /, /^Find messages from /, /^Find messages to /]) await expect(menu.getByRole("menuitem", { name: t })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await page.locator(".sender-meta .person").first().click({ button: "right" });
+  await expect(menu.getByRole("menuitem", { name: /^Write to / })).toBeVisible();
+  await expect(menu.getByRole("menuitem", { name: "Reply" })).toHaveCount(0); // that is the sender's
+  await page.keyboard.press("Escape");
+
+  await page.locator(".nav-heading-row").first().click({ button: "right" });
+  for (const t of ["New folder…", "Refresh all folders", "Account settings"]) await expect(menu.getByRole("menuitem", { name: t })).toBeVisible();
+  await menu.getByRole("menuitem", { name: "Account settings" }).click();
+  await expect(page.getByRole("dialog", { name: "Settings" })).toBeVisible();
 });

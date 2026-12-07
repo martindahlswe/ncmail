@@ -143,3 +143,48 @@ test("passes automated accessibility checks, with a card open and in the editor"
   await expect(page.getByRole("dialog", { name: "Edit contact" })).toBeVisible();
   expect(await check()).toEqual([]);
 });
+
+test("works from the keyboard and the right-click menu", async ({ page }) => {
+  await playServer(page);
+  await page.goto("/");
+  await page.getByRole("button", { name: "Contacts", exact: true }).click();
+  const list = page.getByRole("listbox", { name: "Contacts" });
+  await expect(list.getByRole("option")).toHaveCount(4);
+
+  // "/" searches, "c" adds a contact, Esc closes it again
+  await page.locator("body").press("/");
+  await expect(page.getByRole("searchbox", { name: "Search contacts" })).toBeFocused();
+  await page.getByRole("searchbox", { name: "Search contacts" }).blur();
+  await page.keyboard.press("c");
+  await expect(page.getByRole("dialog", { name: "New contact" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog", { name: "New contact" })).toHaveCount(0);
+
+  // a row's menu, then "e" edits the open contact and Enter writes to it
+  await list.getByRole("option", { name: /Anna Berg/ }).click({ button: "right" });
+  const menu = page.locator(".ctx");
+  for (const item of ["Write to Anna Berg", "Find messages from Anna Berg", "Copy email address", "Edit…", "Delete…"]) await expect(menu.getByRole("menuitem", { name: item })).toBeVisible();
+  await menu.getByRole("menuitem", { name: "Edit…" }).click();
+  await expect(page.getByRole("dialog", { name: "Edit contact" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await list.getByRole("option", { name: /Anna Berg/ }).click();
+  await expect(page.getByRole("region", { name: "Contact" }).getByRole("heading", { name: "Anna Berg" })).toBeVisible();
+  await page.keyboard.press("e");
+  await expect(page.getByRole("dialog", { name: "Edit contact" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await list.getByRole("option", { name: /Anna Berg/ }).focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("dialog", { name: "New message" }).locator(".rcpt-chip", { hasText: "Anna Berg" })).toBeVisible();
+  await page.keyboard.press("Escape");
+
+  // a read-only contact offers no editing
+  await list.getByRole("option", { name: /Doris Director/ }).click({ button: "right" });
+  await expect(menu.getByRole("menuitem", { name: "Write to Doris Director" })).toBeVisible();
+  await expect(menu.getByRole("menuitem", { name: "Edit…" })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+
+  // "g i" goes back to Mail, in the Inbox
+  await page.keyboard.press("g");
+  await page.keyboard.press("i");
+  await expect(page.getByRole("region", { name: "Messages" })).toBeVisible();
+});
