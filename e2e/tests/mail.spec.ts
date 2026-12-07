@@ -194,7 +194,7 @@ test("looks up the mail servers when someone adds their own account", async ({ p
   await expect(page.getByRole("textbox", { name: "Incoming mail (IMAP) server" })).toHaveValue("posteo.example");
   await expect(page.getByRole("textbox", { name: "Outgoing mail (SMTP) server" })).toHaveValue("posteo.example");
   await expect(page.getByRole("spinbutton", { name: "Outgoing mail (SMTP) port" })).toHaveValue("587");
-  await expect(page.getByRole("textbox", { name: "Incoming mail (IMAP) username" })).toHaveValue("pat@posteo.example");
+  await expect(page.getByRole("textbox", { name: "Incoming mail (IMAP) user name" })).toHaveValue("pat@posteo.example");
 });
 
 test("searches as you type and keeps the results until new ones arrive", async ({ page }) => {

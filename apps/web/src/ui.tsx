@@ -41,7 +41,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
 
 // ------------------------------------------------------------------ dialogs
 export interface ConfirmInput { title: string; message?: React.ReactNode; confirmLabel?: string; cancelLabel?: string; danger?: boolean }
-export interface PromptInput { title: string; label: string; initial?: string; confirmLabel?: string; message?: React.ReactNode }
+export interface PromptInput { title: string; label: string; initial?: string; confirmLabel?: string; message?: React.ReactNode; type?: "text" | "password" }
 /** More than one way to go on: the first choice is the main button (Enter, shown last); Cancel or Esc gives null. */
 export interface ChooseInput<T extends string = string> { title: string; message?: React.ReactNode; choices: { value: T; label: string; danger?: boolean }[]; cancelLabel?: string }
 interface Dialogs { confirm: (o: ConfirmInput) => Promise<boolean>; prompt: (o: PromptInput) => Promise<string | null>; choose: <T extends string>(o: ChooseInput<T>) => Promise<T | null> }
@@ -84,7 +84,7 @@ export function DialogProvider({ children }: { children: React.ReactNode }) {
               {open.kind === "prompt" && (
                 <label className="field">
                   <span className="field-label">{open.label}</span>
-                  <input autoFocus value={text} onChange={(e) => setText(e.target.value)} onFocus={(e) => e.target.select()} />
+                  <input autoFocus type={open.type ?? "text"} value={text} onChange={(e) => setText(e.target.value)} onFocus={(e) => e.target.select()} />
                 </label>
               )}
             </div>

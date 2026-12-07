@@ -8,15 +8,15 @@ import "./themes.css";
  * Mail always looked: Nextcloud's theme inside Nextcloud, otherwise the system's light or dark mode. The choice is kept in
  * this browser (like the list density) so it applies before the first paint.
  */
-export interface ThemeOption { id: ThemeId; label: string; dark: boolean; swatch: { header: string; nav: string; bg: string; accent: string } }
+export interface ThemeOption { id: ThemeId; label: string; dark: boolean; followsSystem?: true; swatch: { header: string; nav: string; bg: string; accent: string } }
 
 export const THEMES: ThemeOption[] = [
-  { id: "auto", label: "Automatic", dark: false, swatch: { header: "#ffffff", nav: "#f6f7f8", bg: "#ffffff", accent: "#0b6bcb" } },
+  { id: "auto", label: "Automatic", dark: false, followsSystem: true, swatch: { header: "#ffffff", nav: "#f6f7f8", bg: "#ffffff", accent: "#0b6bcb" } },
   { id: "light", label: "Light", dark: false, swatch: { header: "#ffffff", nav: "#f8f8f9", bg: "#ffffff", accent: "#0b6bcb" } },
   { id: "dark", label: "Dark", dark: true, swatch: { header: "#16181b", nav: "#1d1f23", bg: "#16181b", accent: "#5aa9f0" } },
-  { id: "macos", label: "macOS", dark: false, swatch: { header: "#ebeaf0", nav: "#e3e2e8", bg: "#ffffff", accent: "#007aff" } },
-  { id: "kde", label: "KDE", dark: false, swatch: { header: "#eff0f1", nav: "#eff0f1", bg: "#ffffff", accent: "#3daee9" } },
-  { id: "gnome", label: "GNOME", dark: false, swatch: { header: "#ebebed", nav: "#ebebed", bg: "#ffffff", accent: "#3584e4" } },
+  { id: "macos", label: "macOS", dark: false, followsSystem: true, swatch: { header: "#ebeaf0", nav: "#e3e2e8", bg: "#ffffff", accent: "#007aff" } },
+  { id: "kde", label: "KDE", dark: false, followsSystem: true, swatch: { header: "#eff0f1", nav: "#eff0f1", bg: "#ffffff", accent: "#3daee9" } },
+  { id: "gnome", label: "GNOME", dark: false, followsSystem: true, swatch: { header: "#ebebed", nav: "#ebebed", bg: "#ffffff", accent: "#3584e4" } },
   { id: "denim", label: "Denim", dark: false, swatch: { header: "#192a4d", nav: "#1e325c", bg: "#ffffff", accent: "#1c58d9" } },
   { id: "sapphire", label: "Sapphire", dark: false, swatch: { header: "#1542a2", nav: "#174ab5", bg: "#ffffff", accent: "#1c58d9" } },
   { id: "quartz", label: "Quartz", dark: false, swatch: { header: "#e8e9ed", nav: "#f4f4f6", bg: "#ffffff", accent: "#1c58d9" } },
