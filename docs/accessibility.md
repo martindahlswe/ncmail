@@ -28,8 +28,9 @@ Press `?` for every shortcut. The main ones:
 | `Enter` | Open the first message |
 | `Shift` + arrows, `x` | Select several messages / select this one |
 | `r`, `a`, `f` | Reply, reply to all, forward |
-| `e`, `#`, `s`, `u`, `!` | Archive, delete, star, mark unread, junk |
-| `c` | New message; `Ctrl+Enter` (`⌘+Enter` on a Mac) sends it |
+| `e`, `#`, `s`, `u`, `!` | Archive, delete, star, mark unread, junk (on the selection when there is one) |
+| `Shift+F10` or the menu key | The right-click menu of the focused message, folder or person |
+| `c` | New message; `Ctrl+Enter` (`⌘+Enter` on a Mac) sends it, `Ctrl+S` (`⌘+S`) saves the draft |
 | `g` then `i`, `s`, `d`, `a`, `t`, `j` | Go to the inbox, Sent, Drafts, Archive, Trash, Junk |
 | `Escape` | Close a dialog, clear the selection or the search |
 

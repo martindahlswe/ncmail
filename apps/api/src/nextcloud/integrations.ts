@@ -86,6 +86,17 @@ export async function integrationRoutes(app: FastifyInstance) {
       .map((r: any) => ({ token: String(r.token), name: String(r.displayName ?? r.name ?? r.token) }));
   });
 
+  // A new Talk conversation for a meeting (an event's "Add Talk meeting"): public, so guests without an account can join from its
+  // link, as Nextcloud Calendar's own "Add Talk conversation" makes it. The link goes in the event; the conversation is the user's.
+  app.post("/api/nextcloud/talk/meeting", async (req) => {
+    const b = z.object({ name: z.string().trim().min(1).max(255) }).parse(req.body);
+    const l = await requireNcLink(req.owner);
+    const room: any = await ocs(l, "POST", "/ocs/v2.php/apps/spreed/api/v4/room", { roomType: 3, roomName: b.name });
+    const token = String(room?.token ?? "");
+    if (!/^[a-z0-9]{4,64}$/i.test(token)) throw httpError(502, "Nextcloud Talk did not make the conversation.");
+    return { token, name: String(room.displayName ?? b.name), url: `${base(l)}/call/${token}` };
+  });
+
   // A calendar URL must be one of the user's own calendars (never an address from the request reaching elsewhere)
   async function ownCalendar(l: NcLink, url: string, kind: "VEVENT" | "VTODO") {
     const cal = (await discoverCalendars(cfgOf(l), kind)).find((c) => c.url === url);

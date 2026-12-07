@@ -12,6 +12,7 @@ let acctId = "", msgId = "", ncUrl = "";
 let talk = true;
 const objects = new Map<string, string>();
 const chats: { token: string; message: string }[] = [];
+const created: { roomType: number; roomName: string }[] = [];
 
 const call = async (path: string, o: { method?: string; body?: unknown } = {}) => {
   const r = await fetch(`${api.url}/api${path}`, { method: o.method ?? (o.body !== undefined ? "POST" : "GET"), headers: o.body !== undefined ? { "content-type": "application/json" } : undefined, body: o.body !== undefined ? JSON.stringify(o.body) : undefined });
@@ -36,6 +37,7 @@ beforeAll(async () => {
       if (url === "/remote.php/dav/calendars/tester/" && req.method === "PROPFIND")
         return send(207, `<?xml version="1.0"?><d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:response><d:href>/remote.php/dav/calendars/tester/</d:href><d:propstat><d:status>HTTP/1.1 200 OK</d:status><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop></d:propstat></d:response>${cal("/remote.php/dav/calendars/tester/personal/", "Personal", ["VEVENT"])}${cal("/remote.php/dav/calendars/tester/tasks/", "Tasks", ["VTODO"])}</d:multistatus>`, { "content-type": "application/xml" });
       if (url.startsWith("/remote.php/dav/calendars/tester/") && req.method === "PUT") { objects.set(url, body); return send(201, ""); }
+      if (url === "/ocs/v2.php/apps/spreed/api/v4/room" && req.method === "POST") { created.push(JSON.parse(body)); return send(201, json({ token: "meet42", displayName: JSON.parse(body).roomName, type: 3 })); }
       if (url === "/ocs/v2.php/apps/spreed/api/v4/room") return send(200, json([
         { token: "abc123", displayName: "Team", type: 2, readOnly: 0, lastActivity: 2 },
         { token: "ro999", displayName: "Announcements", type: 2, readOnly: 1, lastActivity: 3 },
@@ -77,6 +79,13 @@ describe("Nextcloud apps", () => {
     talk = false;
     expect((await call("/nextcloud/integrations")).data.talk).toBe(false);
     talk = true;
+  });
+
+  it("makes a public Talk conversation for a meeting", async () => {
+    const r = await call("/nextcloud/talk/meeting", { body: { name: "Budget meeting" } });
+    expect(r.data).toEqual({ token: "meet42", name: "Budget meeting", url: `${ncUrl}/call/meet42` });
+    expect(created.at(-1)).toEqual({ roomType: 3, roomName: "Budget meeting" });
+    expect((await call("/nextcloud/talk/meeting", { body: { name: " " } })).status).toBe(400);
   });
 
   it("turns a message into a task with a link back to it", async () => {
