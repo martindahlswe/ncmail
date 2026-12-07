@@ -26,5 +26,5 @@ export function timePresets(): { label: string; date: Date }[] {
 
 /** Menu entries for the presets, plus "Pick date and time…". */
 export function timeMenu(onPick: (d: Date) => void, onCustom: () => void): MenuItem[] {
-  return [...timePresets().map((p) => ({ label: p.label, hint: whenLabel(p.date), onClick: () => onPick(p.date) })), { divider: true, label: "", onClick: () => {} }, { label: "Pick date and time…", icon: "calendar" as const, onClick: onCustom }];
+  return [...timePresets().map((p) => ({ label: p.label, detail: whenLabel(p.date), onClick: () => onPick(p.date) })), { divider: true, label: "", onClick: () => {} }, { label: "Pick date and time…", icon: "calendar" as const, onClick: onCustom }];
 }

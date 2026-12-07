@@ -67,7 +67,7 @@ export function InviteBanner({ messageId }: { messageId: string }) {
             : inv.answer === "tentative" ? "You answered maybe. It is in your calendar."
             : removed ? "You removed it from your calendar."
             : <>In your calendar{inv.calendarName ? ` (${inv.calendarName})` : ""} as tentative, not answered yet.</>)
-            : inv.linked ? (cancelled ? "Not in your calendar." : "Not in your calendar yet.") : "Choose a calendar for invitations under Settings > Calendars and contacts > Invitations to add and answer them here."}
+            : inv.linked ? (cancelled ? "Not in your calendar." : "Not in your calendar yet.") : "Choose a calendar for invitations under Settings › Calendars and contacts › Invitations to add and answer them here."}
         </div>
       </div>
       {meeting && <button className="btn sm primary" onClick={() => openTalk(meeting, toast, inv.summary)}><Icon name="video" size={14} /> Join meeting</button>}

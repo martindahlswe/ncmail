@@ -105,7 +105,7 @@ export function DialogProvider({ children }: { children: React.ReactNode }) {
 }
 
 // ------------------------------------------------------------------ menus
-export interface MenuItem { label: string; icon?: IconName; onClick?: () => void; checked?: boolean; danger?: boolean; hint?: string; disabled?: boolean; divider?: boolean; /** a submenu (right-click menus) */ children?: MenuItem[]; /** with `children`: a type-to-filter box */ filterable?: boolean }
+export interface MenuItem { label: string; icon?: IconName; onClick?: () => void; checked?: boolean; danger?: boolean; hint?: string; /** secondary text such as a time ("Tue 08:00"), shown plain, not as a key */ detail?: string; disabled?: boolean; divider?: boolean; /** a submenu (right-click menus) */ children?: MenuItem[]; /** with `children`: a type-to-filter box */ filterable?: boolean }
 
 /** A button that opens a small list of actions. Closes on outside click or Escape. */
 export function Menu({ label, icon, items, align = "left", variant = "ghost", iconOnly, title, filterable, disabled }: {
@@ -151,6 +151,7 @@ export function Menu({ label, icon, items, align = "left", variant = "ghost", ic
               <span className="menu-check">{it.checked && <Icon name="check" size={14} />}</span>
               {it.icon && <Icon name={it.icon} size={15} />}
               <span className="menu-label">{it.label}</span>
+              {it.detail && <span className="menu-detail">{it.detail}</span>}
               {it.hint && <kbd>{it.hint}</kbd>}
             </button>
           ))}
