@@ -209,6 +209,7 @@ test("menus from a button and right-click submenus work with the arrow keys", as
 
   // a right-click submenu: Right goes into it, its arrows stay in it, Left comes back
   await row(page, "Holiday plans").click();
+  await page.locator("button.msg", { hasText: "Holiday plans" }).focus(); // (WebKit gives a clicked button no focus)
   await expect.poll(() => page.evaluate(() => !!document.activeElement?.matches("button.msg.active"))).toBe(true);
   await page.keyboard.press("Shift+F10");
   const menu = page.locator(".ctx");
