@@ -11,7 +11,7 @@ import { startApi } from "./server.ts";
  */
 const U = user(44);
 const TOKEN = "desktop-test-token-0123456789abcdefghijklmnopqrstuvwxyz";
-const PORT = 4161;
+const PORT = 4167; // its own: shared.test.ts uses 4161, and files run in parallel
 const DB = "ncmail_desktop";
 let api: { url: string; stop: () => Promise<void> };
 let nc: Server, ncUrl = "";
