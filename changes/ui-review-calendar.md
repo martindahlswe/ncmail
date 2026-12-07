@@ -3,7 +3,7 @@
 - Events with a Talk meeting show a small camera, and events you answered "Maybe" to have a dashed outline.
 
 ### Changed
-- The header names the view you are in (Mail, Calendar or Contacts), and Calendar and Contacts have their search and Refresh in the same place in the header.
+- The header names the view you are in (Mail, Calendar or Contacts), and every view has its search and Refresh in the same place in the header.
 - A Talk meeting shows as a card in the event's Location, with Copy link and Remove meeting. Who can join, the password and the lobby are plain fields, and the password row has Copy, New password and Remove buttons.
 - The meeting's link and password are no longer shown in Notes. They are still added to the event and the invitation when you save, and older events are read as before.
 - Removing a meeting and deleting an event ask the same question: keep the Talk conversation or delete it. Cancel does nothing.
