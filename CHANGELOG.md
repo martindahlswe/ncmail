@@ -6,6 +6,14 @@ All notable changes to NCMail are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.11.1] - 2026-12-08
+
+### Changed
+- **In a desktop app on a Mac, the header is the window's title bar in every theme**, not only in the macOS one: the
+  window buttons sit at its start, followed by the app's icon and name, and the header moves the window. A desktop app
+  can give its own name and icon for it, and gets an empty place in the header (before Keyboard shortcuts) for a
+  control of its own. Browsers, Linux and Windows are unchanged.
+
 ## [0.11.0] - 2026-12-08
 
 ### Added
@@ -677,7 +685,8 @@ into `custom_apps/`). The app supports Nextcloud 33, 34 and 35. See [docs/deploy
 - Shared folders follow the mail server's own permissions, which servers cache briefly, so a change can take a few
   minutes to show.
 
-[Unreleased]: https://github.com/martindahlswe/ncmail/compare/v0.11.0...HEAD
+[Unreleased]: https://github.com/martindahlswe/ncmail/compare/v0.11.1...HEAD
+[0.11.1]: https://github.com/martindahlswe/ncmail/compare/v0.11.0...v0.11.1
 [0.11.0]: https://github.com/martindahlswe/ncmail/compare/v0.10.2...v0.11.0
 [0.10.2]: https://github.com/martindahlswe/ncmail/compare/v0.10.1...v0.10.2
 [0.10.1]: https://github.com/martindahlswe/ncmail/compare/v0.10.0...v0.10.1
