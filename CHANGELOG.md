@@ -6,6 +6,15 @@ All notable changes to NCMail are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.11.2] - 2026-12-08
+
+### Added
+- **A desktop app can show mail and meetings in its menu bar (tray).** The page tells it each account's Inbox unread
+  count and the timed events from now to the end of tomorrow (where they are, and whether they have a Talk, Teams or
+  Meet link), kept current even when Calendar was never opened. Picking something there opens the event in Calendar,
+  joins its meeting, opens that account's Inbox, starts a new message or a new event. Browsers and Nextcloud's page
+  are unchanged.
+
 ## [0.11.1] - 2026-12-08
 
 ### Changed
@@ -685,7 +694,8 @@ into `custom_apps/`). The app supports Nextcloud 33, 34 and 35. See [docs/deploy
 - Shared folders follow the mail server's own permissions, which servers cache briefly, so a change can take a few
   minutes to show.
 
-[Unreleased]: https://github.com/martindahlswe/ncmail/compare/v0.11.1...HEAD
+[Unreleased]: https://github.com/martindahlswe/ncmail/compare/v0.11.2...HEAD
+[0.11.2]: https://github.com/martindahlswe/ncmail/compare/v0.11.1...v0.11.2
 [0.11.1]: https://github.com/martindahlswe/ncmail/compare/v0.11.0...v0.11.1
 [0.11.0]: https://github.com/martindahlswe/ncmail/compare/v0.10.2...v0.11.0
 [0.10.2]: https://github.com/martindahlswe/ncmail/compare/v0.10.1...v0.10.2
