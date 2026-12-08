@@ -16,7 +16,9 @@ import { onlineOrQueued, queueExpunge, queueFlags, queueMove } from "./offline.t
  */
 
 const httpError = (statusCode: number, message: string) => Object.assign(new Error(message), { statusCode });
+/** Moves, copies and deletes at once (each is kept for Undo); flag changes have no limit. */
 const MAX_ROWS = 20_000;
+const FLAG_ACTIONS = new Set(["read", "unread", "star", "unstar", "label", "unlabel"]);
 const CHUNK = 500; // UIDs per IMAP command
 
 const bodySchema = z.object({
@@ -40,6 +42,11 @@ const uidSet = (rows: { uid: string }[]) => rows.map((r) => r.uid).join(",");
 export async function bulkRoutes(app: FastifyInstance) {
   app.post("/api/messages/bulk", async (req) => {
     const b = bodySchema.parse(req.body);
+    const flagOnly = FLAG_ACTIONS.has(b.action);
+    // everything in a folder: only the messages the change is for ("Mark all as read" in a big folder touches its unread ones)
+    const flagName = b.action === "read" || b.action === "unread" ? "\\Seen" : b.action === "star" || b.action === "unstar" ? "\\Flagged" : `${LABEL_PREFIX}${b.label ?? ""}`;
+    const needs = !flagOnly ? "" : b.action === "read" || b.action === "star" || b.action === "label" ? "and not ($2 = any(m.flags))" : "and $2 = any(m.flags)";
+    const cap = flagOnly ? "" : `limit ${MAX_ROWS + 1}`;
 
     // ---- resolve the target rows ----
     let rows: { id: string; uid: string; folder_id: string; flags: string[]; path: string; account_id: string; special_use: string | null }[];
@@ -48,15 +55,17 @@ export async function bulkRoutes(app: FastifyInstance) {
       if (!b.folderId) throw httpError(400, "folderId is required for scope=folder");
       ({ rows } = await pool.query(
         `select ${cols} from messages m join folders f on f.id = m.folder_id
-         where m.folder_id = $1 and ${READABLE_SQL} ${b.unreadOnly ? "and not ('\\Seen' = any(m.flags))" : ""} limit ${MAX_ROWS + 1}`, [b.folderId]));
+         where m.folder_id = $1 and ${READABLE_SQL} ${b.unreadOnly ? "and not ('\\Seen' = any(m.flags))" : ""} ${needs} ${cap}`, flagOnly ? [b.folderId, flagName] : [b.folderId]));
     } else {
       if (b.threadIds.length && !b.folderId) throw httpError(400, "folderId is required with threadIds");
       ({ rows } = await pool.query(
         `select ${cols} from messages m join folders f on f.id = m.folder_id
-         where (m.id = any($1::bigint[]) or (m.folder_id = $2 and m.thread_id = any($3::bigint[]))) and ${READABLE_SQL} limit ${MAX_ROWS + 1}`,
+         where (m.id = any($1::bigint[]) or (m.folder_id = $2 and m.thread_id = any($3::bigint[]))) and ${READABLE_SQL} ${cap}`,
         [b.messageIds, b.folderId ?? null, b.threadIds]));
     }
-    if (rows.length > MAX_ROWS) throw httpError(400, `Too many messages at once (limit ${MAX_ROWS})`);
+    if (!flagOnly && rows.length > MAX_ROWS) {
+      throw httpError(400, `That is more than ${MAX_ROWS.toLocaleString("en-US")} messages, more than can be ${b.action === "copy" ? "copied" : b.action === "delete" ? "deleted" : "moved"} at once. Select fewer, and do the rest after.`);
+    }
     if (!rows.length) return { affected: 0 };
     const accountId = rows[0]!.account_id;
     if (rows.some((r) => r.account_id !== accountId)) throw httpError(400, "All messages must belong to the same account");
