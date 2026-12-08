@@ -6,6 +6,13 @@ All notable changes to NCMail are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-08
+
+### Added
+- **Contact groups in Contacts** (desktop app). Nextcloud Contacts' groups are listed under their address book with how many are in each; a group narrows the list, and search works inside it. A contact shows its groups, and the editor adds and removes them, suggesting the existing names. **Add to group** in a contact's right-click menu, and **New group…**, **Rename group…** and **Delete group…**, change each member's card on the server. Renaming and deleting show their progress, say which cards could not be changed, and can be undone. Deleting a group never deletes its contacts. **Write to group** writes to everyone in it (their preferred address), and the composer says how many have no address. Typing a group's name in a recipient field offers the whole group.
+- Groups made in Apple's Contacts on a Mac, iPhone or iPad are listed as groups, not as contacts, and their members can be changed there too. New groups are made the way Nextcloud Contacts makes them.
+- Your Nextcloud **Teams** are listed with their members, with **Write to team**, when that Nextcloud has Teams.
+
 ## [0.9.3] - 2026-12-07
 
 ### Changed
@@ -622,7 +629,8 @@ into `custom_apps/`). The app supports Nextcloud 33, 34 and 35. See [docs/deploy
 - Shared folders follow the mail server's own permissions, which servers cache briefly, so a change can take a few
   minutes to show.
 
-[Unreleased]: https://github.com/martindahlswe/ncmail/compare/v0.9.3...HEAD
+[Unreleased]: https://github.com/martindahlswe/ncmail/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/martindahlswe/ncmail/compare/v0.9.3...v0.10.0
 [0.9.3]: https://github.com/martindahlswe/ncmail/compare/v0.9.2...v0.9.3
 [0.9.2]: https://github.com/martindahlswe/ncmail/compare/v0.9.1...v0.9.2
 [0.9.1]: https://github.com/martindahlswe/ncmail/compare/v0.9.0...v0.9.1
