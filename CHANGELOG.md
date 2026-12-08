@@ -6,6 +6,17 @@ All notable changes to NCMail are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.10.2] - 2026-12-08
+
+### Added
+- **Teams and Google Meet meetings in Calendar** look and work like Talk meetings: the event shows a camera, its
+  right-click menu and its panel have **Join meeting** (it opens the link in the browser, which hands it to the Teams app
+  when that is installed), and the panel shows where the link goes, the Teams meeting ID and passcode with copy buttons,
+  and the first dial-in number. The invitation's standard text is left out of the notes, so only the organizer's own text
+  shows; text in a layout NCMail does not know is left as it is. Only the services' own links count (https on
+  teams.microsoft.com, teams.live.com and meet.google.com). A Talk meeting comes first when an event has both. Mail's
+  invitation banner has **Join meeting** for them too.
+
 ## [0.10.1] - 2026-12-08
 
 ### Changed
@@ -645,7 +656,8 @@ into `custom_apps/`). The app supports Nextcloud 33, 34 and 35. See [docs/deploy
 - Shared folders follow the mail server's own permissions, which servers cache briefly, so a change can take a few
   minutes to show.
 
-[Unreleased]: https://github.com/martindahlswe/ncmail/compare/v0.10.1...HEAD
+[Unreleased]: https://github.com/martindahlswe/ncmail/compare/v0.10.2...HEAD
+[0.10.2]: https://github.com/martindahlswe/ncmail/compare/v0.10.1...v0.10.2
 [0.10.1]: https://github.com/martindahlswe/ncmail/compare/v0.10.0...v0.10.1
 [0.10.0]: https://github.com/martindahlswe/ncmail/compare/v0.9.3...v0.10.0
 [0.9.3]: https://github.com/martindahlswe/ncmail/compare/v0.9.2...v0.9.3
