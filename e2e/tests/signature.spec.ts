@@ -81,12 +81,16 @@ test("copying a formatted signature from a web page keeps it as HTML too", async
   const box = settings.getByRole("textbox", { name: "Signature HTML" });
   await expect(box).toHaveValue(/^<table cellpadding="0" style="border-collapse:collapse">.*Ada Lovelace.*<\/table>$/);
   await expect(box).not.toHaveValue(/StartFragment|<body/);
-  // and plain text still goes into the editor as text. The button is scrolled to the middle first: scrolled only just into
-  // view it lies under the sticky "You have unsaved changes" bar, which then took the click in Firefox now and then.
+  // and plain text still goes into the editor as text. The sticky "You have unsaved changes" bar appears after the paste and
+  // moves what is under it: waited for first, and the button is scrolled to the middle (only just into view it lies under that
+  // bar). At the end of the page it cannot be centred and Firefox now and then still lost the click, so it is clicked again
+  // until the editor is back.
+  await expect(settings.getByRole("group", { name: "Unsaved changes" })).toBeVisible();
   const toEditor = settings.getByRole("button", { name: "Use the editor instead" });
-  await toEditor.evaluate((e) => e.scrollIntoView({ block: "center" }));
-  await toEditor.click();
-  await expect(box).toHaveCount(0);
+  await expect(async () => {
+    if (await toEditor.count()) { await toEditor.evaluate((e) => e.scrollIntoView({ block: "center" })); await toEditor.click({ timeout: 2000 }); }
+    await expect(box).toHaveCount(0, { timeout: 2000 });
+  }).toPass({ timeout: 15_000 });
   await settings.locator(".ProseMirror").click();
   await page.keyboard.press(process.platform === "darwin" ? "Meta+A" : "Control+A");
   await paste(page, { "text/plain": "Best regards, Ada" });

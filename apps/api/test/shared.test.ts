@@ -113,8 +113,13 @@ describe("public folders", { timeout: 150_000 }, () => {
     const news = await until(reader, (l) => l.find((x) => x.path === "Public/News"), "the public folder");
     expect(news).toMatchObject({ namespace: "shared", sharedOwner: null, rights: "lrs", specialUse: null, selectable: true });
     expect((await reader.folders()).find((x: any) => x.path === "Public")).toMatchObject({ namespace: "shared", selectable: false });
-    await syncFolder(news.id);
-    expect(await waitFor(async () => { const l = (await messages(news.id)).map((m) => m.subject); return l.length ? l : false; }, { what: "the public folder's messages" })).toEqual(["Company news"]);
+    // The mail server takes up to a second (its ACL cache) to let every one of the reader's connections open a folder just
+    // shared: a sync on a connection that has not caught up yet is refused, so it is asked for again until the mail is there.
+    expect(await waitFor(async () => {
+      await syncFolder(news.id);
+      const l = (await messages(news.id)).map((m) => m.subject);
+      return l.length ? l : false;
+    }, { what: "the public folder's messages", interval: 1000 })).toEqual(["Company news"]);
   });
 
   it("cannot be managed by a reader", async () => {
