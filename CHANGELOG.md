@@ -6,6 +6,27 @@ All notable changes to NCMail are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-08
+
+### Added
+- **Compose in a window of its own.** "Open in a new window" in the composer's header saves the draft and goes on
+  with it in a separate window (a pop-up in a browser). Sending, scheduling, discarding and closing work as before;
+  "Sending…" with Undo shows in the main window, and Undo opens the message there again. Closing the window keeps
+  what was written as a draft. Not offered inside Nextcloud's page or on narrow screens.
+
+### Changed
+- **The composer, the event and contact editors and the attachment viewer are windows you can move and resize.**
+  Drag the header to move one and an edge or the corner grip to resize it. Each kind opens where you left it, and it
+  stays inside the app when the app's window gets smaller. The composer no longer covers the app: it opens at the
+  bottom right, and the rest of Mail stays usable while you write. The editors and the viewer keep a light backdrop.
+  On narrow screens they stay full-screen sheets.
+
+### Fixed
+- **Mark all as read** failed in a folder with more than 20,000 messages ("Too many messages at once (limit 20000)"),
+  even when only a few hundred were unread. It now changes only the unread ones, and marking messages read or unread,
+  starring and labelling have no limit at all. Moving, copying or deleting more than 20,000 messages at once still
+  is not possible, and now says so in plain words.
+
 ## [0.10.2] - 2026-12-08
 
 ### Added
@@ -656,7 +677,8 @@ into `custom_apps/`). The app supports Nextcloud 33, 34 and 35. See [docs/deploy
 - Shared folders follow the mail server's own permissions, which servers cache briefly, so a change can take a few
   minutes to show.
 
-[Unreleased]: https://github.com/martindahlswe/ncmail/compare/v0.10.2...HEAD
+[Unreleased]: https://github.com/martindahlswe/ncmail/compare/v0.11.0...HEAD
+[0.11.0]: https://github.com/martindahlswe/ncmail/compare/v0.10.2...v0.11.0
 [0.10.2]: https://github.com/martindahlswe/ncmail/compare/v0.10.1...v0.10.2
 [0.10.1]: https://github.com/martindahlswe/ncmail/compare/v0.10.0...v0.10.1
 [0.10.0]: https://github.com/martindahlswe/ncmail/compare/v0.9.3...v0.10.0
