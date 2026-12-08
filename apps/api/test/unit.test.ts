@@ -1691,3 +1691,78 @@ describe("HTTP requests to other servers (netguard httpRequest)", async () => {
     await expect(r.text()).rejects.toThrow(/connection closed/);
   });
 });
+
+describe("A desktop app's menu bar (apps/web/src/menuBarState.ts)", async () => {
+  const { menuBarState, menuBarRange, isoLocal } = await import("../../web/src/menuBarState.ts");
+  const base = "https://cloud.example.com/nc";
+  const now = new Date(2026, 11, 8, 10, 15); // Tuesday 8 December, 10:15 local time
+  const at = (day: number, h: number, m = 0) => new Date(2026, 11, day, h, m).toISOString();
+  let n = 0;
+  const ev = (o: Record<string, unknown>) => ({ id: `e${++n}`, title: "Meeting", start: at(8, 11), end: at(8, 12), allDay: false, location: "", description: "", status: "CONFIRMED", ...o });
+  const TEAMS = "https://teams.microsoft.com/l/meetup-join/19%3ameeting_ZmFrZQ%40thread.v2/0";
+
+  it("counts each account's Inbox unread, named as the folder list heads it", () => {
+    const s = menuBarState(
+      [{ id: "a1", name: "Work", email: "me@work.example" }, { id: "a2", name: "", email: "me@home.example" }, { id: "a3", name: "New", email: "new@example.com" }],
+      [{ accountId: "a1", specialUse: "\\Sent", unseen: 9 }, { accountId: "a1", specialUse: "\\Inbox", unseen: 4 }, { accountId: "a2", specialUse: "\\Inbox", unseen: 0 }],
+      [], base, now);
+    expect(s).toEqual({ mail: [{ accountId: "a1", name: "Work", unread: 4 }, { accountId: "a2", name: "me@home.example", unread: 0 }, { accountId: "a3", name: "New", unread: 0 }], events: [] });
+  });
+
+  it("lists the timed events from now to the end of tomorrow, soonest first, in progress ones included", () => {
+    const list = [
+      ev({ title: "Tomorrow late", start: at(9, 22), end: at(9, 23, 30) }),
+      ev({ title: "Going on", start: at(8, 10), end: at(8, 11) }),
+      ev({ title: "Over", start: at(8, 9), end: at(8, 10, 15) }), // ends now
+      ev({ title: "Day after", start: at(10, 0), end: at(10, 1) }),
+      ev({ title: "All day", start: at(8, 0), end: at(9, 0), allDay: true }),
+      ev({ title: "Cancelled", status: "CANCELLED" }),
+      ev({ title: "Conference", start: at(8, 8), end: at(9, 8) }), // 24 hours: not a meeting
+      ev({ title: "Overnight", start: at(7, 22), end: at(8, 11) }), // 13 hours, started yesterday, still going on
+      ev({ title: "Lunch", start: at(8, 12), end: at(8, 13) }),
+    ];
+    const s = menuBarState([], [], list, base, now);
+    expect(s.events.map((e) => e.title)).toEqual(["Overnight", "Going on", "Lunch", "Tomorrow late"]);
+    // ISO times with the local offset, the same instants
+    const lunch = s.events[2]!;
+    expect(lunch.start).toMatch(/^2026-12-08T12:00:00[+-]\d\d:\d\d$/);
+    expect(new Date(lunch.start).getTime()).toBe(new Date(2026, 11, 8, 12).getTime());
+    expect(new Date(lunch.end).getTime()).toBe(new Date(2026, 11, 8, 13).getTime());
+    expect(lunch).toEqual({ id: expect.any(String), title: "Lunch", start: lunch.start, end: lunch.end, joinable: false });
+  });
+
+  it("keeps at most 20, the soonest", () => {
+    const many = Array.from({ length: 30 }, (_, i) => ev({ title: `M${i}`, start: at(8, 11, i), end: at(8, 11, i + 30) })).reverse();
+    const s = menuBarState([], [], many, base, now);
+    expect(s.events).toHaveLength(20);
+    expect(s.events[0]!.title).toBe("M0");
+    expect(s.events[19]!.title).toBe("M19");
+  });
+
+  it("says where: the meeting's service when it has a link (Talk first), otherwise the location on one line", () => {
+    const s = menuBarState([], [], [
+      ev({ title: "Teams", start: at(8, 11, 1), location: "Microsoft Teams Meeting", description: `Join: <${TEAMS}>` }),
+      ev({ title: "Meet", start: at(8, 11, 2), description: "Join with Google Meet: https://meet.google.com/abc-defg-hij" }),
+      ev({ title: "Talk", start: at(8, 11, 3), location: "Room 4", description: `https://cloud.example.com/nc/call/abc123xy and ${TEAMS}` }),
+      ev({ title: "Room", start: at(8, 11, 4), location: "  Room 4,\n  second floor  " }),
+      ev({ title: "Nowhere", start: at(8, 11, 5), location: "   " }),
+      ev({ title: "Elsewhere", start: at(8, 11, 6), location: "https://cloud.example.com.evil.example/nc/call/abc123xy" }), // not this Nextcloud: a place, not a meeting
+    ], base, now);
+    expect(s.events.map((e) => [e.title, e.where, e.joinable])).toEqual([
+      ["Teams", "Microsoft Teams meeting", true],
+      ["Meet", "Google Meet", true],
+      ["Talk", "Nextcloud Talk", true],
+      ["Room", "Room 4, second floor", false],
+      ["Nowhere", undefined, false],
+      ["Elsewhere", "https://cloud.example.com.evil.example/nc/call/abc123xy", false],
+    ]);
+    expect("where" in s.events[4]!).toBe(false);
+  });
+
+  it("asks the calendar from early enough for an event going on now to the end of tomorrow", () => {
+    const r = menuBarRange(now);
+    expect(r.to.getTime()).toBe(new Date(2026, 11, 10).getTime());
+    expect(r.from.getTime()).toBe(now.getTime() - 20 * 3_600_000);
+    expect(isoLocal(new Date(2026, 0, 2, 3, 4, 5))).toMatch(/^2026-01-02T03:04:05[+-]\d\d:\d\d$/);
+  });
+});
