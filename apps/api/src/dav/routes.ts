@@ -4,7 +4,7 @@ import { z } from "zod";
 import { pool, runOnce } from "../db.ts";
 import { decrypt, encrypt, seal, unseal } from "../crypto.ts";
 import { getNcLink, ncEmail, onNcLinked } from "../nextcloud/link.ts";
-import { summaryOf } from "./vcard.ts";
+import { summaryOf, type Summary } from "./vcard.ts";
 import { addressbookMultiget, addressbookQuery, davUrl, deleteObject, discover, getObject, httpError, listCollections, listEtags, multiget, putObject, type DavCreds } from "./client.ts";
 import { isDown, markDown, markUp, offlineChanges, unreachable, withinWait } from "../offline.ts";
 import { bounds, expand, hasMaster, newBudget, newObject, removeOccurrence, setAnswer, update, type EventFields } from "./events.ts";
@@ -218,15 +218,16 @@ const queued = new Map<string, Promise<number>>();
 /** Cards asked for in one request: small enough that a slow server (photos made on the fly) answers well within the time limit. */
 const BATCH = 25;
 
-type CardRow = { href: string; etag: string; sealed: string; name: string; emails: string[]; org: string; phones: string[] };
+type CardRow = { href: string; etag: string; sealed: string } & Summary;
 const toRow = (x: { url: string; etag: string; data: string }): CardRow => ({ href: x.url, etag: x.etag, sealed: seal("card", x.data, x.url).toString("base64"), ...summaryOf(x.data) });
 const insertCards = (db: { query: typeof pool.query }, bookId: string, rows: CardRow[]) => rows.length ? db.query(
-  `insert into dav_contacts (collection_id, href, name, emails, org, phones, etag, sealed)
-   select $1, t.href, t.name, array(select jsonb_array_elements_text(t.emails)), t.org, array(select jsonb_array_elements_text(t.phones)), t.etag, decode(t.sealed, 'base64')
-   from jsonb_to_recordset($2::jsonb) as t(href text, name text, emails jsonb, org text, phones jsonb, etag text, sealed text)
+  `insert into dav_contacts (collection_id, href, name, emails, org, phones, etag, sealed, uid, categories, kind, members)
+   select $1, t.href, t.name, array(select jsonb_array_elements_text(t.emails)), t.org, array(select jsonb_array_elements_text(t.phones)), t.etag, decode(t.sealed, 'base64'),
+     t.uid, array(select jsonb_array_elements_text(t.categories)), t.kind, array(select jsonb_array_elements_text(t.members))
+   from jsonb_to_recordset($2::jsonb) as t(href text, name text, emails jsonb, org text, phones jsonb, etag text, sealed text, uid text, categories jsonb, kind text, members jsonb)
    where exists (select 1 from dav_collections where id = $1 and enabled) -- not into a book switched off meanwhile
    on conflict (collection_id, href) do update set name = excluded.name, emails = excluded.emails, org = excluded.org, phones = excluded.phones,
-     etag = excluded.etag, sealed = excluded.sealed`, [bookId, JSON.stringify([...new Map(rows.map((r) => [r.href, r])).values()])]) : Promise.resolve(); // one row per card, even if an answer names it twice
+     etag = excluded.etag, sealed = excluded.sealed, uid = excluded.uid, categories = excluded.categories, kind = excluded.kind, members = excluded.members`, [bookId, JSON.stringify([...new Map(rows.map((r) => [r.href, r])).values()])]) : Promise.resolve(); // one row per card, even if an answer names it twice
 
 /**
  * Brings one address book's copy up to date: the server lists its cards with their ETags, cards that are gone are removed, and

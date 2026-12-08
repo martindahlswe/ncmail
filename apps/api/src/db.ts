@@ -326,6 +326,11 @@ const SCHEMA = `
     alter table dav_contacts add column if not exists etag text not null default '';
     alter table dav_contacts add column if not exists sealed bytea;
     alter table dav_contacts add column if not exists phones text[] not null default '{}';
+    -- contact groups: the card's UID, its CATEGORIES, and for a group card as Apple makes them, KIND and its members' UIDs
+    alter table dav_contacts add column if not exists uid text not null default '';
+    alter table dav_contacts add column if not exists categories text[] not null default '{}';
+    alter table dav_contacts add column if not exists kind text not null default '';
+    alter table dav_contacts add column if not exists members text[] not null default '{}';
     -- labels (names and colours; the label itself is an IMAP keyword on each message), saved searches, snoozed messages
     create table if not exists labels (
       account_id uuid not null references accounts(id) on delete cascade,

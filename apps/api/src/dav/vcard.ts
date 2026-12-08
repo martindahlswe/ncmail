@@ -15,8 +15,19 @@ export interface ContactFields {
   emails: Typed[]; phones: Typed[]; addresses: Address[]; urls: Typed[];
   birthday: string;      // YYYY-MM-DD, or --MM-DD without a year; "" when none
   note: string;
+  /** CATEGORIES: the groups the contact is in (Nextcloud Contacts' "Contact groups"). Left out: the card's stay as they are. */
+  categories?: string[];
 }
-export interface Card extends ContactFields { uid: string; version: string; photo: string | null }
+export interface Card extends ContactFields {
+  uid: string; version: string; photo: string | null;
+  categories: string[];
+  /** The address marked as preferred (PREF), else the first one. */
+  preferredEmail: string;
+  /** "group" for a group card as Apple's Contacts makes them (KIND:group, or X-ADDRESSBOOKSERVER-KIND:group in vCard 3.0). */
+  kind: "" | "group";
+  /** A group card's members: the UIDs of their cards (urn:uuid: taken off), or another address as it was written. */
+  members: string[];
+}
 
 interface Line { group: string; name: string; params: Record<string, string[]>; value: string; raw: string }
 
@@ -52,6 +63,25 @@ const unesc = (s: string) => s.replace(/\\([nN,;\\])/g, (_, c) => (c === "n" || 
 const esc = (s: string) => s.replace(/\\/g, "\\\\").replace(/;/g, "\\;").replace(/,/g, "\\,").replace(/\r?\n/g, "\\n");
 /** A structured value (N, ADR, ORG) split at the semicolons that are not escaped. */
 const fieldsOf = (v: string) => v.split(/(?<!\\);/).map(unesc);
+/**
+ * A list value (CATEGORIES): the parts between the commas that are not escaped, each unescaped. "Board\, Inc,Family" is
+ * two groups, "Board, Inc" and "Family"; a backslash before a backslash is one backslash ("a\\,b" is "a\" and "b").
+ */
+export function splitList(v: string): string[] {
+  const out: string[] = [];
+  let cur = "";
+  for (let i = 0; i < v.length; i++) {
+    const c = v[i]!;
+    if (c === "\\" && i + 1 < v.length) { const n = v[++i]!; cur += n === "n" || n === "N" ? "\n" : n; }
+    else if (c === ",") { out.push(cur); cur = ""; }
+    else cur += c;
+  }
+  out.push(cur);
+  return out.map((x) => x.trim()).filter(Boolean);
+}
+/** Group names as one CATEGORIES value: each escaped, so a comma in a name stays part of it. */
+export const joinList = (names: string[]) => names.map(esc).join(",");
+const uidOf = (member: string) => member.trim().replace(/^urn:uuid:/i, "");
 
 /** The type as people say it: home, work, cell, ... ("pref", "internet", "voice" say nothing about which one it is). */
 const NOISE = new Set(["PREF", "INTERNET", "VOICE", "X400", "MSG", "POSTAL", "PARCEL", "DOM", "INTL"]);
@@ -95,7 +125,9 @@ function lines(text: string): Line[] {
 export function parseCard(text: string): Card {
   const ls = lines(text);
   const labels = new Map(ls.filter((l) => l.name === "X-ABLABEL" && l.group).map((l) => [l.group, unesc(l.value)]));
-  const c: Card = { uid: "", version: "3.0", name: "", given: "", family: "", nickname: "", org: "", title: "", emails: [], phones: [], addresses: [], urls: [], birthday: "", note: "", photo: null };
+  const c: Card = { uid: "", version: "3.0", name: "", given: "", family: "", nickname: "", org: "", title: "", emails: [], phones: [], addresses: [], urls: [], birthday: "", note: "", photo: null,
+    categories: [], preferredEmail: "", kind: "", members: [] };
+  let preferred = "";
   for (const l of ls) {
     switch (l.name) {
       case "UID": c.uid = l.value.trim(); break;
@@ -105,7 +137,14 @@ export function parseCard(text: string): Card {
       case "NICKNAME": c.nickname = unesc(l.value).trim(); break;
       case "ORG": c.org = fieldsOf(l.value).map((x) => x.trim()).filter(Boolean).join(", "); break;
       case "TITLE": c.title = unesc(l.value).trim(); break;
-      case "EMAIL": { const v = unesc(l.value).trim().replace(/^mailto:/i, ""); if (v) c.emails.push({ type: typeOf(l, labels), value: v }); break; }
+      case "EMAIL": {
+        const v = unesc(l.value).trim().replace(/^mailto:/i, "");
+        if (!v) break;
+        c.emails.push({ type: typeOf(l, labels), value: v });
+        // vCard 3.0: TYPE=pref; 4.0: PREF=1 (the lower, the more preferred; 1 is the one)
+        if (!preferred && ((l.params.TYPE ?? []).some((t) => t.split(",").some((x) => x.toUpperCase() === "PREF")) || (l.params.PREF ?? []).includes("1"))) preferred = v;
+        break;
+      }
       case "TEL": { const v = unesc(l.value).trim().replace(/^tel:/i, ""); if (v) c.phones.push({ type: typeOf(l, labels), value: v }); break; }
       case "URL": { const v = unesc(l.value).trim(); if (v) c.urls.push({ type: typeOf(l, labels), value: v }); break; }
       case "ADR": {
@@ -117,16 +156,23 @@ export function parseCard(text: string): Card {
       case "BDAY": c.birthday = birthdayOf(l.value); break;
       case "NOTE": c.note = unesc(l.value).replace(/\r\n/g, "\n").trim(); break;
       case "PHOTO": c.photo ??= photoOf(l); break;
+      case "CATEGORIES": for (const g of splitList(l.value)) if (!c.categories.includes(g)) c.categories.push(g); break;
+      case "KIND": case "X-ADDRESSBOOKSERVER-KIND": if (l.value.trim().toLowerCase() === "group") c.kind = "group"; break;
+      case "MEMBER": case "X-ADDRESSBOOKSERVER-MEMBER": { const m = uidOf(unesc(l.value)); if (m && !c.members.includes(m)) c.members.push(m); break; }
     }
   }
+  c.preferredEmail = preferred || c.emails[0]?.value || "";
   if (!c.name) c.name = [c.given, c.family].filter(Boolean).join(" ") || c.org || c.emails[0]?.value || "";
   return c;
 }
 
-/** What the suggestions table keeps of a card. */
-export function summaryOf(text: string): { name: string; emails: string[]; org: string; phones: string[] } {
+export interface Summary { name: string; emails: string[]; org: string; phones: string[]; uid: string; categories: string[]; kind: string; members: string[] }
+/** What the copy of an address book keeps of a card besides the card itself: for the list, suggestions and groups. */
+export function summaryOf(text: string): Summary {
   const c = parseCard(text);
-  return { name: c.name, emails: [...new Set(c.emails.map((e) => e.value.toLowerCase()).filter((e) => e.includes("@")))], org: c.org, phones: c.phones.map((p) => p.value) };
+  // the preferred address first: it is the one "Write to group" uses
+  const emails = [c.preferredEmail, ...c.emails.map((e) => e.value)].map((e) => e.toLowerCase()).filter((e) => e.includes("@"));
+  return { name: c.name, emails: [...new Set(emails)], org: c.org, phones: c.phones.map((p) => p.value), uid: c.uid, categories: c.categories, kind: c.kind, members: c.members };
 }
 
 // ---- writing ----
@@ -161,6 +207,16 @@ function typeParam(prop: string, type: string, v4: boolean): string {
 /** The properties the Contacts view edits; on a change they are written anew and the rest of the card is kept. */
 const EDITED = new Set(["FN", "N", "NICKNAME", "ORG", "TITLE", "EMAIL", "TEL", "ADR", "URL", "BDAY", "NOTE", "REV"]);
 
+/** Group names as they are kept: no control characters or line ends, trimmed, at most 200 characters, each once. */
+export function cleanGroups(names: string[]): string[] {
+  const out: string[] = [];
+  for (const n of names) {
+    const v = n.replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim().slice(0, 200);
+    if (v && !out.includes(v)) out.push(v);
+  }
+  return out.slice(0, 100);
+}
+
 export function clean(f: ContactFields): ContactFields {
   const t = (s: string | undefined, max = 1000) => (s ?? "").replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, "").trim().slice(0, max);
   const typed = (l: Typed[]) => l.map((x) => ({ type: t(x.type, 40), value: t(x.value, 500) })).filter((x) => x.value).slice(0, 50);
@@ -171,6 +227,7 @@ export function clean(f: ContactFields): ContactFields {
       .filter((a) => a.street || a.city || a.region || a.postcode || a.country).slice(0, 20),
     birthday: /^(\d{4}|--)-?\d{2}-\d{2}$/.test(t(f.birthday)) ? t(f.birthday) : "",
     note: t(f.note, 20_000),
+    ...(f.categories ? { categories: cleanGroups(f.categories) } : {}),
   };
 }
 
@@ -185,7 +242,8 @@ export function buildCard(fields: ContactFields, opts: { existing?: string; uid?
   const v4 = version.startsWith("4");
   // groups (Apple's item1.EMAIL with its item1.X-ABLabel) whose edited property goes: their label goes with it
   const droppedGroups = new Set(old.filter((l) => EDITED.has(l.name) && l.group).map((l) => l.group));
-  const kept = old.filter((l) => !["BEGIN", "END", "VERSION"].includes(l.name) && !EDITED.has(l.name) && !(l.group && droppedGroups.has(l.group)));
+  const edited = (l: Line) => EDITED.has(l.name) || (!!f.categories && l.name === "CATEGORIES");
+  const kept = old.filter((l) => !["BEGIN", "END", "VERSION"].includes(l.name) && !edited(l) && !(l.group && droppedGroups.has(l.group)));
   const name = f.name || [f.given, f.family].filter(Boolean).join(" ") || f.org || f.emails[0]?.value || "No name";
   const out: string[] = ["BEGIN:VCARD", `VERSION:${version}`];
   if (!kept.some((l) => l.name === "UID")) out.push(`UID:${opts.uid ?? cryptoUid()}`);
@@ -210,9 +268,52 @@ export function buildCard(fields: ContactFields, opts: { existing?: string; uid?
   for (const u of f.urls) put("URL", u.type, u.value.replace(/\r?\n/g, ""));
   if (f.birthday) out.push(f.birthday.startsWith("--") ? (v4 ? `BDAY:${f.birthday.replace(/^--(\d{2})-?(\d{2})$/, "--$1$2")}` : `BDAY;X-APPLE-OMIT-YEAR=1604:1604-${f.birthday.slice(2)}`) : `BDAY:${f.birthday}`);
   if (f.note) out.push(`NOTE:${esc(f.note)}`);
+  if (f.categories?.length) out.push(`CATEGORIES:${joinList(f.categories)}`);
   out.push(`REV:${(opts.now ?? new Date()).toISOString().replace(/[-:]/g, "").replace(/\.\d{3}/, "")}`);
   out.push("END:VCARD");
   return out.map(fold).join("\r\n") + "\r\n";
+}
+
+const rev = (now = new Date()) => `REV:${now.toISOString().replace(/[-:]/g, "").replace(/\.\d{3}/, "")}`;
+
+/**
+ * A card with its groups changed and nothing else: `add` and `remove` are applied to the groups it has now (so a group
+ * another app added meanwhile stays), and every other line is kept exactly as it was. Several CATEGORIES lines become one.
+ */
+export function patchGroups(text: string, change: { add?: string[]; remove?: string[] }, now?: Date): { text: string; categories: string[]; changed: boolean } {
+  const ls = lines(text);
+  const before = parseCard(text).categories;
+  const remove = new Set(cleanGroups(change.remove ?? []));
+  const after = cleanGroups([...before.filter((g) => !remove.has(g)), ...(change.add ?? [])]);
+  if (after.length === before.length && after.every((g, i) => g === before[i])) return { text, categories: before, changed: false };
+  const out = ls.filter((l) => l.name !== "CATEGORIES" && l.name !== "REV" && l.name !== "END").map((l) => l.raw);
+  if (after.length) out.push(`CATEGORIES:${joinList(after)}`);
+  out.push(rev(now), "END:VCARD");
+  return { text: out.map(fold).join("\r\n") + "\r\n", categories: after, changed: true };
+}
+
+/**
+ * A group card (Apple's) with members added or taken out, given as card UIDs, and its name changed: written the way the card
+ * already writes them (MEMBER in vCard 4.0, X-ADDRESSBOOKSERVER-MEMBER in 3.0). Every other line is kept as it was.
+ */
+export function patchGroupCard(text: string, change: { add?: string[]; remove?: string[]; name?: string }, now?: Date): { text: string; members: string[]; changed: boolean } {
+  const ls = lines(text);
+  const card = parseCard(text);
+  if (card.kind !== "group") throw Object.assign(new Error("That card is not a group."), { statusCode: 400 });
+  const prop = ls.some((l) => l.name === "MEMBER") || (!ls.some((l) => l.name === "X-ADDRESSBOOKSERVER-MEMBER") && card.version.startsWith("4")) ? "MEMBER" : "X-ADDRESSBOOKSERVER-MEMBER";
+  const remove = new Set((change.remove ?? []).map(uidOf));
+  const add = (change.add ?? []).map(uidOf).filter((u) => u && !card.members.includes(u) && !remove.has(u));
+  const name = change.name?.replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, 200);
+  const renamed = !!name && name !== card.name;
+  const dropped = card.members.filter((m) => remove.has(m));
+  if (!add.length && !dropped.length && !renamed) return { text, members: card.members, changed: false };
+  const out = ls.filter((l) => l.name !== "END" && l.name !== "REV"
+    && !((l.name === "MEMBER" || l.name === "X-ADDRESSBOOKSERVER-MEMBER") && remove.has(uidOf(unesc(l.value))))
+    && !(renamed && (l.name === "FN" || l.name === "N"))).map((l) => l.raw);
+  if (renamed) out.push(`FN:${esc(name)}`, `N:${esc(name)};;;;`);
+  for (const u of add) out.push(`${prop}:urn:uuid:${u}`);
+  out.push(rev(now), "END:VCARD");
+  return { text: out.map(fold).join("\r\n") + "\r\n", members: [...card.members.filter((m) => !remove.has(m)), ...add], changed: true };
 }
 
 function cryptoUid(): string { return globalThis.crypto.randomUUID(); }
