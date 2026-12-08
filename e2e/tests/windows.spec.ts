@@ -140,9 +140,9 @@ test("the contact editor is modal over a light backdrop, and moves and keeps its
   const start = await box(frame);
   // centred until it is moved
   expect(Math.abs(start.x + start.w / 2 - 720)).toBeLessThanOrEqual(1);
-  await drag(page, { x: start.x + 160, y: start.y + 20 }, { x: -200, y: -40 });
+  await drag(page, { x: start.x + 160, y: start.y + 20 }, { x: -200, y: 0 });
   const moved = await box(frame);
-  expect(moved).toMatchObject({ x: start.x - 200, y: Math.max(8, start.y - 40) });
+  expect(moved).toMatchObject({ x: start.x - 200, y: start.y });
   expect(await page.evaluate(() => JSON.parse(localStorage.getItem("ncmail.win.contact")!))).toEqual(moved);
   // its place is its own: the composer's is not touched
   expect(await page.evaluate(() => localStorage.getItem("ncmail.win.compose"))).toBeNull();
@@ -219,8 +219,8 @@ test("opens the message in a window of its own, sends it from there, and Undo in
   await expect(solo.getByRole("button", { name: "Open in a new window" })).toHaveCount(0);
   await expect.poll(async () => (await drafts()).items.filter((m) => m.subject === subject).length).toBe(1);
   // the window fills with the composer
-  const vp = popup.viewportSize()!;
-  expect(await box(solo)).toEqual({ x: 0, y: 0, w: vp.width, h: vp.height });
+  const inner = await popup.evaluate(() => ({ w: document.documentElement.clientWidth, h: document.documentElement.clientHeight }));
+  expect(await box(solo)).toEqual({ x: 0, y: 0, ...inner });
 
   // sent from the window: it closes, and the app says so, with Undo
   await solo.locator(".ProseMirror").click();

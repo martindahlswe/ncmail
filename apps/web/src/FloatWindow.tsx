@@ -77,7 +77,11 @@ export function FloatWindow({ kind, modal = true, width, label, as = "div", onBa
     const b = frame.current.getBoundingClientRect();
     const from: Place = place ?? { x: b.left, y: b.top, w: b.width, h: b.height };
     const sx = e.clientX, sy = e.clientY;
-    let now = from;
+    let now = from, done = false;
+    // the pointer is the window's until it is let go, also outside the page (else the release can be missed, and the
+    // window follows the pointer after it)
+    const el = e.currentTarget as Element;
+    try { el.setPointerCapture(e.pointerId); } catch { /* not every pointer can be captured */ }
     document.documentElement.classList.add("float-dragging"); // no text selection, and frames (a message, a PDF) do not take the pointer
     const move = (m: PointerEvent) => {
       const dx = m.clientX - sx, dy = m.clientY - sy;
@@ -92,15 +96,19 @@ export function FloatWindow({ kind, modal = true, width, label, as = "div", onBa
       setPlace(now);
     };
     const up = () => {
+      if (done) return;
+      done = true;
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", up);
       window.removeEventListener("pointercancel", up);
+      el.removeEventListener("lostpointercapture", up);
       document.documentElement.classList.remove("float-dragging");
-      if (now !== from || !place) keep(kind, now);
+      if (now !== from) keep(kind, now); // a press without a move keeps nothing (an unmoved window stays centred)
     };
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
     window.addEventListener("pointercancel", up);
+    el.addEventListener("lostpointercapture", up);
   };
 
   const onPointerDown = (e: React.PointerEvent<HTMLElement>) => {
