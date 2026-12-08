@@ -68,7 +68,8 @@ describe("marking many messages read", () => {
 
   it("marks everything in the unified inbox read", async () => {
     await reset();
-    const ids = (await all("/unified/messages")).map((m) => m.id);
+    // other test files add their own accounts at the same time; the app sends each account's part on its own
+    const ids = (await all("/unified/messages")).filter((m) => m.accountId === acct.id).map((m) => m.id);
     expect(ids.length).toBeGreaterThanOrEqual(N);
     await bulk({ action: "read", messageIds: ids });
     expect(await unseen()).toBe(0);
