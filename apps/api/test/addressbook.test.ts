@@ -211,3 +211,159 @@ describe("copying address books", () => {
   });
 });
 
+
+describe("contact groups", () => {
+  const GB = `/${USER}/contacts-groups/`;
+  const person = (uid: string, name: string, extra = "") =>
+    `BEGIN:VCARD\r\nVERSION:3.0\r\nUID:${uid}\r\nFN:${name}\r\nEMAIL:${uid}@example.com\r\n${extra}X-KEEP:yes\r\nEND:VCARD\r\n`;
+  let groupsBook = "";
+  const inBook = async () => (await call("/addressbook/cards?refresh=1")).data as { cards: any[]; groups: any[] };
+  const named = async (name: string) => (await inBook()).cards.find((c) => c.bookId === groupsBook && c.name === name);
+  const server = async (file: string) => (await (await dav(`${GB}${file}`, "GET")).text());
+  const join = (id: string, body: { add?: string[]; remove?: string[] }) => call(`/addressbook/card/groups?id=${encodeURIComponent(id)}`, { method: "PATCH", body });
+
+  beforeAll(async () => {
+    await dav(GB, "DELETE");
+    expect((await dav(GB, "MKCOL", `<?xml version="1.0"?><d:mkcol xmlns:d="DAV:" xmlns:card="urn:ietf:params:xml:ns:carddav"><d:set><d:prop><d:resourcetype><d:collection/><card:addressbook/></d:resourcetype><d:displayname>Groups book</d:displayname></d:prop></d:set></d:mkcol>`)).status).toBe(201);
+    await dav(`${GB}alex.vcf`, "PUT", person("alex", "Alex Example", "CATEGORIES:Family,Board\\, Inc\r\n"), "text/vcard");
+    await dav(`${GB}blair.vcf`, "PUT", person("blair", "Blair Example", "CATEGORIES:Family\r\n"), "text/vcard");
+    await dav(`${GB}casey.vcf`, "PUT", "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:casey\r\nFN:Casey Example\r\nTEL:+1 555 0100\r\nCATEGORIES:Family\r\nEND:VCARD\r\n", "text/vcard");
+    // group cards as macOS and iOS make them, in vCard 3.0 and 4.0
+    await dav(`${GB}mac.vcf`, "PUT", "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:mac-group\r\nFN:Neighbours\r\nN:Neighbours;;;;\r\nX-ADDRESSBOOKSERVER-KIND:group\r\nX-ADDRESSBOOKSERVER-MEMBER:urn:uuid:alex\r\nX-ADDRESSBOOKSERVER-MEMBER:urn:uuid:gone\r\nEND:VCARD\r\n", "text/vcard");
+    await dav(`${GB}v4.vcf`, "PUT", "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:v4-group\r\nFN:Choir\r\nKIND:group\r\nMEMBER:urn:uuid:blair\r\nEND:VCARD\r\n", "text/vcard");
+    const accountId = (await call("/dav/accounts")).data[0].id;
+    const r = await call(`/dav/accounts/${accountId}/refresh`, { method: "POST" });
+    groupsBook = r.data.addressBooks.find((b: any) => b.name === "Groups book").id;
+    await call(`/dav/collections/${groupsBook}`, { method: "PATCH", body: { enabled: true } });
+  });
+  afterAll(async () => { await dav(GB, "DELETE"); });
+
+  it("lists each card's groups, and Apple's group cards as groups with their members, not as people", async () => {
+    const { cards: all, groups } = await inBook();
+    const mine = all.filter((c) => c.bookId === groupsBook);
+    expect(mine.map((c) => c.name)).toEqual(["Alex Example", "Blair Example", "Casey Example"]);
+    expect(mine[0].categories).toEqual(["Family", "Board, Inc"]);
+    const byName = Object.fromEntries(groups.filter((g) => g.bookId === groupsBook).map((g) => [g.name, g]));
+    expect(byName.Neighbours).toMatchObject({ members: [mine[0].id], missing: 1 }); // "gone" is not in the book
+    expect(byName.Choir).toMatchObject({ members: [mine[1].id], missing: 0 });
+    const c = await card(byName.Neighbours.id);
+    expect(c).toMatchObject({ kind: "group", members: ["alex", "gone"] });
+    expect((await card(mine[0].id)).categories).toEqual(["Family", "Board, Inc"]);
+  });
+
+  it("joins and leaves a group on that one card, keeping the rest of it", async () => {
+    const blair = await named("Blair Example");
+    const r = await join(blair.id, { add: ["Board, Inc"] });
+    expect(r.status, JSON.stringify(r.data)).toBe(200);
+    expect(r.data.categories).toEqual(["Family", "Board, Inc"]);
+    const text = await server("blair.vcf");
+    expect(text).toContain("CATEGORIES:Family,Board\\, Inc");
+    expect(text).toContain("X-KEEP:yes");
+    expect((await named("Blair Example")).categories).toEqual(["Family", "Board, Inc"]);
+    expect((await join(blair.id, { remove: ["Family"] })).data.categories).toEqual(["Board, Inc"]);
+    expect((await join(blair.id, {})).status).toBe(400);
+  });
+
+  it("applies a group change to the card as it is now, so a change made meanwhile in another app stays", async () => {
+    const casey = await named("Casey Example");
+    // another app adds a phone number and a group after the list was read
+    await dav(`${GB}casey.vcf`, "PUT", "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:casey\r\nFN:Casey Example\r\nTEL:+1 555 0199\r\nCATEGORIES:Family,Running\r\nEND:VCARD\r\n", "text/vcard");
+    expect((await join(casey.id, { add: ["Book club"] })).data.categories).toEqual(["Family", "Running", "Book club"]);
+    const text = await server("casey.vcf");
+    expect(text).toContain("TEL:+1 555 0199");
+    expect(text).toContain("CATEGORIES:Family,Running,Book club");
+    // the editor still refuses to overwrite: it sends the version it opened
+    const opened = await card(casey.id);
+    await dav(`${GB}casey.vcf`, "PUT", text.replace("Book club", "Chess"), "text/vcard");
+    const put = await call(`/addressbook/card?id=${encodeURIComponent(casey.id)}`, { method: "PUT", body: { ...opened, categories: ["Family"] } });
+    expect(put.status).toBe(409);
+    expect(await server("casey.vcf")).toContain("Chess");
+  });
+
+  it("saves the groups chosen in the editor, and a new contact's", async () => {
+    const alex = await card((await named("Alex Example")).id);
+    const r = await call(`/addressbook/card?id=${encodeURIComponent(alex.id)}`, { method: "PUT", body: { ...alex, categories: ["Board, Inc", "Running"] } });
+    expect(r.status, JSON.stringify(r.data)).toBe(200);
+    expect((await card(alex.id)).categories).toEqual(["Board, Inc", "Running"]);
+    // an edit that leaves the groups out keeps them
+    const again = await card(alex.id);
+    const { categories: _drop, ...noGroups } = again;
+    expect((await call(`/addressbook/card?id=${encodeURIComponent(alex.id)}`, { method: "PUT", body: { ...noGroups, title: "Treasurer" } })).status).toBe(200);
+    expect((await card(alex.id)).categories).toEqual(["Board, Inc", "Running"]);
+    const made = await call("/addressbook/cards", { body: { bookId: groupsBook, given: "Drew", family: "Example", categories: ["Running"] } });
+    expect(made.status).toBe(201);
+    expect((await card(made.data.id)).categories).toEqual(["Running"]);
+  });
+
+  it("renames and deletes a group across many cards, one card at a time", async () => {
+    for (let n = 1; n <= 30; n++) await dav(`${GB}m${n}.vcf`, "PUT", person(`m${n}`, `Member ${String(n).padStart(2, "0")}`, "CATEGORIES:Orchestra,Family\r\n"), "text/vcard");
+    const members = (await inBook()).cards.filter((c) => c.bookId === groupsBook && c.categories.includes("Orchestra"));
+    expect(members).toHaveLength(30);
+    const each = async (body: { add?: string[]; remove?: string[] }) => {
+      for (let i = 0; i < members.length; i += 4) {
+        const r = await Promise.all(members.slice(i, i + 4).map((m) => join(m.id, body)));
+        for (const x of r) expect(x.status, JSON.stringify(x.data)).toBe(200);
+      }
+    };
+    await each({ remove: ["Orchestra"], add: ["Ensemble"] });
+    let now = (await inBook()).cards.filter((c) => c.bookId === groupsBook);
+    expect(now.filter((c) => c.categories.includes("Orchestra"))).toHaveLength(0);
+    expect(now.filter((c) => c.categories.includes("Ensemble"))).toHaveLength(30);
+    expect(await server("m7.vcf")).toContain("CATEGORIES:Family,Ensemble");
+    // deleting the group takes the name off; the contacts and their other groups stay
+    await each({ remove: ["Ensemble"] });
+    now = (await inBook()).cards.filter((c) => c.bookId === groupsBook && c.name.startsWith("Member"));
+    expect(now).toHaveLength(30);
+    expect(now.every((c) => c.categories.join() === "Family")).toBe(true);
+  });
+
+  it("changes the members and the name of Apple's group cards", async () => {
+    const { cards: all, groups } = await inBook();
+    const id = (n: string) => all.find((c) => c.bookId === groupsBook && c.name === n)!.id;
+    const mac = groups.find((g) => g.name === "Neighbours"), v4 = groups.find((g) => g.name === "Choir");
+    let r = await call(`/addressbook/group?id=${encodeURIComponent(mac.id)}`, { method: "PATCH", body: { add: [id("Blair Example")], remove: [id("Alex Example")], name: "Street party" } });
+    expect(r.status, JSON.stringify(r.data)).toBe(200);
+    const text = await server("mac.vcf");
+    expect(text).toContain("X-ADDRESSBOOKSERVER-MEMBER:urn:uuid:blair");
+    expect(text).toContain("X-ADDRESSBOOKSERVER-MEMBER:urn:uuid:gone"); // a member this view cannot see stays
+    expect(text).not.toContain("urn:uuid:alex");
+    expect(text).toContain("FN:Street party");
+    r = await call(`/addressbook/group?id=${encodeURIComponent(v4.id)}`, { method: "PATCH", body: { add: [id("Casey Example")] } });
+    expect(r.status).toBe(200);
+    expect(await server("v4.vcf")).toMatch(/MEMBER:urn:uuid:casey/);
+    const after = (await inBook()).groups.filter((g) => g.bookId === groupsBook);
+    expect(after.find((g) => g.name === "Street party").members).toEqual([id("Blair Example")]);
+    expect(after.find((g) => g.name === "Choir").members.sort()).toEqual([id("Blair Example"), id("Casey Example")].sort());
+    // a contact is not a group card, and a group card is not a contact
+    expect((await call(`/addressbook/group?id=${encodeURIComponent(id("Alex Example"))}`, { method: "PATCH", body: { name: "X" } })).status).toBe(400);
+    expect((await join(mac.id, { add: ["Family"] })).status).toBe(400);
+    // members from another address book cannot be named by UID here
+    const other = (await inBook()).cards.find((c) => c.bookId === bookId)!;
+    expect((await call(`/addressbook/group?id=${encodeURIComponent(v4.id)}`, { method: "PATCH", body: { add: [other.id] } })).status).toBe(400);
+    // deleting a group card leaves its members
+    expect((await call(`/addressbook/card?id=${encodeURIComponent(v4.id)}`, { method: "DELETE" })).status).toBe(204);
+    expect((await inBook()).cards.filter((c) => c.bookId === groupsBook && c.name.endsWith("Example")).length).toBeGreaterThanOrEqual(3);
+  });
+
+  it("offers a group to the composer with its members' preferred addresses", async () => {
+    await dav(`${GB}pref.vcf`, "PUT", "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:pref\r\nFN:Emery Example\r\nEMAIL:emery.home@example.com\r\nEMAIL;TYPE=INTERNET,pref:emery@example.com\r\nCATEGORIES:Family\r\nEND:VCARD\r\n", "text/vcard");
+    await inBook();
+    const g = (await call("/addressbook/groups?q=fam")).data.find((x: any) => x.name === "Family");
+    expect(g.members).toContainEqual({ name: "Emery Example", email: "emery@example.com" });
+    expect(g.skipped).toBe(1); // Casey has no address
+    expect((await call("/addressbook/groups?q=")).data).toEqual([]);
+  });
+
+  it("refuses group changes in a read-only address book", async () => {
+    const blair = await named("Blair Example");
+    await dbQuery("ncmail_addressbook", "update dav_collections set read_only = true where id = $1", [groupsBook]);
+    try {
+      expect((await join(blair.id, { add: ["Family"] })).status).toBe(403);
+      expect((await inBook()).cards.find((c) => c.id === blair.id).categories).toEqual(["Board, Inc"]); // still listed with its groups
+    } finally { await dbQuery("ncmail_addressbook", "update dav_collections set read_only = false where id = $1", [groupsBook]); }
+  });
+
+  it("says Teams are not there without a Nextcloud connection", async () => {
+    expect((await call("/addressbook/teams")).data).toEqual({ available: false, teams: [] });
+  });
+});

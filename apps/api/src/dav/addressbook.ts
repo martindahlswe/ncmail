@@ -1,16 +1,24 @@
 import type { FastifyInstance } from "fastify";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { pool } from "../db.ts";
+import { bgPool, pool, runOnce } from "../db.ts";
 import { seal, unseal } from "../crypto.ts";
 import { deleteObject, getObject, httpError, putObject } from "./client.ts";
 import { collection, creds, syncContacts, type AccountRow } from "./routes.ts";
-import { buildCard, parseCard, summaryOf, type ContactFields } from "./vcard.ts";
+import { buildCard, cleanGroups, parseCard, patchGroupCard, patchGroups, summaryOf, type ContactFields } from "./vcard.ts";
+import { davFetch, getNcLink, type NcLink } from "../nextcloud/link.ts";
 
 /**
  * The Contacts view: the cards of the address books connected under Settings > Calendars and contacts (Nextcloud or any
  * CardDAV server). They are read from the copy kept in dav_contacts (so the view opens at once, also offline) and written
  * straight to the server, with the card's ETag so a change made meanwhile in another app is never overwritten.
+ *
+ * Contact groups come in three kinds. The main one is Nextcloud Contacts' own: a group is a name in the CATEGORIES of each
+ * member's card, so joining or leaving a group changes that one card, and a group with no members does not exist on the
+ * server. The copy keeps each card's categories, and the view filters on them (servers do not search on CATEGORIES with
+ * addressbook-query; Nextcloud indexes them only for its own search). Then there are group cards as Apple's Contacts makes
+ * them (KIND:group or X-ADDRESSBOOKSERVER-KIND:group, members by UID): listed as groups rather than as people, and their
+ * members can be changed; new groups are never made that way. Last, the user's Nextcloud Teams, read-only.
  */
 
 const STALE_MS = 10 * 60_000;
@@ -40,6 +48,7 @@ const fieldsBody = z.object({
   addresses: z.array(z.object({ type: z.string().max(40).default(""), street: z.string().max(500).default(""), city: z.string().max(200).default(""),
     region: z.string().max(200).default(""), postcode: z.string().max(40).default(""), country: z.string().max(200).default("") })).max(20).default([]),
   birthday: z.string().max(20).default(""), note: z.string().max(20_000).default(""),
+  categories: z.array(z.string().max(500)).max(200).optional(),
 });
 const isEmpty = (f: ContactFields) => !(f.name || f.given || f.family || f.org || f.emails.some((e) => e.value) || f.phones.some((p) => p.value));
 
@@ -54,13 +63,104 @@ async function book(id: string, owner: string, write = false) {
 async function storeCard(bookId: string, url: string, etag: string, data: string) {
   const s = summaryOf(data);
   await pool.query(
-    `insert into dav_contacts (collection_id, href, name, emails, org, phones, etag, sealed) values ($1, $2, $3, $4, $5, $6, $7, $8)
-     on conflict (collection_id, href) do update set name = excluded.name, emails = excluded.emails, org = excluded.org, phones = excluded.phones, etag = excluded.etag, sealed = excluded.sealed`,
-    [bookId, url, s.name, s.emails, s.org, s.phones, etag, seal("card", data, url)]);
+    `insert into dav_contacts (collection_id, href, name, emails, org, phones, etag, sealed, uid, categories, kind, members) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+     on conflict (collection_id, href) do update set name = excluded.name, emails = excluded.emails, org = excluded.org, phones = excluded.phones, etag = excluded.etag,
+       sealed = excluded.sealed, uid = excluded.uid, categories = excluded.categories, kind = excluded.kind, members = excluded.members`,
+    [bookId, url, s.name, s.emails, s.org, s.phones, etag, seal("card", data, url), s.uid, s.categories, s.kind, s.members]);
 }
 async function written(c: Awaited<ReturnType<typeof creds>>, bookId: string, url: string, sent: string, etag: string) {
   const back = await getObject(c, url).catch(() => null);
   await storeCard(bookId, url, back?.etag || etag, back?.data ?? sent);
+}
+
+/**
+ * A change made to the card as the server has it now, written with that version's ETag (If-Match). Changes that add to or take
+ * from what is there (a group joined or left) are safe to apply again to a newer version, so when another app changed the card
+ * in between (412) it is read again and the change made once more; only a second clash is an error.
+ */
+async function patchObject(c: Awaited<ReturnType<typeof creds>>, bookId: string, url: string, change: (data: string) => { text: string; changed: boolean }) {
+  for (let attempt = 0; ; attempt++) {
+    const o = await getObject(c, url);
+    if (!o) throw httpError(404, "That contact was not found. It may have been deleted in another app.");
+    const r = change(o.data);
+    if (!r.changed) { await storeCard(bookId, url, o.etag, o.data); return r; }
+    try {
+      const etag = await putObject(c, url, r.text, { etag: o.etag || undefined, type: "text/vcard; charset=utf-8" });
+      await written(c, bookId, url, r.text, etag);
+      return r;
+    } catch (e: any) {
+      if (e?.statusCode !== 409 || attempt > 0) throw e?.statusCode === 409 ? httpError(409, "The contact was changed in another app at the same moment. Try again.") : e;
+    }
+  }
+}
+
+/** Fill in the group columns for cards copied by a version from before contact groups (once; sync keeps them since). */
+export const backfillCardGroups = (log: { info: (...a: any[]) => void }) => runOnce("dav-contacts-groups", async () => {
+  let n = 0, after = ["", ""];
+  for (;;) {
+    const { rows } = await bgPool.query(
+      `select collection_id, href, sealed from dav_contacts where sealed is not null and (collection_id::text, href) > ($1, $2)
+        order by collection_id::text, href limit 500`, after);
+    if (!rows.length) break;
+    const out: { c: string; h: string; uid: string; categories: string[]; kind: string; members: string[] }[] = [];
+    for (const r of rows) {
+      try { const s = summaryOf(unseal("card", r.sealed, r.href).toString("utf8")); out.push({ c: r.collection_id, h: r.href, uid: s.uid, categories: s.categories, kind: s.kind, members: s.members }); }
+      catch { /* a card that cannot be read now is filled in by the next sync */ }
+    }
+    if (out.length) await bgPool.query(
+      `update dav_contacts k set uid = t.uid, categories = array(select jsonb_array_elements_text(t.categories)), kind = t.kind, members = array(select jsonb_array_elements_text(t.members))
+         from jsonb_to_recordset($1::jsonb) as t(c uuid, h text, uid text, categories jsonb, kind text, members jsonb) where k.collection_id = t.c and k.href = t.h`, [JSON.stringify(out)]);
+    n += out.length;
+    after = [String(rows.at(-1).collection_id), rows.at(-1).href];
+  }
+  if (n) log.info({ cards: n }, "read the contact groups of copied cards");
+});
+
+// ---- Nextcloud Teams (the Circles app): read-only ----
+const TEAMS_MS = 60_000;
+const teamsCache = new Map<string, { at: number; value: TeamsAnswer }>();
+interface TeamMember { name: string; email: string; kind: "user" | "email" | "contact" | "group" | "team" | "other" }
+interface TeamsAnswer { available: boolean; teams: { id: string; name: string; description: string; members: TeamMember[] }[] }
+const MEMBER_KIND: Record<number, TeamMember["kind"]> = { 1: "user", 2: "group", 4: "email", 8: "contact", 16: "team" };
+async function teamsOcs(l: NcLink, path: string): Promise<any[] | null> {
+  const r = await davFetch(l, `${l.baseUrl.replace(/\/+$/, "")}/ocs/v2.php/apps/circles${path}${path.includes("?") ? "&" : "?"}format=json`, { method: "GET", headers: { "OCS-APIRequest": "true", accept: "application/json" } });
+  if (!r.ok) return null; // 404 and the like: Teams is not installed or not enabled
+  const j: any = await r.json().catch(() => null);
+  return Array.isArray(j?.ocs?.data) ? j.ocs.data : null;
+}
+async function loadTeams(owner: string): Promise<TeamsAnswer> {
+  const l = await getNcLink(owner);
+  if (!l) return { available: false, teams: [] };
+  const hit = teamsCache.get(owner);
+  if (hit && Date.now() - hit.at < TEAMS_MS) return hit.value;
+  const list = await teamsOcs(l, "/circles?limit=200");
+  if (!list) { const value = { available: false, teams: [] }; teamsCache.set(owner, { at: Date.now(), value }); return value; }
+  // the teams one is a member of (not the hidden ones Nextcloud makes for each user and group)
+  const visible = list.filter((t) => t && typeof t.id === "string" && !(Number(t.config) & (1 | 2 | 4 | 1024 | 2048)) && (t.initiator?.status ?? "Member") === "Member").slice(0, 100);
+  const raw: any[][] = [];
+  for (let i = 0; i < visible.length; i += 4)
+    raw.push(...await Promise.all(visible.slice(i, i + 4).map((t) => teamsOcs(l, `/circles/${encodeURIComponent(t.id)}/members`).then((m) => m ?? []))));
+  // an account's address comes from Nextcloud's own address book of its users (the server's "Accounts" book), as far as
+  // that user lets others see it
+  const userIds = [...new Set(raw.flat().filter((m) => m?.userType === 1).map((m) => String(m.userId)))];
+  const { rows } = userIds.length ? await pool.query(
+    `select distinct on (k.uid) k.uid, k.emails[1] as email from dav_contacts k join dav_collections c on c.id = k.collection_id join dav_accounts a on a.id = c.dav_account_id
+      where a.owner = $1 and a.use_nextcloud and k.uid = any($2::text[]) and cardinality(k.emails) > 0 order by k.uid, c.read_only desc`, [owner, userIds]) : { rows: [] };
+  const emailOf = new Map(rows.map((r) => [r.uid as string, r.email as string]));
+  const value: TeamsAnswer = {
+    available: true,
+    teams: visible.map((t, i) => ({
+      id: String(t.id), name: String(t.displayName || t.name || "Team"), description: typeof t.description === "string" ? t.description : "",
+      members: (raw[i] ?? []).filter((m) => m && (m.status ?? "Member") === "Member").map((m): TeamMember => {
+        // a Nextcloud group in a team comes as a team of its own (type 16) made from that group (source 2)
+        const kind = Number(m.userType) === 16 && Number(m.basedOn?.source) === 2 ? "group" : MEMBER_KIND[Number(m.userType)] ?? "other", id = String(m.userId ?? "");
+        const email = kind === "user" ? emailOf.get(id) ?? "" : (kind === "email" || kind === "contact") && id.includes("@") ? id.toLowerCase() : "";
+        return { name: String(m.displayName || id), email, kind };
+      }).sort((a, b) => a.name.localeCompare(b.name)),
+    })).sort((a, b) => a.name.localeCompare(b.name)),
+  };
+  teamsCache.set(owner, { at: Date.now(), value });
+  return value;
 }
 
 export async function addressbookRoutes(app: FastifyInstance) {
@@ -84,11 +184,18 @@ export async function addressbookRoutes(app: FastifyInstance) {
       await Promise.all(accounts.map((a: AccountRow) => syncContacts(a).catch((e) => { errors.push({ account: a.name, error: e?.message ?? String(e) }); })));
     } else for (const a of accounts) syncContacts(a).catch(() => {});
     const { rows } = await pool.query(
-      `select k.collection_id, c.url as book_url, k.href, k.name, k.emails, k.phones, k.org
+      `select k.collection_id, c.url as book_url, k.href, k.name, k.emails, k.phones, k.org, k.uid, k.categories, k.kind, k.members
          from dav_contacts k join dav_collections c on c.id = k.collection_id join dav_accounts a on a.id = c.dav_account_id
         where a.owner = $1 and c.enabled order by lower(k.name), k.href`, [req.owner]);
+    const people = rows.filter((r) => r.kind !== "group");
+    // group cards (Apple's) are groups, not people: their members are found by UID in the same address book
+    const byUid = new Map(people.filter((r) => r.uid).map((r) => [`${r.collection_id}\n${r.uid}`, cardId(r.collection_id, r.book_url, r.href)]));
     return {
-      cards: rows.map((r) => ({ id: cardId(r.collection_id, r.book_url, r.href), bookId: r.collection_id, name: r.name, emails: r.emails, phones: r.phones, org: r.org })),
+      cards: people.map((r) => ({ id: cardId(r.collection_id, r.book_url, r.href), bookId: r.collection_id, name: r.name, emails: r.emails, phones: r.phones, org: r.org, categories: r.categories })),
+      groups: rows.filter((r) => r.kind === "group").map((r) => {
+        const ids = (r.members as string[]).map((m) => byUid.get(`${r.collection_id}\n${m}`));
+        return { id: cardId(r.collection_id, r.book_url, r.href), bookId: r.collection_id, name: r.name || "Group", members: [...new Set(ids.filter((x): x is string => !!x))], missing: ids.filter((x) => !x).length };
+      }),
       errors,
     };
   });
@@ -143,6 +250,69 @@ export async function addressbookRoutes(app: FastifyInstance) {
     await written(c, b.id, url, data, etag);
     return { id: req.query.id };
   });
+
+  // Join or leave groups: only the card's CATEGORIES change, applied to the card as the server has it now
+  app.patch<{ Querystring: { id?: string } }>("/api/addressbook/card/groups", async (req) => {
+    const body = z.object({ add: z.array(z.string().max(500)).max(100).default([]), remove: z.array(z.string().max(500)).max(100).default([]) }).parse(req.body);
+    const { bookId, name } = parseCardId(req.query.id ?? "");
+    const b = await book(bookId, req.owner, true);
+    const url = cardUrl(b.url, name);
+    if (cleanGroups(body.add).length === 0 && cleanGroups(body.remove).length === 0) throw httpError(400, "Name a group.");
+    const r = await patchObject(await creds(b.account), b.id, url, (data) => {
+      if (parseCard(data).kind === "group") throw httpError(400, "That card is a group, not a contact.");
+      return patchGroups(data, body);
+    });
+    return { id: req.query.id, categories: (r as any).categories as string[] };
+  });
+
+  // A group card (Apple's): members added or taken out (contacts of the same address book), or the group renamed
+  app.patch<{ Querystring: { id?: string } }>("/api/addressbook/group", async (req) => {
+    const body = z.object({ add: z.array(z.string().max(2000)).max(500).default([]), remove: z.array(z.string().max(2000)).max(500).default([]), name: z.string().max(500).optional() }).parse(req.body);
+    const { bookId, name } = parseCardId(req.query.id ?? "");
+    const b = await book(bookId, req.owner, true);
+    const url = cardUrl(b.url, name);
+    const uids = async (ids: string[]) => {
+      const out: string[] = [];
+      for (const id of ids) {
+        const m = parseCardId(id);
+        if (m.bookId !== b.id) throw httpError(400, "A group from another app holds only contacts of its own address book.");
+        const { rows: [k] } = await pool.query("select uid from dav_contacts where collection_id = $1 and href = $2", [b.id, cardUrl(b.url, m.name)]);
+        if (!k) throw httpError(404, "That contact was not found. It may have been deleted in another app.");
+        if (!k.uid) throw httpError(400, "That contact has no UID, so a group card cannot name it.");
+        out.push(k.uid);
+      }
+      return out;
+    };
+    const [add, remove] = [await uids(body.add), await uids(body.remove)];
+    if (body.name !== undefined && !body.name.trim()) throw httpError(400, "Give the group a name.");
+    await patchObject(await creds(b.account), b.id, url, (data) => patchGroupCard(data, { add, remove, name: body.name }));
+    return { id: req.query.id };
+  });
+
+  // Groups whose name matches what was typed, with their members' addresses: the composer's suggestions offer the whole group
+  app.get<{ Querystring: { q?: string } }>("/api/addressbook/groups", async (req) => {
+    const q = (req.query.q ?? "").trim().toLowerCase();
+    if (!q) return [];
+    const like = `%${q.replace(/[\\%_]/g, (ch) => `\\${ch}`)}%`;
+    const { rows } = await pool.query(
+      `with mine as (select k.*, c.name as book from dav_contacts k join dav_collections c on c.id = k.collection_id join dav_accounts a on a.id = c.dav_account_id
+                      where a.owner = $1 and c.enabled and c.kind = 'addressbook'),
+            named as (select collection_id, book, g as name, null::text[] as uids from mine cross join lateral unnest(categories) g where kind <> 'group' and lower(g) like $2
+                      union select collection_id, book, name, members from mine where kind = 'group' and lower(name) like $2)
+       select n.collection_id, n.book, n.name, count(m.href)::int as people,
+              coalesce(array_agg(json_build_object('name', m.name, 'email', m.emails[1]) order by lower(m.name)) filter (where cardinality(m.emails) > 0), '{}') as members
+         from (select distinct on (collection_id, name, uids is null) * from named) n
+         left join mine m on m.collection_id = n.collection_id and m.kind <> 'group'
+              and (case when n.uids is null then n.name = any(m.categories) else m.uid = any(n.uids) end)
+        group by n.collection_id, n.book, n.name order by lower(n.name) limit 8`, [req.owner, like]);
+    const books = new Map<string, number>();
+    for (const r of rows) books.set(r.name.toLowerCase(), (books.get(r.name.toLowerCase()) ?? 0) + 1);
+    return rows.filter((r) => r.people > 0).map((r) => ({ name: r.name, book: books.get(r.name.toLowerCase())! > 1 ? r.book : "", members: r.members, skipped: r.people - r.members.length }));
+  });
+
+  // Nextcloud Teams the user is in, with their members (read-only: teams are managed in Nextcloud). available: false when
+  // there is no Nextcloud connection or its Teams app is off.
+  app.get("/api/addressbook/teams", async (req) => loadTeams(req.owner).catch(() => ({ available: false, teams: [] })));
 
   app.delete<{ Querystring: { id?: string } }>("/api/addressbook/card", async (req, reply) => {
     const { bookId, name } = parseCardId(req.query.id ?? "");
