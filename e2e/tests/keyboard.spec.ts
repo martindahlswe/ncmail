@@ -84,11 +84,14 @@ test("dialogs take the focus, keep it while open, close with Escape and give it 
   await expect(page.getByRole("dialog", { name: "Settings" })).toHaveCount(0);
   await expect(settings).toBeFocused();
 
-  // the composer, from the c shortcut: focus starts in To and cycles inside
+  // the composer, from the c shortcut: focus starts in To and moves through it; it is a window beside the app (no
+  // aria-modal), so Tab is not held in it after its last field
   await page.keyboard.press("c");
-  await expect(page.getByRole("dialog", { name: "New message" })).toBeVisible();
+  const composer = page.getByRole("dialog", { name: "New message" });
+  await expect(composer).toBeVisible();
   await expect.poll(() => inDialog(page, "New message")).toBe(true);
-  await tabsStayIn(page, "New message", 25);
+  await expect(composer).not.toHaveAttribute("aria-modal", "true");
+  await tabsStayIn(page, "New message", 2); // To, Subject, the text (Safari tabs only to text fields)
   await page.keyboard.press("Escape");
   await expect(page.getByRole("dialog", { name: "New message" })).toHaveCount(0);
 });
