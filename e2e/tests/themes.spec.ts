@@ -21,6 +21,8 @@ const LOOKS: Look[] = [
   ...FOLLOW.flatMap((theme) => [{ theme }, { theme, dark: true }]),
   ...FIXED.map((theme) => ({ theme })),
   { theme: "macos", native: "darwin" }, { theme: "macos", dark: true, native: "darwin" }, { theme: "gnome", native: "linux" },
+  // the header is the title bar on a Mac in the other themes too
+  { theme: "light", native: "darwin" }, { theme: "dark", native: "darwin" },
 ];
 const name = (l: Look) => `${l.theme}${l.dark ? "-dark" : ""}${l.native ? "-native" : ""}`;
 
