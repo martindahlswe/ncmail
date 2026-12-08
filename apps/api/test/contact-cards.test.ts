@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildCard, joinList, parseCard, patchGroupCard, patchGroups, splitList, summaryOf } from "../src/dav/vcard.ts";
+import { buildCard, joinList, newGroupCard, parseCard, patchGroupCard, patchGroups, splitList, summaryOf } from "../src/dav/vcard.ts";
 
 /** Contact cards read and written (dav/vcard.ts), with the vCard dialects other apps write. No servers. */
 
@@ -131,5 +131,15 @@ describe("contact groups", () => {
     expect(v4.text).not.toContain("X-ADDRESSBOOKSERVER");
     expect(patchGroupCard(v3, { add: ["a"] }).changed).toBe(false);
     expect(() => patchGroupCard(card(""), { add: ["a"] })).toThrow(/not a group/);
+  });
+
+  it("writes a new group as a vCard 3.0 group card in the form Apple's Contacts and Nextcloud keep", () => {
+    const t = newGroupCard("g9", "Lunch, Friday", ["urn:uuid:a", "b", "a", ""], NOW);
+    expect(t).toMatch(/^BEGIN:VCARD\r\nVERSION:3\.0\r\nUID:g9\r\n/);
+    expect(t).toContain("FN:Lunch\\, Friday\r\nN:Lunch\\, Friday;;;;\r\nX-ADDRESSBOOKSERVER-KIND:group\r\n");
+    expect(t.match(/X-ADDRESSBOOKSERVER-MEMBER:urn:uuid:\w+/g)).toEqual(["X-ADDRESSBOOKSERVER-MEMBER:urn:uuid:a", "X-ADDRESSBOOKSERVER-MEMBER:urn:uuid:b"]);
+    expect(t.endsWith("END:VCARD\r\n")).toBe(true);
+    expect(parseCard(t)).toMatchObject({ kind: "group", name: "Lunch, Friday", members: ["a", "b"] });
+    expect(parseCard(newGroupCard("g0", "Empty", [], NOW))).toMatchObject({ kind: "group", members: [] });
   });
 });

@@ -3,14 +3,14 @@ import { expect, test, type Page, type Route } from "@playwright/test";
 
 /**
  * Contact groups in the Contacts view (Contacts.tsx): Nextcloud Contacts' groups (CATEGORIES on each member's card), group
- * cards made by Apple's Contacts, and Nextcloud Teams. The address book server is played by the test and keeps what the view
+ * cards (made here or by Apple's Contacts, with members from any address book of the server), and Nextcloud Teams. The address book server is played by the test and keeps what the view
  * changes, so each step sees the result of the one before (the service's side is in apps/api/test/addressbook.test.ts).
  */
 
 type Row = { id: string; bookId: string; name: string; emails: string[]; phones: string[]; org: string; categories: string[] };
 const BOOKS = [
-  { id: "b1", name: "Contacts", account: "Nextcloud", nextcloud: true, enabled: true, readOnly: false, count: 6, syncedAt: null },
-  { id: "b2", name: "Accounts", account: "Nextcloud", nextcloud: true, enabled: true, readOnly: true, count: 2, syncedAt: null },
+  { id: "b1", name: "Contacts", accountId: "a1", account: "Nextcloud", nextcloud: true, enabled: true, readOnly: false, count: 6, syncedAt: null },
+  { id: "b2", name: "Accounts", accountId: "a1", account: "Nextcloud", nextcloud: true, enabled: true, readOnly: true, count: 2, syncedAt: null },
 ];
 const rows = (): Row[] => [
   { id: "c-alex", bookId: "b1", name: "Alex Example", emails: ["alex@example.com"], phones: [], org: "", categories: ["Family", "Board, Inc"] },
@@ -41,6 +41,11 @@ async function playServer(page: Page, opts: { failFor?: string[] } = {}) {
     if (r.method() !== "GET") sent.push({ method: r.method(), url: u.pathname + u.search, body });
     if (u.pathname.endsWith("/books")) return json(route, BOOKS);
     if (u.pathname.endsWith("/teams")) return json(route, TEAMS);
+    if (u.pathname.endsWith("/groups") && r.method() === "POST") {
+      const g = { id: `g-${state.apple.length}`, bookId: body.bookId, name: body.name, members: body.members ?? [], missing: 0 };
+      state.apple.push(g);
+      return json(route, { id: g.id }, 201);
+    }
     if (u.pathname.endsWith("/cards") && r.method() === "GET") return json(route, { cards: state.rows, groups: state.apple, errors: [] });
     if (u.pathname.endsWith("/card/groups")) {
       const row = state.rows.find((x) => x.id === id)!;
@@ -141,37 +146,129 @@ test("adds to and removes from a group from the right-click menu, with Undo", as
   await page.locator(".toast", { hasText: "Removed Emery Example from Family" }).getByRole("button", { name: "Undo" }).click();
   await expect(list.getByRole("option")).toHaveCount(4);
 
-  // a read-only contact has no group menu
+  // a read-only contact goes into group cards (they name it), not into groups kept on its own card
   await nav(page).getByRole("button", { name: /^All contacts/ }).click();
   await list.getByRole("option", { name: /Sam Admin/ }).click({ button: "right" });
-  await expect(page.locator(".ctx").getByRole("menuitem", { name: "Add to group" })).toHaveCount(0);
-  await page.keyboard.press("Escape");
+  await page.locator(".ctx").getByRole("menuitem", { name: "Add to group" }).hover();
+  await expect(page.locator(".ctx").getByRole("menuitem", { name: /Family/ })).toHaveCount(0);
+  await page.locator(".ctx").getByRole("menuitem", { name: /Neighbours/ }).click();
+  expect(sent.at(-1)).toEqual({ method: "PATCH", url: "/api/addressbook/group?id=g-mac", body: { add: ["c-sam"] } });
+  await groupIn(page, "Contacts", "Neighbours").click();
+  await expect(list.getByRole("option")).toHaveText([/Drew Example/, /Emery Example/, /Sam Admin/]);
+  // and out again
+  await list.getByRole("option", { name: /Sam Admin/ }).click({ button: "right" });
+  await page.locator(".ctx").getByRole("menuitem", { name: "Remove from Neighbours" }).click();
+  expect(sent.at(-1)).toEqual({ method: "PATCH", url: "/api/addressbook/group?id=g-mac", body: { remove: ["c-sam"] } });
+  await expect(list.getByRole("option")).toHaveCount(2);
 });
 
-test("a new group stays here until someone is in it, then is saved on their card", async ({ page }) => {
+test("a new group is a group card on the server at once, and can hold read-only contacts", async ({ page }) => {
   const { sent } = await playServer(page);
   await openContacts(page);
   await nav(page).getByRole("button", { name: "New group…" }).click();
   const ask = page.getByRole("dialog", { name: "New group" });
+  await expect(ask.getByText("Kept in Contacts (Nextcloud). It can hold anyone in Nextcloud's address books, read-only ones too.")).toBeVisible();
   await ask.getByRole("textbox", { name: "Name" }).fill("Running, Sundays");
   await ask.getByRole("button", { name: "Create group" }).click();
+  expect(sent.at(-1)).toEqual({ method: "POST", url: "/api/addressbook/groups", body: { bookId: "b1", name: "Running, Sundays", members: [] } });
   await expect(page.getByRole("heading", { name: "Running, Sundays", level: 2 })).toBeVisible();
+  await expect(page.getByText("0 contacts · group card in Contacts")).toBeVisible();
   await expect(page.getByText("No one in this group yet")).toBeVisible();
-  expect(sent).toEqual([]); // nothing on the server yet
 
-  // a contact added in the group's view joins it
-  await page.getByRole("button", { name: "New contact" }).click();
-  const editor = page.getByRole("dialog", { name: "New contact" });
-  await expect(editor.locator(".con-chip")).toHaveText(["Running, Sundays"]);
-  await page.keyboard.press("Escape");
+  // it is still there after a reload: the server has it
+  await page.reload();
+  await page.getByRole("button", { name: "Contacts", exact: true }).click();
+  await expect(groupIn(page, "Contacts", "Running, Sundays")).toHaveText("Running, Sundays0");
 
-  await nav(page).getByRole("button", { name: /^All contacts/ }).click();
+  // New group… from a read-only contact's menu: a group in a book that can be written, with them in it
   const list = page.getByRole("listbox", { name: "Contacts" });
-  await list.getByRole("option", { name: /Drew Example/ }).click({ button: "right" });
+  await list.getByRole("option", { name: /Kim User/ }).click({ button: "right" });
   await page.locator(".ctx").getByRole("menuitem", { name: "Add to group" }).hover();
-  await page.locator(".ctx").getByRole("menuitem", { name: "Running, Sundays" }).click();
-  expect(sent.at(-1)!.body).toEqual({ add: ["Running, Sundays"] });
-  await expect(groupIn(page, "Contacts", "Running, Sundays")).toHaveText("Running, Sundays1");
+  await page.locator(".ctx").getByRole("menuitem", { name: "New group…" }).click();
+  await page.getByRole("dialog", { name: "New group" }).getByRole("textbox", { name: "Name" }).fill("Admins");
+  await page.getByRole("dialog", { name: "New group" }).getByRole("button", { name: "Create group" }).click();
+  expect(sent.at(-1)).toEqual({ method: "POST", url: "/api/addressbook/groups", body: { bookId: "b1", name: "Admins", members: ["c-kim"] } });
+  await expect(page.getByText("Group Admins made, with Kim User in it")).toBeVisible();
+  await expect(groupIn(page, "Contacts", "Admins")).toHaveText("Admins1");
+  await expect(list.getByRole("option")).toHaveText([/Kim User/]);
+  // the contact's card lists the group, though the group is kept in another address book
+  await list.getByRole("option", { name: /Kim User/ }).click();
+  await expect(page.getByRole("region", { name: "Contact", exact: true }).getByRole("button", { name: "Admins" })).toBeVisible();
+});
+
+test("a group card says how many of its members were not found", async ({ page }) => {
+  const { state } = await playServer(page);
+  state.apple[0]!.missing = 2;
+  await openContacts(page);
+  await groupIn(page, "Contacts", "Neighbours").click();
+  await expect(page.getByText("1 contact · 2 not found · group card in Contacts")).toBeVisible();
+});
+
+test("search never repeats a contact, ignores accents, and always clears back to the whole list", async ({ page }) => {
+  // names whose first letters sort together though they differ (E and É, O and Ö): once listed under two headings with the
+  // same key, which left rows behind after a search
+  const names = ["Edda Example", "Émile Example", "Erik Example", "Örjan Example", "Olle Example", "Anna Example", "Åsa Example", "Albin Example"];
+  const people = names.map((name, i) => ({ id: `p${i}`, bookId: "b1", name, emails: [`p${i}@example.com`], phones: [], org: "", categories: i % 2 ? ["Family"] : [] }));
+  await page.route("**/api/addressbook/**", (route) => {
+    const u = new URL(route.request().url());
+    const json = (b: unknown) => route.fulfill({ contentType: "application/json", body: JSON.stringify(b) });
+    if (u.pathname.endsWith("/books")) return json([BOOKS[0]]);
+    if (u.pathname.endsWith("/cards")) return json({ cards: people, groups: [], errors: [] });
+    if (u.pathname.endsWith("/teams")) return json(TEAMS);
+    if (u.pathname.endsWith("/card")) return json(card(people.find((p) => p.id === u.searchParams.get("id"))!));
+    return route.continue();
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Contacts", exact: true }).click();
+  const list = page.getByRole("listbox", { name: "Contacts" }), opts = list.getByRole("option");
+  const search = page.locator(".header").getByRole("searchbox", { name: "Search contacts" });
+  const whole = async (n: number) => {
+    await expect(opts).toHaveCount(n);
+    const seen = await opts.locator(".con-row-name").allInnerTexts();
+    expect(new Set(seen).size).toBe(seen.length);
+  };
+  await whole(8);
+  await expect(list.getByRole("group")).toHaveText([/^A/, /^E/, /^O/]); // one heading per letter as the list sorts them
+  for (const t of ["e", "er", "é", "o", "ö", "x", "a", ""]) { await search.fill(t); await whole(await opts.count()); }
+  await whole(8);
+  await search.fill("emile");
+  await expect(opts).toHaveText([/Émile Example/]);
+  await search.fill("orjan");
+  await expect(opts).toHaveText([/Örjan Example/]);
+
+  // Esc and the clear button, also in a group
+  await search.press("Escape");
+  await whole(8);
+  await groupIn(page, "Contacts", "Family").click();
+  await whole(4);
+  await search.fill("an"); // Anna and Örjan
+  await whole(2);
+  await page.getByRole("button", { name: "Clear search" }).click();
+  await whole(4);
+  // switching group or book while searching keeps the search, applied to what is now shown
+  await search.fill("erik");
+  await nav(page).getByRole("button", { name: /^All contacts/ }).click();
+  await expect(opts).toHaveText([/Erik Example/]);
+  await search.fill("");
+  await whole(8);
+
+  // a team is searched the same way, and clears the same way
+  await nav(page).getByRole("button", { name: /^Book club 3$/ }).click();
+  const members = page.getByRole("list", { name: "Members of Book club" }).getByRole("listitem");
+  await search.fill("robin");
+  await expect(members).toHaveText([/Robin Reader/]);
+  await search.press("Escape");
+  await expect(members).toHaveCount(3);
+  await nav(page).getByRole("button", { name: /^All contacts/ }).click();
+  await whole(8);
+
+  // to Mail and back: the whole list again
+  await search.fill("olle");
+  await expect(opts).toHaveText([/Olle Example/]);
+  await page.getByRole("button", { name: "Mail", exact: true }).click();
+  await page.getByRole("button", { name: "Contacts", exact: true }).click();
+  await whole(8);
+  await expect(page.locator(".header").getByRole("searchbox", { name: "Search contacts" })).toHaveValue("");
 });
 
 test("chooses a contact's groups in the editor, with the existing ones suggested", async ({ page }) => {
@@ -223,7 +320,7 @@ test("renames and deletes a group on every member's card, says which failed, and
 
   // an Apple group: renamed on its card, deleted as a card
   await groupIn(page, "Contacts", "Neighbours").click();
-  await expect(page.getByText("1 contact · Contacts · made in Apple's Contacts")).toBeVisible();
+  await expect(page.getByText("1 contact · group card in Contacts")).toBeVisible();
   await page.getByRole("button", { name: "Rename group…" }).click();
   await page.getByRole("dialog").getByRole("textbox", { name: "Name" }).fill("Street");
   await page.getByRole("dialog").getByRole("button", { name: "Rename" }).click();
