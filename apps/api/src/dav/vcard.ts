@@ -316,4 +316,14 @@ export function patchGroupCard(text: string, change: { add?: string[]; remove?: 
   return { text: out.map(fold).join("\r\n") + "\r\n", members: [...card.members.filter((m) => !remove.has(m)), ...add], changed: true };
 }
 
+/**
+ * A new group card, in the format Apple's Contacts and Nextcloud's server use for vCard 3.0 (which every server stores): a
+ * card of kind group whose members are named by their cards' UIDs.
+ */
+export function newGroupCard(uid: string, name: string, members: string[], now?: Date): string {
+  const out = ["BEGIN:VCARD", "VERSION:3.0", `UID:${uid}`, "PRODID:-//NCMail//NCMail//EN", `FN:${esc(name)}`, `N:${esc(name)};;;;`, "X-ADDRESSBOOKSERVER-KIND:group",
+    ...[...new Set(members.map(uidOf).filter(Boolean))].map((m) => `X-ADDRESSBOOKSERVER-MEMBER:urn:uuid:${m}`), rev(now), "END:VCARD"];
+  return out.map(fold).join("\r\n") + "\r\n";
+}
+
 function cryptoUid(): string { return globalThis.crypto.randomUUID(); }

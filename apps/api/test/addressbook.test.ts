@@ -231,6 +231,8 @@ describe("contact groups", () => {
     // group cards as macOS and iOS make them, in vCard 3.0 and 4.0
     await dav(`${GB}mac.vcf`, "PUT", "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:mac-group\r\nFN:Neighbours\r\nN:Neighbours;;;;\r\nX-ADDRESSBOOKSERVER-KIND:group\r\nX-ADDRESSBOOKSERVER-MEMBER:urn:uuid:alex\r\nX-ADDRESSBOOKSERVER-MEMBER:urn:uuid:gone\r\nEND:VCARD\r\n", "text/vcard");
     await dav(`${GB}v4.vcf`, "PUT", "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:v4-group\r\nFN:Choir\r\nKIND:group\r\nMEMBER:urn:uuid:blair\r\nEND:VCARD\r\n", "text/vcard");
+    // someone in the other address book of the same server, for groups that reach across books
+    await dav(`${BOOK}rowan.vcf`, "PUT", person("rowan", "Rowan Other"), "text/vcard");
     const accountId = (await call("/dav/accounts")).data[0].id;
     const r = await call(`/dav/accounts/${accountId}/refresh`, { method: "POST" });
     groupsBook = r.data.addressBooks.find((b: any) => b.name === "Groups book").id;
@@ -337,9 +339,12 @@ describe("contact groups", () => {
     // a contact is not a group card, and a group card is not a contact
     expect((await call(`/addressbook/group?id=${encodeURIComponent(id("Alex Example"))}`, { method: "PATCH", body: { name: "X" } })).status).toBe(400);
     expect((await join(mac.id, { add: ["Family"] })).status).toBe(400);
-    // members from another address book cannot be named by UID here
-    const other = (await inBook()).cards.find((c) => c.bookId === bookId)!;
-    expect((await call(`/addressbook/group?id=${encodeURIComponent(v4.id)}`, { method: "PATCH", body: { add: [other.id] } })).status).toBe(400);
+    // a member may come from another address book on the same server: it is named by UID
+    const other = (await inBook()).cards.find((c) => c.bookId === bookId && c.name === "Rowan Other")!;
+    expect((await call(`/addressbook/group?id=${encodeURIComponent(v4.id)}`, { method: "PATCH", body: { add: [other.id] } })).status).toBe(200);
+    expect(await server("v4.vcf")).toMatch(/MEMBER:urn:uuid:rowan/);
+    expect((await inBook()).groups.find((g) => g.name === "Choir").members).toContain(other.id);
+    expect((await call(`/addressbook/group?id=${encodeURIComponent(v4.id)}`, { method: "PATCH", body: { add: ["no-such-card"] } })).status).toBe(404);
     // deleting a group card leaves its members
     expect((await call(`/addressbook/card?id=${encodeURIComponent(v4.id)}`, { method: "DELETE" })).status).toBe(204);
     expect((await inBook()).cards.filter((c) => c.bookId === groupsBook && c.name.endsWith("Example")).length).toBeGreaterThanOrEqual(3);
@@ -352,6 +357,36 @@ describe("contact groups", () => {
     expect(g.members).toContainEqual({ name: "Emery Example", email: "emery@example.com" });
     expect(g.skipped).toBe(1); // Casey has no address
     expect((await call("/addressbook/groups?q=")).data).toEqual([]);
+  });
+
+  it("makes a new group as a group card, kept while empty, with members from any of the server's address books", async () => {
+    const empty = await call("/addressbook/groups", { body: { bookId: groupsBook, name: "Hikers" } });
+    expect(empty.status, JSON.stringify(empty.data)).toBe(201);
+    // it is on the server at once, so it is still there after a reload
+    let g = (await inBook()).groups.find((x) => x.id === empty.data.id);
+    expect(g).toMatchObject({ bookId: groupsBook, name: "Hikers", members: [], missing: 0 });
+    expect(await card(empty.data.id)).toMatchObject({ kind: "group", members: [] });
+
+    // members from a read-only address book of the same server
+    await dbQuery("ncmail_addressbook", "update dav_collections set read_only = true where id = $1", [bookId]);
+    try {
+      const rowan = (await inBook()).cards.find((c) => c.bookId === bookId && c.name === "Rowan Other")!;
+      const blair = await named("Blair Example");
+      const made = await call("/addressbook/groups", { body: { bookId: groupsBook, name: "Lunch, Friday", members: [rowan.id, blair.id] } });
+      expect(made.status, JSON.stringify(made.data)).toBe(201);
+      g = (await inBook()).groups.find((x) => x.id === made.data.id);
+      expect(g).toMatchObject({ name: "Lunch, Friday", missing: 0 });
+      expect(g.members.sort()).toEqual([rowan.id, blair.id].sort());
+      expect((await card(made.data.id)).members.sort()).toEqual(["blair", "rowan"]);
+      // the composer gets each person once, also someone in two of the groups it matches
+      expect((await call(`/addressbook/group?id=${encodeURIComponent(empty.data.id)}`, { method: "PATCH", body: { add: [rowan.id] } })).status).toBe(200);
+      const hit = (await call("/addressbook/groups?q=lunch")).data.find((x: any) => x.name === "Lunch, Friday");
+      expect(hit.members).toEqual(expect.arrayContaining([{ name: "Rowan Other", email: "rowan@example.com" }]));
+      expect(new Set(hit.members.map((m: any) => m.email)).size).toBe(hit.members.length);
+      // a group cannot be kept in a read-only address book
+      expect((await call("/addressbook/groups", { body: { bookId, name: "Nope" } })).status).toBe(403);
+    } finally { await dbQuery("ncmail_addressbook", "update dav_collections set read_only = false where id = $1", [bookId]); }
+    expect((await call("/addressbook/groups", { body: { bookId: groupsBook, name: "  " } })).status).toBe(400);
   });
 
   it("refuses group changes in a read-only address book", async () => {
