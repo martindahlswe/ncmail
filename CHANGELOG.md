@@ -6,7 +6,7 @@ All notable changes to NCMail are documented here. The format follows
 
 ## [Unreleased]
 
-## [0.11.2] - 2026-12-08
+## [0.11.3] - 2026-12-08
 
 ### Added
 - **A desktop app can show mail and meetings in its menu bar (tray).** The page tells it each account's Inbox unread
@@ -694,8 +694,8 @@ into `custom_apps/`). The app supports Nextcloud 33, 34 and 35. See [docs/deploy
 - Shared folders follow the mail server's own permissions, which servers cache briefly, so a change can take a few
   minutes to show.
 
-[Unreleased]: https://github.com/martindahlswe/ncmail/compare/v0.11.2...HEAD
-[0.11.2]: https://github.com/martindahlswe/ncmail/compare/v0.11.1...v0.11.2
+[Unreleased]: https://github.com/martindahlswe/ncmail/compare/v0.11.3...HEAD
+[0.11.3]: https://github.com/martindahlswe/ncmail/compare/v0.11.1...v0.11.3
 [0.11.1]: https://github.com/martindahlswe/ncmail/compare/v0.11.0...v0.11.1
 [0.11.0]: https://github.com/martindahlswe/ncmail/compare/v0.10.2...v0.11.0
 [0.10.2]: https://github.com/martindahlswe/ncmail/compare/v0.10.1...v0.10.2
