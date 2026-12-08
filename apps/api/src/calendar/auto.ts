@@ -391,7 +391,7 @@ export async function calendarRoutes(app: FastifyInstance) {
     if (imp && link) { try { imp.answer = await syncAnswer(app, link, imp, await myEmails(m.account_id)); } catch { /* the calendar is unreachable: show what we last knew */ } }
     return {
       method: parsed.method || "PUBLISH", summary: e.summary, start: e.start, end: e.end, allDay: e.allDay, location: e.location,
-      description: e.description.slice(0, 4000), // for a meeting link (Nextcloud Talk) in the text
+      description: e.description.slice(0, 8000), // for a meeting link (Talk, Teams, Google Meet) in the text
       organizer: e.organizer, attendees: e.attendees.length, status: e.status,
       linked: !!link, calendarName: link?.calendarName ?? "", imported: imp?.status ?? null, answer: imp?.answer ?? "",
       // only the desktop app has a calendar view of its own; otherwise a Nextcloud calendar opens in Nextcloud's Calendar

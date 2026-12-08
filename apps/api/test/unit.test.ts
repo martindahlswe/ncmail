@@ -1526,6 +1526,74 @@ describe("Talk links in the web app (apps/web/src/talkLink.ts)", async () => {
   });
 });
 
+describe("Teams and Google Meet meetings in the web app (apps/web/src/meetingLink.ts)", async () => {
+  const { meetingIn, notesWithout, placeWithout } = await import("../../web/src/meetingLink.ts");
+  const RULE = "_".repeat(80), MEET_RULE = `-::~${":~".repeat(40)}::-`;
+  const TEAMS_URL = "https://teams.microsoft.com/l/meetup-join/19%3ameeting_ZmFrZS1tZWV0aW5nLWlk%40thread.v2/0?context=%7b%22Tid%22%3a%2200000000-0000-0000-0000-000000000000%22%7d";
+  // Outlook's text: links in angle brackets after their words
+  const teamsNew = [
+    "Agenda: Q1 goals, hiring plan, budget.", "", RULE, "Microsoft Teams meeting", "Join on your computer, mobile app or room device",
+    `Click here to join the meeting<${TEAMS_URL}>`, "Meeting ID: 345 678 901 234", "Passcode: aB3cD4",
+    "Download Teams<https://www.microsoft.com/microsoft-teams/download-app> | Join on the web<https://www.microsoft.com/microsoft-teams/join-a-meeting>",
+    "Or call in (audio only)", "+46 8 123 456 78,,123456789#<tel:+4681234567812345678#>   Sweden, Stockholm",
+    "Phone Conference ID: 123 456 789#", "Find a local number<https://dialin.teams.microsoft.com/local> | Reset PIN<https://dialin.teams.microsoft.com/usp/pstnconferencing>",
+    "Learn More<https://aka.ms/JoinTeamsMeeting> | Meeting options<https://teams.microsoft.com/meetingOptions/>", RULE,
+  ].join("\r\n");
+  // the older layout, with the link on a line of its own and no angle brackets
+  const teamsOld = [
+    "Please read the attached plan first.", RULE, "Join Microsoft Teams Meeting", TEAMS_URL, "+1 555-0100   United States, Seattle (Toll)",
+    "Conference ID: 987 654 321#", "Local numbers | Reset PIN | Learn more about Teams | Meeting options", RULE, "", "Thanks!",
+  ].join("\n");
+  const meet = [
+    "Walk through the new onboarding screens.", "", MEET_RULE, "Join with Google Meet: https://meet.google.com/abc-defg-hij",
+    "Or dial: (SE) +46 8-123 456 78 PIN: 123 456 789#", "More phone numbers: https://tel.meet/abc-defg-hij?pin=123456789",
+    "Learn more about Meet at: https://support.google.com/a/users/answer/9282720", "", "Please do not edit this section.", MEET_RULE,
+  ].join("\n");
+
+  it("reads a Teams invitation: the link, its ID and passcode, and the dial-in", () => {
+    const m = meetingIn("Microsoft Teams Meeting", teamsNew)!;
+    expect(m).toMatchObject({ service: "teams", name: "Microsoft Teams meeting", url: TEAMS_URL, shown: "teams.microsoft.com", meetingId: "345 678 901 234", passcode: "aB3cD4",
+      dialIn: { number: "+46 8 123 456 78", label: "Conference ID", code: "123 456 789#" } });
+    expect(notesWithout(teamsNew, m)).toBe("Agenda: Q1 goals, hiring plan, budget.");
+    expect(placeWithout("Microsoft Teams Meeting", m)).toBe("");
+    expect(placeWithout("Room 4; Microsoft Teams Meeting", m)).toBe("Room 4");
+    const old = meetingIn("", teamsOld)!;
+    expect(old).toMatchObject({ url: TEAMS_URL, dialIn: { number: "+1 555-0100", label: "Conference ID", code: "987 654 321#" } });
+    expect(old.meetingId).toBeUndefined();
+    expect(notesWithout(teamsOld, old)).toBe("Please read the attached plan first.\n\nThanks!");
+    expect(meetingIn("https://teams.live.com/meet/9876543210123?p=AbCdEf", "")).toMatchObject({ url: "https://teams.live.com/meet/9876543210123?p=AbCdEf", shown: "teams.live.com" });
+    expect(meetingIn(`Join: ${"https://teams.microsoft.com/meet/34567890123?p=xyz"}.`, "")!.url).toBe("https://teams.microsoft.com/meet/34567890123?p=xyz");
+  });
+
+  it("reads a Google Meet invitation", () => {
+    const m = meetingIn("", meet)!;
+    expect(m).toMatchObject({ service: "meet", name: "Google Meet", url: "https://meet.google.com/abc-defg-hij", shown: "meet.google.com/abc-defg-hij",
+      dialIn: { number: "+46 8-123 456 78", label: "PIN", code: "123 456 789#" } });
+    expect(notesWithout(meet, m)).toBe("Walk through the new onboarding screens.");
+    expect(placeWithout("https://meet.google.com/abc-defg-hij", m)).toBe("");
+    expect(placeWithout("Café Lund", m)).toBe("Café Lund");
+    expect(meetingIn("https://meet.google.com/abc-defg-hij?authuser=1", "")!.url).toBe("https://meet.google.com/abc-defg-hij");
+  });
+
+  it("leaves text in a layout it does not know as it is", () => {
+    const m = meetingIn("", teamsNew)!;
+    const own = `Bring the numbers.\n${RULE}\nSigned, the board\n${RULE}\nJoin: ${TEAMS_URL}`; // rules, but not around the invitation
+    expect(notesWithout(own, meetingIn("", own))).toBe(own);
+    expect(notesWithout(`Talk at ${TEAMS_URL}`, m)).toBe(`Talk at ${TEAMS_URL}`); // no rules at all
+    expect(notesWithout("Lunch at noon.", null)).toBe("Lunch at noon.");
+    expect(meetingIn("Room 4", "Lunch at noon.")).toBeNull();
+  });
+
+  it("counts only the services' own links", () => {
+    for (const t of [
+      "https://teams.microsoft.com.evil.example/l/meetup-join/19%3ameeting_x", "https://evil.example/teams.microsoft.com/l/meetup-join/x",
+      "http://teams.microsoft.com/l/meetup-join/19%3ameeting_x", "https://teams.microsoft.com/settings", "https://teams.microsoft.com@evil.example/l/meetup-join/x",
+      "https://meet.google.com.evil.example/abc-defg-hij", "https://meet.google.com/abc-defg-hijk", "https://meet.google.com/lookup/abc", "https://evilmeet.google.com/abc-defg-hij",
+      "Microsoft Teams Meeting", "Google Meet",
+    ]) expect(meetingIn(t, ""), t).toBeNull();
+  });
+});
+
 describe("calendar objects (dav/events.ts)", async () => {
   const { expand, update, removeOccurrence, newBudget } = await import("../src/dav/events.ts");
   const zone = (std: string, dst: string) => `BEGIN:VTIMEZONE\r\nTZID:Europe/Stockholm\r\nBEGIN:STANDARD\r\nDTSTART:19701025T030000\r\nRRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU\r\nTZOFFSETFROM:${dst}\r\nTZOFFSETTO:${std}\r\nEND:STANDARD\r\nBEGIN:DAYLIGHT\r\nDTSTART:19700329T020000\r\nRRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=-1SU\r\nTZOFFSETFROM:${std}\r\nTZOFFSETTO:${dst}\r\nEND:DAYLIGHT\r\nEND:VTIMEZONE\r\n`;
