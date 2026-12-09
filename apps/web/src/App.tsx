@@ -261,7 +261,7 @@ function MailApp() {
         if (nc && needsRelink(nc)) { await askParentToLink().catch(() => {}); refreshNc(); }
         const names = files.map((p: string) => p.split("/").pop() || p);
         setCompose({ to: open.compose ? String(open.compose) : "", subject: open.subject ?? (names.length === 1 ? names[0] : `${names.length} files`), body: open.body ?? "", ncFiles: files });
-      } else if (open?.compose) setCompose({ to: String(open.compose), subject: open.subject ?? "", body: open.body ?? "" });
+      } else if (open?.compose != null) setCompose({ to: String(open.compose), subject: open.subject ?? "", body: open.body ?? "" }); // "" is New message (the desktop app's File menu), an address is mailto:
       // the desktop app's menu: Settings (Cmd+, / Ctrl+,) and Mail, Calendar, Contacts
       if (open?.view === "mail" || open?.view === "calendar" || open?.view === "contacts") setMode(open.view);
       if (open?.settings) setView("settings");

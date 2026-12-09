@@ -197,13 +197,14 @@ async function cachedObjects(collectionId: string, from: Date, to: Date): Promis
 export function startCalendarCopies(log: { warn: (...a: any[]) => void }) {
   const every = Number(process.env.NCMAIL_DAV_SYNC_MS ?? 5 * 60_000);
   if (!(every > 0)) return;
-  // changes made offline: tried every half minute until they are on the server
+  // changes made offline: tried every half minute until they are on the server (each calendar once, however many it has waiting;
+  // not "select distinct", which cannot compare the json of the account)
   setInterval(async () => {
     const { rows } = await pool.query(
-      `select distinct c.id, c.url, row_to_json(a.*) as account from pending_dav_changes p join dav_collections c on c.id = p.collection_id
-       join dav_accounts a on a.id = c.dav_account_id`).catch(() => ({ rows: [] as any[] }));
+      `select c.id, c.url, row_to_json(a.*) as account from dav_collections c join dav_accounts a on a.id = c.dav_account_id
+       where exists (select 1 from pending_dav_changes p where p.collection_id = c.id)`).catch((e) => { log.warn(e, "calendar changes made offline"); return { rows: [] as any[] }; });
     for (const col of rows) await syncCalendar(col).catch(() => {});
-  }, 30_000).unref();
+  }, Number(process.env.NCMAIL_DAV_PENDING_MS ?? 30_000)).unref();
   setInterval(async () => {
     const { rows } = await pool.query(
       `select c.id, c.url, row_to_json(a.*) as account from dav_collections c join dav_accounts a on a.id = c.dav_account_id where c.kind = 'calendar' and c.enabled`).catch(() => ({ rows: [] as any[] }));

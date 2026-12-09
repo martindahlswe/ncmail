@@ -6,6 +6,15 @@ All notable changes to NCMail are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.11.4] - 2026-12-09
+
+### Fixed
+- **File > New Message (Cmd+N / Ctrl+N) in a desktop app opens the composer.** The page ignored the desktop app's request
+  for an empty new message, so only a `mailto:` link with an address opened one.
+- **Calendar changes made offline are sent once the server can be reached again**, without opening Calendar. The
+  background round that sends them failed in Postgres ("could not identify an equality operator for type json") and
+  never sent anything.
+
 ## [0.11.3] - 2026-12-08
 
 ### Added
@@ -694,7 +703,8 @@ into `custom_apps/`). The app supports Nextcloud 33, 34 and 35. See [docs/deploy
 - Shared folders follow the mail server's own permissions, which servers cache briefly, so a change can take a few
   minutes to show.
 
-[Unreleased]: https://github.com/martindahlswe/ncmail/compare/v0.11.3...HEAD
+[Unreleased]: https://github.com/martindahlswe/ncmail/compare/v0.11.4...HEAD
+[0.11.4]: https://github.com/martindahlswe/ncmail/compare/v0.11.3...v0.11.4
 [0.11.3]: https://github.com/martindahlswe/ncmail/compare/v0.11.1...v0.11.3
 [0.11.1]: https://github.com/martindahlswe/ncmail/compare/v0.11.0...v0.11.1
 [0.11.0]: https://github.com/martindahlswe/ncmail/compare/v0.10.2...v0.11.0

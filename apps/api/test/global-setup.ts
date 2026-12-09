@@ -43,6 +43,7 @@ export default async function setup() {
   const server = await startApi(Number(new URL(API_URL).port), {
     NCMAIL_SNOOZE_TICK_MS: "1000",
     NCMAIL_INVITE_RETRY_MS: "400", // an invitation the calendar could not take is tried again this much later (then twice as long, ...)
+    NCMAIL_DAV_PENDING_MS: "500", // calendar changes made offline are sent this often (every 30 s in production)
     NCMAIL_LOST_RETRY_MS: "400", // a sync whose connection was lost twice is tried again this much later (15 s in production)
     NCMAIL_IMAP_MAX_AGE_MS: "1500", // pooled connections are replaced quickly, so server-side caches (shared folders) refresh in tests
     // sync window and import limit: tests use small numbers so they are visible; the default window is "everything" so other tests see whole mailboxes

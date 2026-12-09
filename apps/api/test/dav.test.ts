@@ -169,6 +169,16 @@ describe("the calendar", () => {
     expect((await call(`/calendar/events?${range}&refresh=1`)).data.events.some((e: any) => e.title === "Added on the phone")).toBe(false);
   });
 
+  it("sends changes made offline by itself, without the calendar being opened", async () => {
+    // two removals waiting in the queue of one calendar (as if made while its server could not be reached); the background
+    // round sends them without anyone asking for the calendar (its query once failed in Postgres: "distinct" on json)
+    for (const n of ["queued1", "queued2"]) await dav(`/${USER}/work/${n}.ics`, "PUT", cal(`BEGIN:VEVENT\r\nUID:${n}\r\nDTSTAMP:20261101T000000Z\r\nDTSTART:20261210T120000Z\r\nDTEND:20261210T130000Z\r\nSUMMARY:${n}\r\nEND:VEVENT\r\n`), "text/calendar");
+    const [{ url }] = await dbQuery("ncmail_test", "select url from dav_collections where id = $1", [calendarId]);
+    for (const n of ["queued1", "queued2"]) await dbQuery("ncmail_test", "insert into pending_dav_changes (collection_id, url, kind) values ($1, $2, 'delete')", [calendarId, new URL(`${n}.ics`, url).href]);
+    await waitFor(async () => (await dav(`/${USER}/work/queued1.ics`, "GET")).status === 404 && (await dav(`/${USER}/work/queued2.ics`, "GET")).status === 404, { what: "the queued removals on the server" });
+    await waitFor(async () => (await dbQuery("ncmail_test", "select 1 from pending_dav_changes where collection_id = $1", [calendarId])).length === 0, { what: "an empty queue" });
+  });
+
   it("can hide a calendar, and refuses an event id from somewhere else", async () => {
     expect((await call(`/dav/collections/${calendarId}`, { method: "PATCH", body: { enabled: false } })).status).toBe(200);
     expect(await events()).toEqual([]);
