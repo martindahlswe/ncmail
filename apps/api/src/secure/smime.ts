@@ -1,6 +1,5 @@
 import forge from "node-forge";
 import { X509Certificate, createDecipheriv, createHash, createPrivateKey, createPublicKey, constants, verify as cryptoVerify, type CipherGCMTypes, type KeyObject } from "node:crypto";
-import { readFileSync, statSync } from "node:fs";
 import { rootCertificates } from "node:tls";
 import { type ParsedKey, type ParseResult, type SignatureInfo, type StoredKey } from "./types.ts";
 
@@ -285,36 +284,7 @@ function authEnvelopedDecrypt(top: any, mine: StoredKey[]): Buffer | "no-key" {
 let rootStore: X509Certificate[] | null = null;
 const roots = () => (rootStore ??= rootCertificates.flatMap((p) => { try { return [new X509Certificate(p)]; } catch { return []; } }));
 
-type Trust = "trusted" | "pinned" | "system" | "none";
-
-/**
- * People's certificates that the computer itself keeps (the macOS keychain, the Windows certificate store): the desktop app
- * writes them to a PEM file, NCMAIL_TRUSTED_CERTS, and keeps it up to date. Like a certificate kept as a contact, such a
- * certificate vouches only for itself and only for the addresses it names, never for certificates it may have issued.
- * NCMAIL_TRUSTED_CERTS_SOURCE names the place in messages ("your keychain"). The file is read again when it changes.
- */
-const SYSTEM_FILE = process.env.NCMAIL_TRUSTED_CERTS ?? "";
-const SYSTEM_SOURCE = process.env.NCMAIL_TRUSTED_CERTS_SOURCE || "this computer's certificate store";
-let systemCache: { mtime: number; size: number; certs: { cert: X509Certificate; fingerprint: string; emails: string[] }[] } | null = null;
-export function systemCerts(): { cert: X509Certificate; fingerprint: string; emails: string[] }[] {
-  if (!SYSTEM_FILE) return [];
-  let st;
-  try { st = statSync(SYSTEM_FILE); } catch { return []; }
-  if (systemCache && systemCache.mtime === st.mtimeMs && systemCache.size === st.size) return systemCache.certs;
-  const certs: { cert: X509Certificate; fingerprint: string; emails: string[] }[] = [];
-  try {
-    for (const p of certPems(readFileSync(SYSTEM_FILE, "utf8"))) {
-      try {
-        const cert = new X509Certificate(p);
-        const emails = certEmails(cert);
-        // only people's certificates: a CA's would otherwise seem to vouch for itself
-        if (emails.length && !cert.ca) certs.push({ cert, fingerprint: sha256(cert.raw), emails });
-      } catch { /* a certificate this runtime cannot read */ }
-    }
-  } catch { return systemCache?.certs ?? []; }
-  systemCache = { mtime: st.mtimeMs, size: st.size, certs };
-  return certs;
-}
+type Trust = "trusted" | "pinned" | "none";
 
 /** Whether `c` may issue the certificate below it: a CA (basicConstraints cA), allowed to sign certificates, valid at `at`,
  *  and with no more intermediates below it than its pathLenConstraint allows. Read from the DER so any key type works. */
@@ -343,9 +313,8 @@ function canIssue(c: X509Certificate, intermediatesBelow: number, at: Date): boo
  * Who vouches for the signer. A certificate you keep as a contact vouches only for itself (exact match), never for
  * certificates it may have issued. Otherwise the chain must lead to a system root through real CA certificates.
  */
-function trustOf(signer: X509Certificate, pool: X509Certificate[], pinned: Set<string>, at: Date, system: Set<string> = new Set()): { trust: Trust; issuer: string } {
+function trustOf(signer: X509Certificate, pool: X509Certificate[], pinned: Set<string>, at: Date): { trust: Trust; issuer: string } {
   if (pinned.has(sha256(signer.raw))) return { trust: "pinned", issuer: cn(signer.issuer) };
-  if (system.has(sha256(signer.raw))) return { trust: "system", issuer: cn(signer.issuer) };
   const rs = roots();
   const isRoot = (c: X509Certificate) => rs.some((r) => r.fingerprint256 === c.fingerprint256);
   let cur = signer;
@@ -409,8 +378,7 @@ export function readSigned(der: Buffer): CmsSigned {
       for (const d of certDers) { try { certs.push(new X509Certificate(d)); } catch { /* an unsupported certificate in the bundle */ } }
       // the signer is whichever embedded (or already-known) certificate makes the signature check out
       const known509 = known.flatMap((s) => certPems(s.publicData).flatMap((p) => { try { return [new X509Certificate(p)]; } catch { return []; } }));
-      const sys = systemCerts();
-      const signer = [...certs, ...known509, ...sys.map((x) => x.cert)].find((c) => {
+      const signer = [...certs, ...known509].find((c) => {
         try {
           const opts: any = sigAlg === OID.rsaPss ? { key: c.publicKey, padding: constants.RSA_PKCS1_PSS_PADDING, saltLength: constants.RSA_PSS_SALTLEN_AUTO } : c.publicKey;
           return cryptoVerify(hash, data, opts, signature);
@@ -437,12 +405,11 @@ export function readSigned(der: Buffer): CmsSigned {
       // a kept certificate counts only for the addresses it was kept for
       const sender = from.toLowerCase();
       const pinned = new Set(known.filter((s) => sender && s.emails.includes(sender)).map((s) => s.fingerprint));
-      const t = trustOf(signer, certs, pinned, at, new Set(sys.filter((x) => x.emails.includes(sender)).map((x) => x.fingerprint)));
+      const t = trustOf(signer, certs, pinned, at);
       // SHA-1 collisions can be made to order, so a SHA-1 signature could have been moved from another message
       if (hash === "sha1") return fail("untrusted", "The signature uses SHA-1, which is no longer safe: it cannot vouch for this message.", base);
       if (t.trust === "none") return fail("untrusted", `The signature is correct, but the certificate was issued by "${t.issuer}", which your system does not trust, and you have not added it to your contacts.`, base);
       return fail("valid", t.trust === "pinned" ? "The signature is correct and the certificate is in your contacts."
-        : t.trust === "system" ? `The signature is correct and the certificate is the one ${SYSTEM_SOURCE} holds for ${sender}.`
         : `The signature is correct. The certificate was issued by ${t.issuer}.`, base);
     },
   };

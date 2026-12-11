@@ -7,7 +7,6 @@ import { withImap } from "./mail.ts";
 import { syncAccount, syncFolder, withAccountLock, withFolderFlags } from "./sync.ts";
 import { LABEL_PREFIX } from "./labels.ts";
 import { rememberUndo, type UndoEntry } from "./undo.ts";
-import { onlineOrQueued, queueExpunge, queueFlags, queueMove } from "./offline.ts";
 
 /**
  * Bulk actions. One IMAP connection, and one command per folder per chunk of UIDs, instead of one per message.
@@ -106,24 +105,7 @@ export async function bulkRoutes(app: FastifyInstance) {
 
     const touched = new Set<string>();
     const undo: UndoEntry[] = [];
-    // the mail server cannot be reached: the same change here now, on the server when it is back (offline.ts)
-    const queue = async () => {
-      const flagOf = (a: string) => (a === "read" || a === "unread" ? "\\Seen" : a === "label" || a === "unlabel" ? `${LABEL_PREFIX}${b.label}` : "\\Flagged");
-      if (["read", "unread", "star", "unstar", "label", "unlabel"].includes(b.action)) {
-        const add = b.action === "read" || b.action === "star" || b.action === "label";
-        await queueFlags(accountId, rows, add ? [flagOf(b.action)] : [], add ? [] : [flagOf(b.action)]);
-      } else if (b.action === "copy" || b.action === "snooze") {
-        throw httpError(503, "The mail server cannot be reached right now, and this needs it. Try again when the connection is back.");
-      } else {
-        if (b.action === "spam") await queueFlags(accountId, rows, ["$Junk"], []);
-        if (b.action === "notspam") await queueFlags(accountId, rows, ["$NotJunk"], ["$Junk"]);
-        const expunge = rows.filter((r) => b.action === "delete" && (!dest || r.special_use === "\\Trash"));
-        const move = rows.filter((r) => !expunge.includes(r) && dest && String(r.folder_id) !== dest.id);
-        if (expunge.length) await queueExpunge(accountId, expunge);
-        if (move.length) await queueMove(accountId, move, dest!.id);
-      }
-    };
-    const queued = await onlineOrQueued(accountId, () => withImap(cfg.imap, async (c) => {
+    await withImap(cfg.imap, async (c) => {
       for (const [folderId, list] of byFolder) {
         const path = list[0]!.path;
         const inTrash = list[0]!.special_use === "\\Trash";
@@ -168,8 +150,7 @@ export async function bulkRoutes(app: FastifyInstance) {
           touched.add(folderId);
         } finally { lock.release(); }
       }
-    }), queue);
-    if (queued) return { affected: rows.length, undo: null, queued: true };
+    });
 
     // keep folder counters honest, and pick up moved/copied messages in their new folder
     const folderIds = [...touched];

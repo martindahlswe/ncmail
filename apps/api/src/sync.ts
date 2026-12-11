@@ -1,5 +1,3 @@
-import { desktopMode } from "./desktop.ts";
-import { offlineChanges, replayPending, unreachable } from "./offline.ts";
 import type { ImapFlow } from "imapflow";
 import { bgPool as pool, retryOnDeadlock } from "./db.ts"; // background work: not bound by the request statement_timeout
 import { loadAccount } from "./accounts.ts";
@@ -224,7 +222,6 @@ async function storeChunk(folderId: string, rows: Row[]) {
             subject text, from_name text, from_addr text, to_addrs jsonb, cc_addrs jsonb, date timestamptz,
             flags jsonb, size int, has_attachments boolean, search_text text)
      on conflict (folder_id, uid) do update set flags = excluded.flags
-       where not exists (select 1 from pending_changes p where p.message_id = messages.id)
      returning id, thread_id, uid, (xmax = 0) as inserted`,
     [folderId, JSON.stringify(rows)],
   );
@@ -237,8 +234,8 @@ async function recordArrivals(folderId: string, afterUid: number) {
      select m.id, a.owner from messages m join folders f on f.id = m.folder_id join accounts a on a.id = f.account_id
        left join user_prefs p on p.owner = a.owner
       where m.folder_id = $1 and m.uid > $2 and not ('\\Seen' = any(m.flags)) and m.date > now() - interval '3 days'
-        and (a.owner <> '' or $3::boolean) and coalesce(p.notify_new_mail, true)
-     on conflict do nothing`, [folderId, afterUid, desktopMode()]); // single-user: only the desktop app shows notifications
+        and a.owner <> '' and coalesce(p.notify_new_mail, true)
+     on conflict do nothing`, [folderId, afterUid]); // only for Nextcloud users: single-user mode has no Nextcloud to notify
 }
 
 /** Write flags the server reported; returns how many messages really changed (a full flags pass reports every message). */
@@ -248,7 +245,6 @@ async function updateFlags(folderId: string, rows: { uid: number; flags: string[
     `update messages m set flags = array(select jsonb_array_elements_text(t.flags))
      from jsonb_to_recordset($2::jsonb) as t(uid bigint, flags jsonb)
      where m.folder_id = $1 and m.uid = t.uid and m.flags is distinct from array(select jsonb_array_elements_text(t.flags))
-       and not exists (select 1 from pending_changes p where p.message_id = m.id) -- changed here, not on the server yet (offline.ts)
      `,
     [folderId, JSON.stringify(rows)],
   );
@@ -360,7 +356,6 @@ async function syncFolderWith(client: ImapFlow, f: FolderRow) {
     const afterN = inserted ? await count() : had;
     if (afterN !== mb.exists - older) {
       const all = (await client.search({ all: true }, { uid: true })) || [];
-      // (negative UIDs are messages moved here while offline, not on the server yet: see offline.ts)
       const { rowCount: gone } = await pool.query("delete from messages where folder_id = $1 and uid > 0 and not (uid = any($2::bigint[]))", [f.id, all]);
       if (gone) changed = true;
       if (windowStart) { // what is still only on the server is whatever the mirror does not hold
@@ -634,14 +629,8 @@ export async function syncFolderListNow(client: ImapFlow, accountId: string): Pr
 }
 
 /** Folder list + INBOX. Other folders sync when opened. */
-/** Changes made offline go to the server first, so the sync that follows does not undo them. */
-const sendQueued = async (accountId: string) => {
-  if (offlineChanges()) await replayPending(accountId).catch((e) => { if (!unreachable(e)) console.warn("queued changes:", e?.message ?? e); });
-};
-
 export function syncAccount(accountId: string) {
   return once(`a:${accountId}`, async () => {
-    await sendQueued(accountId);
     const cfg = await loadAccount(accountId);
     await withImapRetry(cfg.imap, async (client, lastTry) => {
       const listChanged = await syncFolderList(client, accountId);
@@ -666,7 +655,6 @@ export function syncFolder(folderId: string, on?: ImapFlow) {
     const { rows } = await pool.query("select id, path, account_id, special_use, uidvalidity, highestmodseq, uidnext, window_start, unsynced_older from folders where id = $1", [folderId]);
     const f = rows[0];
     if (!f) return;
-    await sendQueued(f.account_id);
     const cfg = await loadAccount(f.account_id);
     const pooled = () => withImapRetry(cfg.imap, (client, lastTry) => syncFolderSafe(client, f, lastTry));
     const changed = on?.usable

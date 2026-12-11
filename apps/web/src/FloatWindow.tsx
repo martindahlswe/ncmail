@@ -5,7 +5,7 @@ import { createElement, useEffect, useRef, useState, type HTMLAttributes, type R
  * in it) and resized (from its edges and the grip in the bottom-right corner). Its size and place are kept per kind, so the
  * composer opens where it was left. It always stays inside the app, also when the app's window gets smaller.
  *
- * `modal`: a light backdrop, and the page behind cannot be used (the editors, the attachment viewer); keyboard focus is
+ * `modal`: a light backdrop, and the page behind cannot be used (the attachment viewer); keyboard focus is
  * handled by modalFocus.ts. Without it (the composer) the rest of the app stays usable, and the window starts at the
  * bottom right. Under 820px wide every one is a full-screen sheet, as before, and cannot be moved.
  *

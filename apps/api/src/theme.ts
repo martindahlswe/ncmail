@@ -1,5 +1,4 @@
 import type { FastifyInstance } from "fastify";
-import { desktopMode } from "./desktop.ts";
 
 /**
  * Proxies the live Nextcloud theme so the UI follows whatever the instance uses:
@@ -25,7 +24,7 @@ async function cached(path: string, ttlMs = 5 * 60_000, headers: Record<string, 
 
 export async function themeRoutes(app: FastifyInstance) {
   app.get("/api/theme", async () => {
-    if (!base() || desktopMode()) return { enabled: false }; // the desktop app keeps its own look (and follows the system's dark mode)
+    if (!base()) return { enabled: false };
     try {
       const c = await cached("/ocs/v1.php/cloud/capabilities?format=json", 60_000, { "OCS-APIRequest": "true" });
       const t = JSON.parse(c.body as string)?.ocs?.data?.capabilities?.theming ?? {};

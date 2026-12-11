@@ -1,4 +1,3 @@
-import { desktopMode } from "../desktop.ts";
 import type { FastifyInstance } from "fastify";
 import { publish } from "../events.ts";
 import { internalHeaders, ownerOf } from "../auth.ts";
@@ -44,11 +43,11 @@ export async function defaultCalendar(owner: string): Promise<{ id: string; name
   return c ?? null;
 }
 
-/** Nextcloud's Calendar app for a calendar kept in Nextcloud (null for other CalDAV servers, and in the desktop app, which shows it itself). */
+/** Nextcloud's Calendar app for a calendar kept in Nextcloud (null for other CalDAV servers). */
 function calendarAppUrl(link: Link | null): string | null {
   if (!link) return null;
   if (!link.collectionId) return `${link.baseUrl}/apps/calendar/`; // an older Nextcloud link
-  if (desktopMode() || !link.nextcloud) return null;
+  if (!link.nextcloud) return null;
   return `${link.baseUrl.replace(/\/remote\.php\/dav\/?$/, "").replace(/\/+$/, "")}/apps/calendar/`;
 }
 
@@ -130,8 +129,6 @@ export async function importIcs(link: Link, text: string, mine: string[], messag
   const r = await putObject(link, url, obj, !existing, tagged?.etag || undefined);
   if (r === "exists") return { action: "skipped", reason: "already in your calendar", uid: ev.uid };
   if (r === "changed") return { action: "skipped", reason: "the calendar entry changed meanwhile", uid: ev.uid };
-  // a calendar from Calendars and contacts: its copy is read again before the calendar is shown next
-  if (link.collectionId) await pool.query("update dav_collections set calendar_synced_at = null where id = $1", [link.collectionId]);
   await pool.query(
     `insert into calendar_imports (account_id, uid, recurrence_id, sequence, href, status, message_id) values ($1,$2,'',$3,$4,$5,$6)
      on conflict (account_id, uid, recurrence_id) do update set sequence = excluded.sequence, status = excluded.status, imported_at = now(), message_id = excluded.message_id,
@@ -394,8 +391,6 @@ export async function calendarRoutes(app: FastifyInstance) {
       description: e.description.slice(0, 8000), // for a meeting link (Talk, Teams, Google Meet) in the text
       organizer: e.organizer, attendees: e.attendees.length, status: e.status,
       linked: !!link, calendarName: link?.calendarName ?? "", imported: imp?.status ?? null, answer: imp?.answer ?? "",
-      // only the desktop app has a calendar view of its own; otherwise a Nextcloud calendar opens in Nextcloud's Calendar
-      inApp: desktopMode() && !!link?.collectionId,
       calendarAppUrl: calendarAppUrl(link),
     };
   });
@@ -433,7 +428,6 @@ export async function calendarRoutes(app: FastifyInstance) {
     const mine = await myEmails(m.account_id);
     const updated = setAnswer(obj.ics, [...mine, ...(link.username.includes("@") ? [link.username.toLowerCase()] : [])], PARTSTAT[b.answer]);
     if ((await putObject(link, imp.href, updated, false, obj.etag || undefined)) === "changed") throw httpError(409, "The calendar entry changed meanwhile. Try again.");
-    if (link.collectionId) await pool.query("update dav_collections set calendar_synced_at = null where id = $1", [link.collectionId]);
     // recorded like an answer given in the calendar: this message is marked read, and filed in Archive on a decline
     return { answer: await syncAnswer(app, link, { ...imp, message_id: String(m.id) }, mine) };
   });

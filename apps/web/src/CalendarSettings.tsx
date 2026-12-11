@@ -9,7 +9,7 @@ interface Cal { id: string; name: string; color: string; enabled: boolean; readO
 
 /**
  * Settings > Calendars and contacts > Invitations: which calendar each mail account's invitations go into. The calendars are
- * the ones connected on the same page, the same ones the calendar shows; with none chosen, the user's own default calendar.
+ * the ones connected and turned on on the same page; with none chosen, the user's own default calendar.
  * A link made before that (its own server and password) keeps working until another calendar is chosen here.
  * `version` changes when the calendars above change, so the lists are read again.
  */

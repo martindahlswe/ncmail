@@ -3,7 +3,6 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypt
 import { z } from "zod";
 import { pool } from "./db.ts";
 import { verifyHandoff } from "./handoff.ts";
-import { desktopAllowed, desktopMode } from "./desktop.ts";
 
 /**
  * Who is using the app. With NCMAIL_AUTH=nextcloud (and NEXTCLOUD_URL set) the app only works inside Nextcloud:
@@ -23,14 +22,10 @@ export const isLoopbackAddress = (a = "") => a === "::1" || /^(::ffff:)?127\.\d+
 
 /**
  * Checks the sign-in settings at startup and refuses ones that would leave the API open by accident:
- * an unknown NCMAIL_AUTH, NCMAIL_AUTH=nextcloud without a usable NEXTCLOUD_URL, single-user mode listening beyond this machine,
- * or the desktop app's token (NCMAIL_DESKTOP_TOKEN, a single-user setup) together with Nextcloud sign-in.
+ * an unknown NCMAIL_AUTH, NCMAIL_AUTH=nextcloud without a usable NEXTCLOUD_URL, or single-user mode listening beyond this machine.
  */
 export function checkAuthConfig(env: NodeJS.ProcessEnv = process.env): "nextcloud" | "off" | "single" {
   const mode = env.NCMAIL_AUTH ?? "";
-  // desktop.ts takes the token out of the environment when it loads; for the real environment it knows whether one was given
-  const desktop = !!env.NCMAIL_DESKTOP_TOKEN || (env === process.env && desktopMode());
-  if (desktop && mode !== "" && mode !== "off") throw new Error(`NCMAIL_DESKTOP_TOKEN is for the desktop app, which runs this service for one person: it cannot be combined with NCMAIL_AUTH=${mode}.`);
   if (mode === "nextcloud") {
     let url: URL | null = null;
     try { url = new URL(env.NEXTCLOUD_URL ?? ""); } catch { /* reported below */ }
@@ -160,9 +155,6 @@ export function installAuth(app: FastifyInstance) {
     if (!isApiRoute(req)) return reply.code(404).send({ error: "Not found" });
     const route = matchedRoute(req);
     const internal = req.headers["x-ncmail-internal"];
-    // The desktop app's window adds its per-start token to every request; nothing else on this machine has it (desktop.ts).
-    // Checked first and in every mode, so no setting changed later can turn it off.
-    if (!desktopAllowed(req)) return reply.code(403).send({ error: "This request did not come from the app", code: "desktop" });
     if (isInternal(internal)) { req.owner = authOn() ? Buffer.from(String(req.headers["x-ncmail-owner"] ?? ""), "base64").toString() : ""; return; }
     // Other websites (and other apps on this site) must not drive the API through the user's browser.
     if (!["GET", "HEAD", "OPTIONS"].includes(req.method) && crossOrigin(req)) return reply.code(403).send({ error: "This request did not come from the app", code: "origin" });
@@ -210,7 +202,7 @@ export function installAuth(app: FastifyInstance) {
   });
   app.post("/api/auth/logout", async (req, reply) => { await endSession(sessionCookie(req)); reply.header("set-cookie", setCookie(req, null)); return { ok: true }; });
   app.get("/api/auth/me", async (req) => {
-    if (!authOn()) return { authRequired: false, user: null, desktop: desktopMode() };
+    if (!authOn()) return { authRequired: false, user: null };
     const id = sessionCookie(req);
     const uid = await sessionOwner(id);
     const base = { authRequired: true, nextcloud: nc(), nextcloudOrigin: new URL(nc()).origin, standalone: standaloneAllowed(), sessionSeconds: TTL_S };

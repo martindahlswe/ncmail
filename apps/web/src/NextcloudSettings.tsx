@@ -3,7 +3,6 @@ import { api } from "./api.ts";
 import { refreshNc, useNc } from "./nc.ts";
 import { Icon } from "./icons.tsx";
 import { useDialog, useToast } from "./ui.tsx";
-import { desktop } from "./embed.ts";
 import { Field, useRun } from "./settingsKit.tsx";
 
 function SignedIn() {
@@ -20,7 +19,7 @@ function SignedIn() {
 }
 
 /** Settings > Nextcloud: the connection (made with Nextcloud's login flow), and what Mail uses it for. */
-export function NextcloudSettings({ onCalendars, talk }: { onCalendars: () => void; talk: React.ReactNode }) {
+export function NextcloudSettings({ onCalendars }: { onCalendars: () => void }) {
   const nc = useNc();
   const toast = useToast();
   const dialog = useDialog();
@@ -60,9 +59,7 @@ export function NextcloudSettings({ onCalendars, talk }: { onCalendars: () => vo
   const signIn = (label: string) => (
     <>
       <div className="row"><button className="btn primary" disabled={busy || waiting} onClick={connect}><Icon name="cloud" size={16} /> {waiting ? "Waiting for you to approve in Nextcloud…" : label}</button></div>
-      {waiting && <p className="hint">{desktop
-        ? <>Nextcloud opened in your web browser. Sign in there if asked and choose <b>Grant access</b>, then come back here.</>
-        : <>A Nextcloud tab opened. Sign in there if asked and choose <b>Grant access</b>. If no tab opened, allow pop-ups for this site and try again.</>}</p>}
+      {waiting && <p className="hint">A Nextcloud tab opened. Sign in there if asked and choose <b>Grant access</b>. If no tab opened, allow pop-ups for this site and try again.</p>}
       <details className="manual">
         <summary><Icon name="chevronRight" size={14} />Or enter an app password yourself</summary>
         <form className="form-grid g2" onSubmit={(e) => { e.preventDefault(); withPassword(); }}>
@@ -77,7 +74,6 @@ export function NextcloudSettings({ onCalendars, talk }: { onCalendars: () => vo
   return (
     <div className="stack">
       <SignedIn />
-      {desktop && <NextcloudAddress />}
       {nc.available && <section className="card">
         <h3 className="icon-label">Connection {nc.connected && (revoked ? <span className="chip warn">Needs reconnecting</span> : <span className="chip ok">Connected as {nc.user}</span>)}</h3>
         <p className="hint">
@@ -100,68 +96,11 @@ export function NextcloudSettings({ onCalendars, talk }: { onCalendars: () => vo
         <dl className="used-for">
           <dt><Icon name="paperclip" size={16} /> Files</dt><dd>Attach a file from Nextcloud, or save an attachment to it.</dd>
           <dt><Icon name="calendar" size={16} /> Calendars and contacts</dt>
-          <dd>Your Nextcloud calendars next to your mail and for invitations, and your contacts as recipient suggestions (and "Add to contacts").{" "}
+          <dd>Your Nextcloud calendars for invitations, and your contacts as recipient suggestions (and "Add to contacts").{" "}
             <button className="btn link inline" onClick={onCalendars}>Choose calendars and address books</button></dd>
           <dt><Icon name="video" size={16} /> Talk</dt><dd>Join meeting links in mail and invitations.</dd>
         </dl>
       </section>}
-      {talk}
     </div>
-  );
-}
-
-/**
- * The desktop app has no administrator to set up the Nextcloud: the user enters its address here. Changing or removing it
- * ends the connection made to the old one (its app password is taken back).
- */
-function NextcloudAddress() {
-  const nc = useNc();
-  const toast = useToast();
-  const dialog = useDialog();
-  const [url, setUrl] = useState(""), [editing, setEditing] = useState(false), [busy, setBusy] = useState(false), [err, setErr] = useState("");
-  const save = async () => {
-    setErr(""); setBusy(true);
-    try {
-      const r = await api<{ url: string; name: string }>("/desktop/nextcloud", { method: "PUT", body: JSON.stringify({ url }) });
-      setEditing(false); setUrl(""); await refreshNc();
-      toast({ kind: "success", message: `Found ${r.name} at ${r.url}. Now connect to it below.` });
-    } catch (e: any) { setErr(e.message); }
-    setBusy(false);
-  };
-  const remove = async () => {
-    if (nc.connected && !(await dialog.confirm({ title: "Remove your Nextcloud?", message: "Mail disconnects from it: attaching from Files, saving to Files and contact suggestions stop until you connect again.", confirmLabel: "Remove", danger: true }))) return;
-    setErr(""); setBusy(true);
-    try { await api("/desktop/nextcloud", { method: "DELETE" }); await refreshNc(); } catch (e: any) { setErr(e.message); }
-    setBusy(false);
-  };
-  const form = (
-    <form className="row" onSubmit={(e) => { e.preventDefault(); save(); }}>
-      <input className="grow" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://cloud.example.com" aria-label="Nextcloud address" autoFocus={editing} spellCheck={false} autoCapitalize="off" />
-      <button className="btn primary" disabled={busy || !url.trim()}>{busy ? "Checking…" : "Continue"}</button>
-      {editing && <button type="button" className="btn" onClick={() => { setEditing(false); setErr(""); }}>Cancel</button>}
-    </form>
-  );
-  return (
-    <section className="card">
-      <h3>Your Nextcloud</h3>
-      {nc.available && !editing ? (
-        <>
-          <p className="hint">Mail uses the Nextcloud at <b>{nc.baseUrl}</b>.</p>
-          <div className="row">
-            <button className="btn" disabled={busy} onClick={() => { setUrl(nc.baseUrl); setEditing(true); }}>Change address</button>
-            <button className="btn danger" disabled={busy} onClick={remove}>{nc.connected ? "Remove…" : "Remove"}</button>
-          </div>
-        </>
-      ) : (
-        <>
-          <p className="hint">
-            Optional. With a Nextcloud you can attach files from it, save attachments to it, get recipient suggestions from your
-            Nextcloud contacts, and have calendar invitations added to your Nextcloud calendar. Enter the address you open Nextcloud at.
-          </p>
-          {form}
-        </>
-      )}
-      {err && <div className="note error">{err}</div>}
-    </section>
   );
 }

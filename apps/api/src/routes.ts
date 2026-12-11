@@ -1,4 +1,3 @@
-import { onlineOrQueued, queueExpunge, queueFlags, queueMove } from "./offline.ts";
 import { contentDisposition } from "./disposition.ts";
 import { formatRecipient, parseRecipient } from "./recipients.ts";
 import type { FastifyInstance } from "fastify";
@@ -389,7 +388,7 @@ export async function mailRoutes(app: FastifyInstance) {
     const add: string[] = [], remove: string[] = [];
     if (body.seen !== undefined) (body.seen ? add : remove).push("\\Seen");
     if (body.flagged !== undefined) (body.flagged ? add : remove).push("\\Flagged");
-    const queued = await onlineOrQueued(m.account_id, () => withImap(cfg.imap, async (c) => {
+    await withImap(cfg.imap, async (c) => {
       const lock = await c.getMailboxLock(m.folder_path);
       try {
         await withFolderFlags(m.folder_id, async () => { // see withFolderFlags in sync.ts
@@ -400,8 +399,7 @@ export async function mailRoutes(app: FastifyInstance) {
           for (const f of remove) await pool.query("update messages set flags = array_remove(flags, $2) where id = $1", [m.id, f]);
         });
       } finally { lock.release(); }
-    }), () => queueFlags(m.account_id, [m], add, remove)); // offline: here now, on the server later (offline.ts)
-    if (queued) return { ok: true, queued: true };
+    });
     if (body.seen !== undefined && body.seen !== m.flags.includes("\\Seen")) {
       await pool.query("update folders set unseen = greatest(unseen + $2, 0) where id = $1", [m.folder_id, body.seen ? -1 : 1]);
     }
@@ -409,16 +407,12 @@ export async function mailRoutes(app: FastifyInstance) {
   });
 
   const moveBody = z.object({ folderId: z.string() });
-  async function moveMessage(m: any, destPath: string, destId?: string) {
+  async function moveMessage(m: any, destPath: string) {
     const cfg = await loadAccount(m.account_id);
-    const queued = await onlineOrQueued(m.account_id, () => withImap(cfg.imap, async (c) => {
+    await withImap(cfg.imap, async (c) => {
       const lock = await c.getMailboxLock(m.folder_path);
       try { await c.messageMove(String(m.uid), destPath, { uid: true }); } finally { lock.release(); }
-    }), async () => {
-      if (!destId) throw Object.assign(new Error("The mail server cannot be reached right now."), { statusCode: 503 });
-      await queueMove(m.account_id, [m], destId);
     });
-    if (queued) return;
     await pool.query("delete from messages where id = $1", [m.id]);
     await pool.query("update folders set total = greatest(total - 1, 0), unseen = greatest(unseen - $2, 0) where id = $1",
       [m.folder_id, m.flags.includes("\\Seen") ? 0 : 1]);
@@ -429,7 +423,7 @@ export async function mailRoutes(app: FastifyInstance) {
     const m = await loadMessage(req.params.id, req.owner);
     const { rows: [dest] } = await pool.query("select path, account_id from folders where id = $1", [folderId]);
     if (!dest || dest.account_id !== m.account_id) throw Object.assign(new Error("Bad destination"), { statusCode: 400 });
-    await moveMessage(m, dest.path, folderId);
+    await moveMessage(m, dest.path);
     syncFolder(folderId).catch(() => {});
     return { ok: true };
   });
@@ -440,15 +434,15 @@ export async function mailRoutes(app: FastifyInstance) {
     const { rows: [trash] } = await pool.query(
       "select id, path from folders where account_id = $1 and special_use = '\\Trash'", [m.account_id]);
     if (trash && m.folder_special !== "\\Trash") {
-      await moveMessage(m, trash.path, String(trash.id));
+      await moveMessage(m, trash.path);
       syncFolder(trash.id).catch(() => {});
     } else {
       const cfg = await loadAccount(m.account_id);
-      const queued = await onlineOrQueued(m.account_id, () => withImap(cfg.imap, async (c) => {
+      await withImap(cfg.imap, async (c) => {
         const lock = await c.getMailboxLock(m.folder_path);
         try { await c.messageDelete(String(m.uid), { uid: true }); } finally { lock.release(); }
-      }), () => queueExpunge(m.account_id, [m]));
-      if (!queued) await pool.query("delete from messages where id = $1", [m.id]);
+      });
+      await pool.query("delete from messages where id = $1", [m.id]);
     }
     return { ok: true };
   });

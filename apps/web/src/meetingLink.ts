@@ -101,5 +101,5 @@ export function placeWithout(location: string, m: OnlineMeeting | null): string 
     .join("; ");
 }
 
-/** Opens a meeting outside the app: a new browser tab (the desktop app hands it to the system's browser), never in a frame here. */
+/** Opens a meeting outside the app: a new browser tab, never in a frame here. */
 export function openMeeting(url: string) { window.open(url, "_blank", "noopener,noreferrer"); }

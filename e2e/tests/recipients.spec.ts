@@ -1,7 +1,7 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { E2E_PORT, MAILPIT } from "../fixtures.ts";
 
-/** Recipients move between To, Cc and Bcc: dragged with the mouse, or from the chip's menu with the keyboard. */
+/** Recipients move between To, Cc and Bcc: dragged with the mouse, or from the chip's menu with the keyboard. A contact group typed in adds its members. */
 
 const API = `http://127.0.0.1:${E2E_PORT}/api`;
 const api = async <T = any>(path: string, init?: RequestInit): Promise<T> => (await fetch(`${API}${path}`, init)).json() as Promise<T>;
@@ -112,4 +112,18 @@ test("moves a recipient to Cc from the chip's menu with the keyboard, and the dr
   await page.getByRole("dialog", { name: "Save this draft?" }).getByRole("button", { name: "Discard" }).click();
   await expect(composer).toHaveCount(0);
   await expect.poll(async () => (await drafts()).items.some((m) => m.subject === subject), { timeout: 15_000 }).toBe(false);
+});
+
+test("a group name typed in the composer adds everyone in it", async ({ page }) => {
+  await page.route("**/api/addressbook/groups?**", (route) => route.fulfill({ contentType: "application/json", body: JSON.stringify([
+    { name: "Family", book: "", members: [{ name: "Alex Example", email: "alex@example.com" }, { name: "Blair Example", email: "blair@example.com" }], skipped: 1 },
+  ]) }));
+  await page.getByRole("button", { name: "New message" }).click();
+  const composer = page.getByRole("dialog", { name: "New message" });
+  await composer.getByRole("textbox", { name: "To" }).fill("fami");
+  const option = composer.getByRole("option", { name: /Family.*Group · 2 people/ });
+  await expect(option).toBeVisible();
+  await option.click();
+  await expect(composer.locator(".rcpt-chip")).toHaveText(["Alex Example", "Blair Example"]);
+  await expect(page.getByText("1 member of Family has no email address and was left out.")).toBeVisible();
 });

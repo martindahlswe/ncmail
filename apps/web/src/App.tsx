@@ -1,6 +1,5 @@
-import { usePendingChanges } from "./connection.ts";
 import { inFloat } from "./FloatWindow.tsx";
-import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AccountSummary } from "@ncmail/shared";
 import { api, liveEvents, refreshSoon, type Folder } from "./api.ts";
 import { load as cload, peek, lastView, rememberView } from "./cache.ts";
@@ -17,18 +16,13 @@ import { confirmDiscard } from "./settingsKit.tsx";
 import { runLastUndo } from "./undoStack.ts";
 import { usePref } from "./prefs.ts";
 import { Resizer } from "./Resizer.tsx";
-import { askParentToLink, authCheck, desktop, handshake, inFrame, keepSession, onParent, setParentOrigin, tellParentReady } from "./embed.ts";
-import { loadNc, ncBaseUrl, needsRelink, refreshNc } from "./nc.ts";
+import { askParentToLink, authCheck, handshake, inFrame, keepSession, onParent, setParentOrigin, tellParentReady } from "./embed.ts";
+import { loadNc, needsRelink, refreshNc } from "./nc.ts";
 import type { ScheduledItem } from "./Scheduled.tsx";
 import { Help, Scheduled } from "./modals.tsx";
 import { useContextMenu } from "./ContextMenu.tsx";
 import { refreshLabels, useLabels, type Saved } from "./labels.ts";
 import { forgetUser } from "./cache.ts";
-import { useMenuBar, useMenuBarActions } from "./menuBar.ts";
-import { joinable } from "./menuBarState.ts";
-import { openTalk } from "./talk.ts";
-import { openMeeting } from "./meetingLink.ts";
-import type { CalEvent } from "./Calendar.tsx";
 
 // The rich-text editor (ProseMirror) is most of the bundle but is not needed to show the inbox, so these load on demand: when
 // someone shows they are about to use them (a pointer on or focus in "New message", Reply, Forward or "Account & settings", or the
@@ -37,8 +31,6 @@ const loadCompose = () => import("./Compose.tsx");
 const loadSettings = () => import("./Settings.tsx");
 const Compose = lazy(() => loadCompose().then((m) => ({ default: m.Compose })));
 const Settings = lazy(() => loadSettings().then((m) => ({ default: m.Settings })));
-const CalendarApp = lazy(() => import("./Calendar.tsx").then((m) => ({ default: m.CalendarApp })));
-const ContactsApp = lazy(() => import("./Contacts.tsx").then((m) => ({ default: m.ContactsApp })));
 const COMPOSE_INTENT = "[data-compose], .reader-toolbar [aria-label^='Reply'], .reader-toolbar [aria-label='Forward']";
 function usePreload() {
   useEffect(() => {
@@ -68,7 +60,6 @@ const GO: Record<string, string> = { i: "\\Inbox", s: "\\Sent", d: "\\Drafts", a
  * into a session; the session is renewed the same way, so it lasts as long as the Nextcloud session. Opened any other way there is nothing to sign in with.
  */
 type Gate = "checking" | "ok" | "blocked" | "ended";
-type Mode = "mail" | "calendar" | "contacts";
 export function App() {
   const [gate, setGate] = useState<Gate>("checking");
   const stop = useRef<(() => void) | null>(null);
@@ -116,14 +107,10 @@ export function App() {
   return <MailApp />;
 }
 
-/** The app's icon and name; in a desktop app that gives its own (its window's title bar), those. */
+/** The app's icon and name. */
 function Brand({ name, style }: { name: string; style?: React.CSSProperties }) {
-  const own = desktop?.native;
-  return <div className="brand" style={style}><img className="brand-icon" src={own?.appIcon || "/brand/icon.svg"} alt="" /><span>{own?.appName || name}</span></div>;
+  return <div className="brand" style={style}><img className="brand-icon" src="/brand/icon.svg" alt="" /><span>{name}</span></div>;
 }
-/** An empty place a desktop app fills with a control of its own. React renders nothing into it, ever, so what the app puts
- * there stays (memo: it is never rendered again). */
-const DesktopSlot = memo(function DesktopSlot({ name }: { name: string }) { return <span data-ncmail-slot={name} />; });
 
 /** What the app will look like, while Nextcloud vouches for the user (not announced to screen readers: the real one replaces it). */
 function Shell() {
@@ -179,28 +166,7 @@ function MailApp() {
   const [settingsPage, setSettingsPage] = useState<SettingsPage>({ kind: "reading" });
   const [compose, setCompose] = useState<ComposeInit | null>(null);
   const [navOpen, setNavOpen] = useState(false);
-  // Mail, the calendar or contacts, remembered for next time
-  const [mode, setModeState] = useState<Mode>(() => { const m = localStorage.getItem("ncmail.mode"); return m === "calendar" || m === "contacts" ? m : "mail"; });
-  const setMode = useCallback((m: Mode) => { setModeState(m); localStorage.setItem("ncmail.mode", m); setNavOpen(false); }, []);
-  // Calendar and Contacts are views of the desktop app only (it has no Nextcloud around it). In a browser and inside Nextcloud
-  // this is mail, and Nextcloud's own Calendar and Contacts (or the CalDAV and CardDAV servers' apps) show the rest.
-  const [views, setViews] = useState(!!desktop);
-  useEffect(() => { authCheck().then((m) => setViews(!!desktop || !!m?.desktop)); }, []);
-  const shown: Mode = views ? mode : "mail";
-  const [viewTools, setViewTools] = useState<HTMLElement | null>(null); // the header's place for a view's search and Refresh
-  const shownRef = useRef(shown); shownRef.current = shown;
-  // changes made offline that the server would not take: said once
-  const onPendingFailed = useCallback((list: { action: string; error: string }[]) => {
-    for (const f of list) toast({ kind: "error", ttl: 15000, message: `A change made offline could not be made on the mail server (${f.action}): ${f.error}` });
-  }, [toast]);
-  usePendingChanges(onPendingFailed);
-  // "Show in calendar" on an invitation: the calendar, at that day
-  const [calendarDay, setCalendarDay] = useState<string | null>(null);
-  useEffect(() => {
-    const h = (e: Event) => { const d = String((e as CustomEvent).detail ?? ""); if (views && /^\d{4}-\d{2}-\d{2}$/.test(d)) { setCalendarDay(`${d}#${Date.now()}`); setMode("calendar"); } };
-    window.addEventListener("ncmail:show-date", h);
-    return () => window.removeEventListener("ncmail:show-date", h);
-  }, [setMode, views]);
+  const [viewTools, setViewTools] = useState<HTMLElement | null>(null); // the header's place for the list's Refresh
   const [help, setHelp] = useState(false);
   const [allFolders, setAllFolders] = useState<Folder[]>([]); // every account's folders, for the unified inbox
   const [scheduled, setScheduled] = useState<ScheduledItem[]>([]);
@@ -261,9 +227,7 @@ function MailApp() {
         if (nc && needsRelink(nc)) { await askParentToLink().catch(() => {}); refreshNc(); }
         const names = files.map((p: string) => p.split("/").pop() || p);
         setCompose({ to: open.compose ? String(open.compose) : "", subject: open.subject ?? (names.length === 1 ? names[0] : `${names.length} files`), body: open.body ?? "", ncFiles: files });
-      } else if (open?.compose != null) setCompose({ to: String(open.compose), subject: open.subject ?? "", body: open.body ?? "" }); // "" is New message (the desktop app's File menu), an address is mailto:
-      // the desktop app's menu: Settings (Cmd+, / Ctrl+,) and Mail, Calendar, Contacts
-      if (open?.view === "mail" || open?.view === "calendar" || open?.view === "contacts") setMode(open.view);
+      } else if (open?.compose != null) setCompose({ to: String(open.compose), subject: open.subject ?? "", body: open.body ?? "" }); // "" is New message, an address is mailto:
       if (open?.settings) setView("settings");
       if (open?.message) {
         const m = await api<any>(`/messages/${encodeURIComponent(open.message)}`).catch(() => null);
@@ -274,7 +238,7 @@ function MailApp() {
     });
     tellParentReady();
     return off;
-  }, [toast, setMode]);
+  }, [toast]);
   // The first time, Nextcloud creates the app password for Files and Contacts by itself (no separate sign-in)
   useEffect(() => {
     if (!inFrame) return;
@@ -321,7 +285,6 @@ function MailApp() {
       es.onmessage = (m) => {
         const e = JSON.parse(m.data) as { type?: string; accountId: string; folderId?: string };
         const cur = live.current;
-        window.dispatchEvent(new CustomEvent("ncmail:live", { detail: e })); // (the desktop app's menu bar counts every account's Inbox)
         if (e.type === "outbox") { cur.checkOutbox(); return; }
         if (e.type === "search") { window.dispatchEvent(new CustomEvent("ncmail:search-done", { detail: e })); return; } // the open results may grow
         if (cur.folderId === "unified") { clearTimeout(sseTimer.current); sseTimer.current = setTimeout(() => { live.current.loadFolders(); live.current.loadAll(); }, 300); refreshSoon(); return; }
@@ -399,7 +362,7 @@ function MailApp() {
   const account = accounts.find((a) => a.id === accountId);
 
   // "Find messages from this sender" and similar ask the search box to run a query
-  useEffect(() => { const h = (e: Event) => { runSearch(String((e as CustomEvent).detail ?? "")); setView("mail"); setMode("mail"); }; window.addEventListener("ncmail:search", h); return () => window.removeEventListener("ncmail:search", h); }, [runSearch, setMode]);
+  useEffect(() => { const h = (e: Event) => { runSearch(String((e as CustomEvent).detail ?? "")); setView("mail"); }; window.addEventListener("ncmail:search", h); return () => window.removeEventListener("ncmail:search", h); }, [runSearch]);
   const openFolder = useCallback((id: string) => { setFolderId(id); setView("mail"); runSearch(""); setNavOpen(false); }, [runSearch]);
   const openCompose = useCallback((i: ComposeInit) => setCompose(i), []);
   const openAccountSettings = useCallback(() => { const id = live.current.accountId; if (id) setSettingsPage({ kind: "account", id, tab: "account" }); setView("settings"); }, []);
@@ -453,50 +416,18 @@ function MailApp() {
         e.preventDefault(); e.stopImmediatePropagation();
         const su = GO[e.key.toLowerCase()];
         const f = su && live.current.accountId ? folderBySpecial(su) : undefined;
-        if (f) { setMode("mail"); openFolder(f.id); } // from Calendar or Contacts too: back to Mail, in that folder
+        if (f) openFolder(f.id);
         return;
       }
       if (e.key === "g") { goPending.current = true; goTimer.current = setTimeout(() => { goPending.current = false; }, 1200); }
-      // "c" creates what the view holds: a message here, an event or a contact in those views (they handle it themselves)
-      // (not without a mail account: "New message" is disabled then too)
-      else if (e.key === "c" && shownRef.current === "mail") { if (accountsRef.current.length) { e.preventDefault(); setCompose({ accountId: live.current.accountId ?? undefined }); } }
+      // "c": a new message (not without a mail account: "New message" is disabled then too)
+      else if (e.key === "c") { if (accountsRef.current.length) { e.preventDefault(); setCompose({ accountId: live.current.accountId ?? undefined }); } }
       else if (e.key === "?") { e.preventDefault(); setHelp(true); }
       else if (e.key === "z") { if (runLastUndo()) e.preventDefault(); }
     };
     window.addEventListener("keydown", h, true);
     return () => window.removeEventListener("keydown", h, true);
-  }, [openFolder, setMode]);
-  // ---- a desktop app's menu-bar icon: what it shows, and what is picked there ----
-  const menuBar = useMenuBar(accounts, loaded, folders);
-  const [calendarAsk, setCalendarAsk] = useState<{ n: number; open?: CalEvent; create?: boolean } | null>(null);
-  const clearCalendarAsk = useCallback(() => setCalendarAsk(null), []);
-  useMenuBarActions(async (a) => {
-    if (a.kind === "compose") {
-      if (accountsRef.current.length) setCompose({ accountId: live.current.accountId ?? undefined }); else toast({ kind: "error", message: "Add a mail account first." });
-    } else if (a.kind === "inbox") {
-      if (!accountsRef.current.some((x) => x.id === a.accountId)) return;
-      const inbox = menuBar.inbox(a.accountId);
-      setMode("mail");
-      if (a.accountId === live.current.accountId) { const f = inbox ?? folderBySpecial("\\Inbox")?.id; if (f) openFolder(f); else setView("mail"); }
-      else { wantFolder.current = inbox; setAccountId(a.accountId); setView("mail"); runSearch(""); }
-    } else if (a.kind === "new-event") {
-      if (!views) return;
-      setMode("calendar"); setCalendarAsk({ n: Date.now(), create: true });
-    } else if (a.kind === "event" || a.kind === "join") {
-      const e = await menuBar.event(a.id);
-      if (!e) { toast({ kind: "error", message: "That event could not be found. It may have been moved or deleted." }); return; }
-      if (a.kind === "join") {
-        const j = joinable(e, ncBaseUrl());
-        if (!j) toast({ kind: "error", message: `“${e.title}” has no meeting link.` });
-        else if ("talk" in j) openTalk(j.talk, toast, e.title);
-        else openMeeting(j.url);
-        return;
-      }
-      if (!views) return;
-      const s = new Date(e.start), day = `${s.getFullYear()}-${String(s.getMonth() + 1).padStart(2, "0")}-${String(s.getDate()).padStart(2, "0")}`;
-      setCalendarDay(`${day}#${Date.now()}`); setMode("calendar"); setCalendarAsk({ n: Date.now(), open: e });
-    }
-  });
+  }, [openFolder]);
   const foldersRef = useRef(folders); foldersRef.current = folders;
   const accountsRef = useRef(accounts); accountsRef.current = accounts;
   const folderBySpecial = (su: string) => foldersRef.current.find((f) => f.specialUse === su);
@@ -510,35 +441,14 @@ function MailApp() {
       }}>Skip to messages</button>
       <header className="header">
         <IconButton icon="menu" label="Menu" className="menu-btn" onClick={() => setNavOpen((o) => !o)} />
-        <Brand name={shown === "calendar" ? "Calendar" : shown === "contacts" ? "Contacts" : "Mail"} />
-        {views && <div className="seg mode-switch" role="group" aria-label="Mail, calendar or contacts">
-          <button className={mode === "mail" ? "on" : ""} aria-pressed={mode === "mail"} onClick={() => setMode("mail")}><Icon name="mail" size={14} /> Mail</button>
-          <button className={mode === "calendar" ? "on" : ""} aria-pressed={mode === "calendar"} onClick={() => setMode("calendar")}><Icon name="calendar" size={14} /> Calendar</button>
-          <button className={mode === "contacts" ? "on" : ""} aria-pressed={mode === "contacts"} onClick={() => setMode("contacts")}><Icon name="users" size={14} /> Contacts</button>
-        </div>}
-        {shown === "mail" && accounts.length > 0 && <SearchBox ref={searchBox} onQuery={setQ} onEdit={toMail} />}
-        {/* Every view puts its Refresh here, after the search (Calendar and Contacts their search too) */}
+        <Brand name="Mail" />
+        {accounts.length > 0 && <SearchBox ref={searchBox} onQuery={setQ} onEdit={toMail} />}
+        {/* the list puts its Refresh here, after the search */}
         <div className="view-tools" ref={setViewTools} style={{ display: "contents" }} />
         <div className="header-actions">
-          {desktop && <DesktopSlot name="header-end" />}
           <IconButton icon="help" label="Keyboard shortcuts" hint="?" onClick={() => setHelp(true)} size={17} />
         </div>
       </header>
-      {shown === "calendar" ? (
-        <div className={`layout${navOpen ? " nav-open" : ""}`}>
-          <Suspense fallback={<main className="content"><p className="hint">Loading…</p></main>}>
-            <CalendarApp tools={viewTools} showDay={calendarDay} ask={calendarAsk} onAsked={clearCalendarAsk} onCompose={(to, subject) => { if (accounts.length) setCompose({ to, subject, accountId: accountId ?? undefined }); else toast({ kind: "error", message: "Add a mail account first." }); }} navOpen={navOpen} onCloseNav={() => setNavOpen(false)} onManage={() => { setSettingsPage({ kind: "dav" }); setView("settings"); setNavOpen(false); }} />
-          </Suspense>
-        </div>
-      ) : shown === "contacts" ? (
-        <div className={`layout${navOpen ? " nav-open" : ""}`}>
-          <Suspense fallback={<main className="content"><p className="hint">Loading…</p></main>}>
-            <ContactsApp tools={viewTools} navOpen={navOpen} onCloseNav={() => setNavOpen(false)} onManage={() => { setSettingsPage({ kind: "dav" }); setView("settings"); setNavOpen(false); }}
-              onCompose={(to, note) => { if (accounts.length) setCompose({ to, note, accountId: accountId ?? undefined }); else toast({ kind: "error", message: "Add a mail account first." }); }} />
-          </Suspense>
-          <div className="scrim" onClick={() => setNavOpen(false)} />
-        </div>
-      ) : (
       <div className={`layout${navOpen ? " nav-open" : ""}`}>
         <nav className="nav" aria-label="Folders">
           <button className="btn primary new" data-compose disabled={!accounts.length} onClick={() => { setCompose({ accountId: accountId ?? undefined }); setNavOpen(false); }}>
@@ -584,7 +494,6 @@ function MailApp() {
           <MailView key={folder.id} rechecking={rechecking} focus={focus} onFocused={clearFocus} folder={folder} folders={unifiedOn ? allFolders : folders} accounts={accounts} onFolderUpdate={loadFolders} onUnseen={adjustUnseen} onCompose={openCompose} search={search} tools={viewTools} />
         )}
       </div>
-      )}
       {view === "settings" && (
         <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && closeSettings()}>
           <div className="modal settings-modal" role="dialog" aria-label="Settings">
@@ -599,7 +508,7 @@ function MailApp() {
       )}
       {compose && <Suspense fallback={null}><Compose accounts={accounts} init={compose} undoSeconds={undoSend} onSent={onSent} onClose={() => setCompose(null)} onChanged={loadFolders} popOut={canPopOut} /></Suspense>}
       {schedOpen && <Scheduled items={scheduled} onChange={checkOutbox} onClose={() => setSchedOpen(false)} />}
-      {help && <Help views={views} onClose={() => setHelp(false)} />}
+      {help && <Help onClose={() => setHelp(false)} />}
     </div>
   );
 }

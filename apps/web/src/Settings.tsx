@@ -13,7 +13,6 @@ import { DavSettings } from "./DavSettings.tsx";
 import { LabelSettings } from "./LabelSettings.tsx";
 import { FilterSettings } from "./FilterSettings.tsx";
 import { useNc } from "./nc.ts";
-import { desktop } from "./embed.ts";
 import { usePref } from "./prefs.ts";
 import { THEMES, type ThemeOption } from "./themes.ts";
 import { setReadReceipts, stopImagesFrom, useReaderPrefs } from "./readerPrefs.ts";
@@ -40,16 +39,16 @@ const TABS: { id: AccountTab; label: string; blurb: string }[] = [
   { id: "search", label: "Sync and search", blurb: "How much mail is kept in sync, and searching inside message text." },
 ];
 
-/** New mail as Nextcloud notifications (inside Nextcloud) or the computer's own (the desktop app). Kept on the server, so it holds on every device. */
+/** New mail as Nextcloud notifications. Kept on the server, so it holds on every device. */
 function Notifications() {
-  const [me, setMe] = useState<{ authRequired: boolean; desktop?: boolean } | null>(null);
+  const [me, setMe] = useState<{ authRequired: boolean } | null>(null);
   const [on, setOn] = useState<boolean | null>(null);
   const { run, note, setErr } = useRun();
   useEffect(() => {
     fetch("/api/auth/me").then((r) => r.json()).then(setMe).catch(() => {});
     api<{ notifyNewMail: boolean }>("/prefs").then((p) => setOn(p.notifyNewMail)).catch((e) => setErr(e.message));
   }, [setErr]);
-  if (!(me?.authRequired || me?.desktop) || on === null) return null;
+  if (!me?.authRequired || on === null) return null;
   const change = async (v: boolean) => {
     setOn(v);
     if (!(await run(() => api("/prefs", { method: "PATCH", body: JSON.stringify({ notifyNewMail: v }) }), "Saved"))) setOn(!v);
@@ -59,11 +58,8 @@ function Notifications() {
       <h3>Notifications</h3>
       <label className="check-row">
         <input type="checkbox" checked={on} onChange={(e) => change(e.target.checked)} />
-        {me.desktop
-          ? <span><b>Show a notification for new mail</b>
-              <span className="field-hint">New unread mail in your inboxes appears in your computer's notifications, with the sender and subject. It goes away once you read the message.</span></span>
-          : <span><b>Notify me in Nextcloud about new mail</b>
-              <span className="field-hint">New unread mail in your inboxes appears in Nextcloud's notifications, with the sender and subject. It goes away once you read the message.</span></span>}
+        <span><b>Notify me in Nextcloud about new mail</b>
+          <span className="field-hint">New unread mail in your inboxes appears in Nextcloud's notifications, with the sender and subject. It goes away once you read the message.</span></span>
       </label>
       {note}
     </section>
@@ -230,7 +226,7 @@ function DateStyleField() {
   const sample = new Date(2026, 11, 7, 14, 30);
   const example = (v: "auto" | "24h" | "12h") => new Intl.DateTimeFormat(v === "24h" ? "en-GB" : v === "12h" ? "en-US" : [], { day: "numeric", month: "long", year: "numeric", hour: "numeric", minute: "2-digit", ...(v === "24h" ? { hourCycle: "h23" as const } : v === "12h" ? { hourCycle: "h12" as const } : {}) }).format(sample);
   return (
-    <Field label="Dates and times" hint="Used everywhere: the message list, the reader, the calendar and contacts.">
+    <Field label="Dates and times" hint="Used everywhere: the message list, the reader and the composer.">
       <select className="w-auto" value={style} onChange={(e) => setStyle(e.target.value as typeof style)}>
         <option value="auto">As this browser shows them ({example("auto")})</option>
         <option value="24h">24-hour clock, day first ({example("24h")})</option>
@@ -329,8 +325,8 @@ export function Settings({ accounts, page, onPage: setPage, onChanged, onAdded, 
     title = pref.label; blurb = pref.blurb;
     panel = pref.id === "reading" ? <Reading /> : pref.id === "writing" ? <Writing accounts={accounts} onPage={onPage} /> : pref.id === "privacy" ? <Privacy /> : <Look />;
   }
-  if (page.kind === "nextcloud") { title = "Nextcloud"; blurb = "Your connection to Nextcloud, and what Mail uses it for."; panel = <NextcloudSettings onCalendars={() => onPage({ kind: "dav" })} talk={desktop?.talkApps ? <TalkAppSetting /> : null} />; }
-  if (page.kind === "dav") { title = "Calendars and contacts"; blurb = "Calendars for the calendar and for invitations, and address books for recipient suggestions: your Nextcloud's, or any CalDAV and CardDAV server's."; panel = <DavSettings accounts={accounts} />; }
+  if (page.kind === "nextcloud") { title = "Nextcloud"; blurb = "Your connection to Nextcloud, and what Mail uses it for."; panel = <NextcloudSettings onCalendars={() => onPage({ kind: "dav" })} />; }
+  if (page.kind === "dav") { title = "Calendars and contacts"; blurb = "Calendars for invitations, and address books for recipient suggestions: your Nextcloud's, or any CalDAV and CardDAV server's."; panel = <DavSettings accounts={accounts} />; }
   if (page.kind === "add") {
     title = "Add an account"; blurb = "Connect a mail account with its address and password: the servers are found for you. Passwords are stored encrypted.";
     panel = <AccountForm mode="add" onDone={onAdded} onCancel={accounts.length ? () => onPage({ kind: "reading" }) : undefined} />;
@@ -358,7 +354,7 @@ export function Settings({ accounts, page, onPage: setPage, onChanged, onAdded, 
         <h2>Settings</h2>
         {group("settings", "Preferences", PREFS.map((p) => <div key={p.id}>{nav(page.kind === p.id, () => onPage({ kind: p.id }), p.label)}</div>))}
         {group("cloud", "Connections", <>
-          {(ncState.available || desktop) && nav(page.kind === "nextcloud", () => onPage({ kind: "nextcloud" }), "Nextcloud", ncSub)}
+          {ncState.available && nav(page.kind === "nextcloud", () => onPage({ kind: "nextcloud" }), "Nextcloud", ncSub)}
           {nav(page.kind === "dav", () => onPage({ kind: "dav" }), "Calendars and contacts")}
         </>)}
         {group("users", "Accounts", <>
@@ -387,15 +383,11 @@ export function Settings({ accounts, page, onPage: setPage, onChanged, onAdded, 
 // the themes in three kinds, so eleven tiles read as a choice of kind first
 const THEME_GROUPS: { label: string; ids: string[] }[] = [
   { label: "Basic", ids: ["auto", "light", "dark"] },
-  { label: "Match your desktop", ids: ["macos", "kde", "gnome"] },
   { label: "Colour", ids: ["denim", "sapphire", "quartz", "indigo", "onyx"] },
 ];
 // the dark look of the themes that follow the system's light or dark mode (themes/, styles.css), for the dark half of their tile
 const DARK_SWATCH: Record<string, ThemeOption["swatch"]> = {
   auto: { header: "#16181b", nav: "#1d1f23", bg: "#16181b", accent: "#5aa9f0" },
-  macos: { header: "#2b2a2f", nav: "#2b2a2f", bg: "#1e1e1e", accent: "#0a84ff" },
-  kde: { header: "#202326", nav: "#202326", bg: "#141618", accent: "#3daee9" },
-  gnome: { header: "#2e2e32", nav: "#2e2e32", bg: "#1d1d20", accent: "#3584e4" },
 };
 
 function Preview({ swatch, dark, className = "" }: { swatch: ThemeOption["swatch"]; dark: boolean; className?: string }) {
@@ -456,37 +448,5 @@ function ThemePicker() {
         </div>
       ))}
     </div>
-  );
-}
-
-/** Desktop app: where Nextcloud Talk conversations (meetings, chats a mail was shared to) open (desktop/src/talk.ts). */
-function TalkAppSetting() {
-  const [s, setS] = useState<{ hubbub: boolean; talk: string | null; choice: "hubbub" | "talk" | "web" | null } | null>(null);
-  const { run, note, setErr } = useRun();
-  useEffect(() => { desktop?.talkApps?.().then(setS).catch((e) => setErr(e.message)); }, [setErr]);
-  if (!s) return note;
-  const pick = (v: string) => run(async () => { const c = v === "ask" ? null : (v as "hubbub" | "talk" | "web"); await desktop?.setTalkApp?.(c); setS({ ...s, choice: c }); }, "Saved");
-  const both = s.hubbub && s.talk;
-  const found = [s.hubbub && "Hubbub", s.talk && "Nextcloud Talk"].filter(Boolean).join(" or ");
-  return (
-    <section className="card">
-      <h3>Nextcloud Talk</h3>
-      <p className="hint">
-        Meetings (Join meeting) and chats a mail was shared to open {found ? <>in {found}, found on this computer</> : <>in Talk on the web: neither Hubbub nor Nextcloud Talk was found on this computer</>}.
-        {s.talk && <> Nextcloud Talk cannot be opened at a conversation by other apps: it starts, and the conversation's link is copied.</>}
-      </p>
-      {(both || s.choice) && (
-        <Field label="Open conversations in">
-          <select className="w-narrow" value={s.choice ?? "ask"} onChange={(e) => pick(e.target.value)}>
-            {both && <option value="ask">Ask each time</option>}
-            {!both && <option value="ask">Automatically</option>}
-            {s.hubbub && <option value="hubbub">Hubbub</option>}
-            {s.talk && <option value="talk">Nextcloud Talk</option>}
-            <option value="web">Web browser</option>
-          </select>
-        </Field>
-      )}
-      {note}
-    </section>
   );
 }

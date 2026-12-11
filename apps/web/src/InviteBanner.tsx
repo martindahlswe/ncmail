@@ -9,7 +9,7 @@ import { fmtFullDate, fmtWith } from "./format.ts";
 
 interface Invite {
   method: string; summary: string; start: string; end: string; allDay: boolean; location: string; status: string;
-  organizer: { email: string; name: string } | null; attendees: number; description?: string; linked: boolean; calendarName: string; imported: string | null; answer: string; calendarAppUrl: string | null; inApp?: boolean;
+  organizer: { email: string; name: string } | null; attendees: number; description?: string; linked: boolean; calendarName: string; imported: string | null; answer: string; calendarAppUrl: string | null;
 }
 
 /** "2026-12-01T10:00:00Z" / "2026-12-01T10:00:00 Europe/Stockholm" / "2026-12-01" -> readable */
@@ -73,7 +73,7 @@ export function InviteBanner({ messageId }: { messageId: string }) {
             : inv.linked ? (cancelled ? "Not in your calendar." : "Not in your calendar yet.") : "Choose a calendar for invitations under Settings › Calendars and contacts › Invitations to add and answer them here."}
         </div>
       </div>
-      {meeting && <button className="btn sm primary" onClick={() => openTalk(meeting, toast, inv.summary)}><Icon name="video" size={14} /> Join meeting</button>}
+      {meeting && <button className="btn sm primary" onClick={() => openTalk(meeting)}><Icon name="video" size={14} /> Join meeting</button>}
       {online && <button className="btn sm primary" title={online.url} onClick={() => openMeeting(online.url)}><Icon name="video" size={14} /> Join meeting</button>}
       {canAnswer && (
         <div className="seg" role="group" aria-label="Your answer">
@@ -81,8 +81,7 @@ export function InviteBanner({ messageId }: { messageId: string }) {
         </div>
       )}
       {inv.linked && (!inv.imported || removed) && !cancelled && <button className="btn sm" disabled={busy} onClick={add}>Add to calendar</button>}
-      {inv.imported && inv.answer !== "removed" && inv.inApp && <button className="btn sm" onClick={() => window.dispatchEvent(new CustomEvent("ncmail:show-date", { detail: inv.start.slice(0, 10) }))}>Show in calendar</button>}
-      {inv.imported && inv.answer !== "removed" && !inv.inApp && inv.calendarAppUrl && <a className="btn sm" href={inv.calendarAppUrl} target="_blank" rel="noreferrer">Open calendar</a>}
+      {inv.imported && inv.answer !== "removed" && inv.calendarAppUrl && <a className="btn sm" href={inv.calendarAppUrl} target="_blank" rel="noreferrer">Open calendar</a>}
     </div>
   );
 }
