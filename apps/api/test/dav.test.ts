@@ -27,7 +27,10 @@ let accountId = "", calendarId = "";
 
 beforeAll(async () => {
   // a clean server: one calendar, one address book with one person
-  for (const p of [`/${USER}/work/`, `/${USER}/contacts/`]) await dav(p, "DELETE");
+  // (every collection of the user goes, not only these two: the test servers may be shared with other tools on this machine)
+  const listing = await (await fetch(`${DAV}/${USER}/`, { method: "PROPFIND", headers: { ...auth, depth: "1" } })).text();
+  const children = [...listing.matchAll(/<(?:\w+:)?href>([^<]+)<\/(?:\w+:)?href>/g)].map((m) => m[1]!).filter((h) => h !== `/${USER}/` && h.startsWith(`/${USER}/`));
+  for (const p of new Set([...children, `/${USER}/work/`, `/${USER}/contacts/`])) await dav(p, "DELETE");
   for (const a of (await call("/dav/accounts")).data ?? []) await call(`/dav/accounts/${a.id}`, { method: "DELETE" });
   expect((await dav(`/${USER}/work/`, "MKCALENDAR", `<?xml version="1.0"?><c:mkcalendar xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:ic="http://apple.com/ns/ical/"><d:set><d:prop><d:displayname>Work</d:displayname><ic:calendar-color>#2E9E6AFF</ic:calendar-color></d:prop></d:set></c:mkcalendar>`)).status).toBe(201);
   expect((await dav(`/${USER}/contacts/`, "MKCOL", `<?xml version="1.0"?><d:mkcol xmlns:d="DAV:" xmlns:card="urn:ietf:params:xml:ns:carddav"><d:set><d:prop><d:resourcetype><d:collection/><card:addressbook/></d:resourcetype><d:displayname>People</d:displayname></d:prop></d:set></d:mkcol>`)).status).toBe(201);
