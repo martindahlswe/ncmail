@@ -411,8 +411,6 @@ html:root .settings-panel input[type="checkbox"]:disabled { opacity: .5; cursor:
   .fab:active { transform: scale(.96); }
   .mail.reading .fab { display: none; }
 }
-/* phones (the desktop app in a narrow window): Mail, Calendar and Contacts as icons */
-@media (max-width: 560px) { .mode-switch button { font-size: 0; gap: 0; padding: 0 10px; } .mode-switch button .icon { font-size: 14px; } }
 .sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 /* Send and its arrow for sending later, one button */
 .split-btn { display: inline-flex; align-items: stretch; }
@@ -555,8 +553,6 @@ pre.source.card { overflow: auto; }
 .help-cols h4 { margin-bottom: 8px; color: var(--c-muted); font-size: 11.5px; letter-spacing: .05em; text-transform: uppercase; }
 .help-intro { margin: 14px 22px 0; }
 .help-note { margin: 8px 0 0; font-size: 12.5px; }
-.help-divider { border-top: 1px solid var(--c-border); margin: 0 22px; }
-.help-cols + .help-divider + .help-cols { padding-top: 16px; }
 .person { border-radius: 3px; } .person:hover { text-decoration: underline dotted; }
 
 /* ---- 11. Responsive ---- */
@@ -719,10 +715,7 @@ textarea.code { font-family: var(--font-mono); font-size: 12px; }
 .sync-warning { display: flex; align-items: center; gap: 10px; justify-content: space-between; }
 .sync-warning .btn { flex: 0 0 auto; }
 
-/* the Mail / Calendar switch in the header, and rows in Settings > Calendars and contacts */
-.mode-switch { flex: none; }
-.mode-switch button { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 12px; font-size: 13px; }
-@media (max-width: 720px) { .mode-switch button { padding: 0 8px; } }
+/* rows in Settings > Calendars and contacts */
 .dav-row { display: flex; align-items: center; gap: 10px; min-height: 32px; }
 
 /* ---- windows that move and resize (FloatWindow.tsx) ---- */
@@ -762,10 +755,6 @@ html.float-dragging iframe { pointer-events: none; }
 html.compose-solo-page, html.compose-solo-page body { height: 100%; overflow: hidden; }
 .compose-solo { width: 100%; height: 100vh; height: 100dvh; max-height: none; border-radius: 0; box-shadow: none; }
 .compose-solo-note { height: 100vh; display: grid; place-content: center; justify-items: center; gap: 12px; padding: 24px; text-align: center; color: var(--c-muted); }
-/* the desktop app on a Mac draws its window buttons over the page (at 18, 18): the header leaves room for them and moves the window */
-html.native-chrome .compose-solo .modal-head { -webkit-app-region: drag; app-region: drag; }
-html.native-chrome[data-platform=darwin] .compose-solo .modal-head { padding-left: 80px; min-height: 52px; }
-html.native-chrome .compose-solo .modal-head :is(button, a, input, select, label, [role=menu]) { -webkit-app-region: no-drag; app-region: no-drag; }
 /* a composer with a size of its own (resized or moved, or a window of its own): the text takes the room there is */
 :is(.float-frame.placed > .compose-win, .compose-solo) { overflow: hidden; }
 :is(.float-frame.placed > .compose-win, .compose-solo) > .modal-body { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow-y: auto; }
@@ -773,14 +762,3 @@ html.native-chrome .compose-solo .modal-head :is(button, a, input, select, label
 :is(.float-frame.placed > .compose-win, .compose-solo) > .modal-body > .editor > :last-child { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 :is(.float-frame.placed > .compose-win, .compose-solo) .editor-body { flex: 1; min-height: 90px; max-height: none; }
 
-/* ---- the desktop app on a Mac: the header is the window's title bar in every theme ----
-   The window has an inset title bar: its traffic lights (at about 20, 19) sit at the start of the header, then the app's
-   icon and name, then the view switch over the content. The header moves the window; what is in it stays clickable. */
-html.native-chrome[data-platform=darwin] { --header-h: 52px; }
-html.native-chrome[data-platform=darwin] .header { --header-h: 52px; --header-pl: 86px; padding-left: var(--header-pl); -webkit-app-region: drag; app-region: drag; }
-html.native-chrome[data-platform=darwin] .header :is(button, input, select, a, label, .seg, .search, [data-ncmail-slot]) { -webkit-app-region: no-drag; app-region: no-drag; }
-html.native-chrome[data-platform=darwin] .brand-icon { width: 22px; height: 22px; border-radius: 5px; }
-@media (max-width: 1100px) { html.native-chrome[data-platform=darwin] .brand { display: none; } }
-/* where the desktop app puts a control of its own (it fills it; the page never does): no room while it is empty */
-[data-ncmail-slot] { display: inline-flex; align-items: center; }
-[data-ncmail-slot]:empty { display: none; }

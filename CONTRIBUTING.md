@@ -82,7 +82,7 @@ pnpm --filter @ncmail/e2e exec playwright show-trace e2e/test-results/<test>/tra
 When a browser test fails in CI, its screenshots and traces are attached to the run as `browser-test-report`.
 
 **Theme pictures** (`e2e/tests/themes.spec.ts`): every theme is compared with a picture made on GitHub's Linux runners,
-in Chromium (Mail with a message open, Contacts with a card, light and dark, the desktop app's native window). They run
+in Chromium (Mail with a message open, light and dark). They run
 only on Linux, where the fonts are the same each time. After a change that is meant to alter how a theme looks, the CI
 run fails on those pictures: download `browser-test-report`, check the `*-actual.png` files and copy them over the ones
 in `e2e/tests/themes.spec.ts-snapshots/` (named without `-actual`). `NCMAIL_SCREENSHOTS=1` runs them on another system,

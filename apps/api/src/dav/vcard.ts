@@ -1,8 +1,6 @@
 /**
- * Contact cards (vCard 3.0, RFC 2426, and 4.0, RFC 6350) read into the fields the Contacts view shows and edits, and written
- * back. A card is changed in place: the properties the view edits are replaced, every other line (photos, custom fields,
- * another app's extensions, the UID, the version) is kept as the server had it, so editing here never loses what another
- * app put there.
+ * Contact cards (vCard 3.0, RFC 2426, and 4.0, RFC 6350) read into their fields: what the copy of an address book keeps of
+ * each card for recipient suggestions and contact groups.
  */
 
 export interface Typed { type: string; value: string }
@@ -60,7 +58,6 @@ function parseLine(raw: string): Line | null {
 
 /** Text value: \n is a line end, \, \; and \\ are themselves. */
 const unesc = (s: string) => s.replace(/\\([nN,;\\])/g, (_, c) => (c === "n" || c === "N" ? "\n" : c));
-const esc = (s: string) => s.replace(/\\/g, "\\\\").replace(/;/g, "\\;").replace(/,/g, "\\,").replace(/\r?\n/g, "\\n");
 /** A structured value (N, ADR, ORG) split at the semicolons that are not escaped. */
 const fieldsOf = (v: string) => v.split(/(?<!\\);/).map(unesc);
 /**
@@ -79,8 +76,6 @@ export function splitList(v: string): string[] {
   out.push(cur);
   return out.map((x) => x.trim()).filter(Boolean);
 }
-/** Group names as one CATEGORIES value: each escaped, so a comma in a name stays part of it. */
-export const joinList = (names: string[]) => names.map(esc).join(",");
 const uidOf = (member: string) => member.trim().replace(/^urn:uuid:/i, "");
 
 /** The type as people say it: home, work, cell, ... ("pref", "internet", "voice" say nothing about which one it is). */
@@ -174,156 +169,3 @@ export function summaryOf(text: string): Summary {
   const emails = [c.preferredEmail, ...c.emails.map((e) => e.value)].map((e) => e.toLowerCase()).filter((e) => e.includes("@"));
   return { name: c.name, emails: [...new Set(emails)], org: c.org, phones: c.phones.map((p) => p.value), uid: c.uid, categories: c.categories, kind: c.kind, members: c.members };
 }
-
-// ---- writing ----
-/** Lines are folded at 75 octets (counted in UTF-8, never inside a character). */
-function fold(line: string): string {
-  const out: string[] = [];
-  let cur = "", size = 0;
-  for (const ch of line) {
-    const n = Buffer.byteLength(ch);
-    if (size + n > (out.length ? 74 : 75)) { out.push(cur); cur = ""; size = 0; }
-    cur += ch; size += n;
-  }
-  out.push(cur);
-  return out.join("\r\n ");
-}
-
-const TYPES: Record<string, Record<string, string>> = {
-  EMAIL: { home: "HOME", work: "WORK", other: "OTHER" },
-  TEL: { mobile: "CELL", home: "HOME", work: "WORK", fax: "FAX", pager: "PAGER", main: "MAIN", other: "OTHER", iphone: "CELL" },
-  ADR: { home: "HOME", work: "WORK", other: "OTHER" },
-  URL: { home: "HOME", work: "WORK", other: "OTHER" },
-};
-/** A label of the user's own ("Summer house"): written as Apple does, a grouped property with an X-ABLabel. */
-const isCustom = (prop: string, type: string) => !!type.trim() && !TYPES[prop]?.[type.trim().toLowerCase()];
-function typeParam(prop: string, type: string, v4: boolean): string {
-  const t = TYPES[prop]?.[type.trim().toLowerCase()];
-  if (!t) return "";
-  const base = prop === "EMAIL" && !v4 ? `INTERNET,${t}` : prop === "TEL" && t !== "FAX" && t !== "PAGER" && !v4 ? `${t},VOICE` : t;
-  return `;TYPE=${v4 ? base.toLowerCase() : base}`;
-}
-
-/** The properties the Contacts view edits; on a change they are written anew and the rest of the card is kept. */
-const EDITED = new Set(["FN", "N", "NICKNAME", "ORG", "TITLE", "EMAIL", "TEL", "ADR", "URL", "BDAY", "NOTE", "REV"]);
-
-/** Group names as they are kept: no control characters or line ends, trimmed, at most 200 characters, each once. */
-export function cleanGroups(names: string[]): string[] {
-  const out: string[] = [];
-  for (const n of names) {
-    const v = n.replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim().slice(0, 200);
-    if (v && !out.includes(v)) out.push(v);
-  }
-  return out.slice(0, 100);
-}
-
-export function clean(f: ContactFields): ContactFields {
-  const t = (s: string | undefined, max = 1000) => (s ?? "").replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, "").trim().slice(0, max);
-  const typed = (l: Typed[]) => l.map((x) => ({ type: t(x.type, 40), value: t(x.value, 500) })).filter((x) => x.value).slice(0, 50);
-  return {
-    name: t(f.name, 500), given: t(f.given, 200), family: t(f.family, 200), nickname: t(f.nickname, 200), org: t(f.org, 500), title: t(f.title, 500),
-    emails: typed(f.emails), phones: typed(f.phones), urls: typed(f.urls),
-    addresses: f.addresses.map((a) => ({ type: t(a.type, 40), street: t(a.street, 500), city: t(a.city, 200), region: t(a.region, 200), postcode: t(a.postcode, 40), country: t(a.country, 200) }))
-      .filter((a) => a.street || a.city || a.region || a.postcode || a.country).slice(0, 20),
-    birthday: /^(\d{4}|--)-?\d{2}-\d{2}$/.test(t(f.birthday)) ? t(f.birthday) : "",
-    note: t(f.note, 20_000),
-    ...(f.categories ? { categories: cleanGroups(f.categories) } : {}),
-  };
-}
-
-/**
- * The card with these fields: `existing` (the card as the server has it) keeps every line the view does not edit, and its
- * version; a new card is vCard 3.0, which every server and phone reads.
- */
-export function buildCard(fields: ContactFields, opts: { existing?: string; uid?: string; now?: Date } = {}): string {
-  const f = clean(fields);
-  const old = opts.existing ? lines(opts.existing) : [];
-  const version = old.find((l) => l.name === "VERSION")?.value.trim() || "3.0";
-  const v4 = version.startsWith("4");
-  // groups (Apple's item1.EMAIL with its item1.X-ABLabel) whose edited property goes: their label goes with it
-  const droppedGroups = new Set(old.filter((l) => EDITED.has(l.name) && l.group).map((l) => l.group));
-  const edited = (l: Line) => EDITED.has(l.name) || (!!f.categories && l.name === "CATEGORIES");
-  const kept = old.filter((l) => !["BEGIN", "END", "VERSION"].includes(l.name) && !edited(l) && !(l.group && droppedGroups.has(l.group)));
-  const name = f.name || [f.given, f.family].filter(Boolean).join(" ") || f.org || f.emails[0]?.value || "No name";
-  const out: string[] = ["BEGIN:VCARD", `VERSION:${version}`];
-  if (!kept.some((l) => l.name === "UID")) out.push(`UID:${opts.uid ?? cryptoUid()}`);
-  if (!kept.some((l) => l.name === "PRODID")) out.push("PRODID:-//NCMail//NCMail//EN");
-  out.push(...kept.map((l) => l.raw));
-  out.push(`FN:${esc(name)}`, `N:${esc(f.family)};${esc(f.given)};;;`);
-  if (f.nickname) out.push(`NICKNAME:${esc(f.nickname)}`);
-  // ORG may hold a department after the company ("Acme;Sales"), shown here as "Acme, Sales": kept as it was unless changed
-  const oldOrg = old.find((l) => l.name === "ORG");
-  if (f.org) out.push(oldOrg && fieldsOf(oldOrg.value).map((x) => x.trim()).filter(Boolean).join(", ") === f.org ? oldOrg.raw.replace(/^[^:;]*\./, "") : `ORG:${esc(f.org)}`);
-  if (f.title) out.push(`TITLE:${esc(f.title)}`);
-  const usedGroups = new Set(kept.map((l) => l.group.toLowerCase()).filter(Boolean));
-  let g = 0;
-  const put = (prop: string, type: string, value: string) => {
-    if (!isCustom(prop, type)) { out.push(`${prop}${typeParam(prop, type, v4)}:${value}`); return; }
-    do g++; while (usedGroups.has(`item${g}`));
-    out.push(`item${g}.${prop}${prop === "EMAIL" && !v4 ? ";TYPE=INTERNET" : ""}:${value}`, `item${g}.X-ABLabel:${esc(type.trim())}`);
-  };
-  for (const e of f.emails) put("EMAIL", e.type, e.value);
-  for (const p of f.phones) put("TEL", p.type, esc(p.value));
-  for (const a of f.addresses) put("ADR", a.type, `;;${esc(a.street)};${esc(a.city)};${esc(a.region)};${esc(a.postcode)};${esc(a.country)}`);
-  for (const u of f.urls) put("URL", u.type, u.value.replace(/\r?\n/g, ""));
-  if (f.birthday) out.push(f.birthday.startsWith("--") ? (v4 ? `BDAY:${f.birthday.replace(/^--(\d{2})-?(\d{2})$/, "--$1$2")}` : `BDAY;X-APPLE-OMIT-YEAR=1604:1604-${f.birthday.slice(2)}`) : `BDAY:${f.birthday}`);
-  if (f.note) out.push(`NOTE:${esc(f.note)}`);
-  if (f.categories?.length) out.push(`CATEGORIES:${joinList(f.categories)}`);
-  out.push(`REV:${(opts.now ?? new Date()).toISOString().replace(/[-:]/g, "").replace(/\.\d{3}/, "")}`);
-  out.push("END:VCARD");
-  return out.map(fold).join("\r\n") + "\r\n";
-}
-
-const rev = (now = new Date()) => `REV:${now.toISOString().replace(/[-:]/g, "").replace(/\.\d{3}/, "")}`;
-
-/**
- * A card with its groups changed and nothing else: `add` and `remove` are applied to the groups it has now (so a group
- * another app added meanwhile stays), and every other line is kept exactly as it was. Several CATEGORIES lines become one.
- */
-export function patchGroups(text: string, change: { add?: string[]; remove?: string[] }, now?: Date): { text: string; categories: string[]; changed: boolean } {
-  const ls = lines(text);
-  const before = parseCard(text).categories;
-  const remove = new Set(cleanGroups(change.remove ?? []));
-  const after = cleanGroups([...before.filter((g) => !remove.has(g)), ...(change.add ?? [])]);
-  if (after.length === before.length && after.every((g, i) => g === before[i])) return { text, categories: before, changed: false };
-  const out = ls.filter((l) => l.name !== "CATEGORIES" && l.name !== "REV" && l.name !== "END").map((l) => l.raw);
-  if (after.length) out.push(`CATEGORIES:${joinList(after)}`);
-  out.push(rev(now), "END:VCARD");
-  return { text: out.map(fold).join("\r\n") + "\r\n", categories: after, changed: true };
-}
-
-/**
- * A group card (Apple's) with members added or taken out, given as card UIDs, and its name changed: written the way the card
- * already writes them (MEMBER in vCard 4.0, X-ADDRESSBOOKSERVER-MEMBER in 3.0). Every other line is kept as it was.
- */
-export function patchGroupCard(text: string, change: { add?: string[]; remove?: string[]; name?: string }, now?: Date): { text: string; members: string[]; changed: boolean } {
-  const ls = lines(text);
-  const card = parseCard(text);
-  if (card.kind !== "group") throw Object.assign(new Error("That card is not a group."), { statusCode: 400 });
-  const prop = ls.some((l) => l.name === "MEMBER") || (!ls.some((l) => l.name === "X-ADDRESSBOOKSERVER-MEMBER") && card.version.startsWith("4")) ? "MEMBER" : "X-ADDRESSBOOKSERVER-MEMBER";
-  const remove = new Set((change.remove ?? []).map(uidOf));
-  const add = (change.add ?? []).map(uidOf).filter((u) => u && !card.members.includes(u) && !remove.has(u));
-  const name = change.name?.replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, 200);
-  const renamed = !!name && name !== card.name;
-  const dropped = card.members.filter((m) => remove.has(m));
-  if (!add.length && !dropped.length && !renamed) return { text, members: card.members, changed: false };
-  const out = ls.filter((l) => l.name !== "END" && l.name !== "REV"
-    && !((l.name === "MEMBER" || l.name === "X-ADDRESSBOOKSERVER-MEMBER") && remove.has(uidOf(unesc(l.value))))
-    && !(renamed && (l.name === "FN" || l.name === "N"))).map((l) => l.raw);
-  if (renamed) out.push(`FN:${esc(name)}`, `N:${esc(name)};;;;`);
-  for (const u of add) out.push(`${prop}:urn:uuid:${u}`);
-  out.push(rev(now), "END:VCARD");
-  return { text: out.map(fold).join("\r\n") + "\r\n", members: [...card.members.filter((m) => !remove.has(m)), ...add], changed: true };
-}
-
-/**
- * A new group card, in the format Apple's Contacts and Nextcloud's server use for vCard 3.0 (which every server stores): a
- * card of kind group whose members are named by their cards' UIDs.
- */
-export function newGroupCard(uid: string, name: string, members: string[], now?: Date): string {
-  const out = ["BEGIN:VCARD", "VERSION:3.0", `UID:${uid}`, "PRODID:-//NCMail//NCMail//EN", `FN:${esc(name)}`, `N:${esc(name)};;;;`, "X-ADDRESSBOOKSERVER-KIND:group",
-    ...[...new Set(members.map(uidOf).filter(Boolean))].map((m) => `X-ADDRESSBOOKSERVER-MEMBER:urn:uuid:${m}`), rev(now), "END:VCARD"];
-  return out.map(fold).join("\r\n") + "\r\n";
-}
-
-function cryptoUid(): string { return globalThis.crypto.randomUUID(); }

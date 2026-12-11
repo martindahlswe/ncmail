@@ -88,7 +88,7 @@ test("the theme picker is one radio group: Tab reaches the chosen theme, arrow k
   const settings = page.getByRole("dialog", { name: "Settings" });
   await settings.getByRole("navigation", { name: "Settings" }).getByRole("button", { name: "Appearance and keyboard", exact: true }).click();
   const group = settings.getByRole("radiogroup", { name: "Theme" });
-  await expect(group.getByRole("radio")).toHaveCount(11);
+  await expect(group.getByRole("radio")).toHaveCount(8);
   await expect(group.locator('[role="radio"][tabindex="0"]')).toHaveCount(1);
   const auto = group.getByRole("radio", { name: "Automatic" });
   const light = group.getByRole("radio", { name: "Light", exact: true });

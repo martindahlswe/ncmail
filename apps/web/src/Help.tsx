@@ -29,16 +29,6 @@ const MAIL: Group[] = [
     [<>Drag</>, "Drop messages on a folder to move them; files into the composer to attach"],
   ] },
 ];
-const DESKTOP: Group[] = [
-  { title: "Calendar", rows: [
-    [<K>t</K>, "Today"], [<><K>j</K> <K>k</K> <K>←</K> <K>→</K></>, "Next / previous period"], [<><K>d</K> <K>w</K> <K>m</K> <K>a</K></>, "Day, week, month, agenda"],
-    [<K>c</K>, "New event"], [<><K>#</K> <K>Delete</K></>, "Delete the open event (asks first)"], [<K>Esc</K>, "Close the event"],
-  ] },
-  { title: "Contacts", rows: [
-    [<><K>↑</K> <K>↓</K></>, "Next / previous contact"], [<K>/</K>, "Search contacts"], [<K>c</K>, "New contact"], [<K>e</K>, "Edit the contact"], [<K>Enter</K>, "Write to them"],
-  ] },
-];
-
 const Cols = ({ groups }: { groups: Group[] }) => (
   <div className="help-cols">
     {groups.map((g) => (
@@ -51,8 +41,8 @@ const Cols = ({ groups }: { groups: Group[] }) => (
   </div>
 );
 
-/** The keyboard shortcuts; Calendar and Contacts only where those views are (the desktop app). */
-export function Help({ onClose, views }: { onClose: () => void; views?: boolean }) {
+/** The keyboard shortcuts. */
+export function Help({ onClose }: { onClose: () => void }) {
   useEffect(() => {
     const h = (e: KeyboardEvent) => { if (e.key === "Escape") { e.stopPropagation(); onClose(); } };
     window.addEventListener("keydown", h, true);
@@ -64,7 +54,6 @@ export function Help({ onClose, views }: { onClose: () => void; views?: boolean 
         <div className="modal-head"><b>Keyboard shortcuts</b><span style={{ flex: 1 }} /><IconButton icon="x" label="Close" hint="Esc" onClick={onClose} /></div>
         <p className="hint help-intro">Right-click, the menu key or <kbd>Shift</kbd> <kbd>F10</kbd> opens more actions for whatever has the focus.</p>
         <Cols groups={MAIL} />
-        {views && <><div className="help-divider" /><Cols groups={DESKTOP} /></>}
       </div>
     </div>
   );

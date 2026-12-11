@@ -266,63 +266,18 @@ const SCHEMA = `
       synced_at timestamptz,
       unique (dav_account_id, url)
     );
-    -- a copy of each calendar (every object, its ETag, encrypted), so the calendar opens instantly and stays there offline;
-    -- starts_at / ends_at bound its events (ends_at null: repeats without end) so a range reads only what it needs
-    create table if not exists dav_objects (
-      collection_id uuid not null references dav_collections(id) on delete cascade,
-      url text not null,
-      etag text not null default '',
-      sealed bytea not null,
-      starts_at timestamptz,
-      ends_at timestamptz,
-      primary key (collection_id, url)
-    );
-    create index if not exists dav_objects_range on dav_objects (collection_id, starts_at);
     alter table dav_collections add column if not exists last_error text;
-    alter table dav_collections add column if not exists calendar_synced_at timestamptz;
-    -- mail changes made while the server could not be reached (offline.ts), sent in order before the next sync
-    create table if not exists pending_changes (
-      id bigserial primary key,
-      account_id uuid not null references accounts(id) on delete cascade,
-      message_id bigint,
-      folder_id bigint not null,
-      uid bigint not null,
-      action text not null check (action in ('flags', 'move', 'expunge')),
-      add_flags text[] not null default '{}',
-      remove_flags text[] not null default '{}',
-      dest_folder_id bigint,
-      attempts int not null default 0,
-      last_error text,
-      created_at timestamptz not null default now()
-    );
-    create index if not exists pending_changes_account on pending_changes (account_id, id);
-    create index if not exists pending_changes_message on pending_changes (message_id);
-    create table if not exists pending_failures (
-      account_id uuid not null references accounts(id) on delete cascade,
-      action text not null, error text not null, at timestamptz not null default now()
-    );
-    -- calendar changes made while the calendar server could not be reached, sent in order before the next sync of that calendar
-    create table if not exists pending_dav_changes (
-      id bigserial primary key,
-      collection_id uuid not null references dav_collections(id) on delete cascade,
-      url text not null,
-      kind text not null check (kind in ('create', 'update', 'delete')),
-      sealed bytea,
-      base_etag text not null default '',
-      created_at timestamptz not null default now()
-    );
-    create table if not exists pending_dav_failures (
-      collection_id uuid not null references dav_collections(id) on delete cascade,
-      error text not null, at timestamptz not null default now()
-    );
+    -- left by features since removed: the calendar view's copies, and changes waiting while the server was out of reach
+    drop table if exists dav_objects, pending_changes, pending_failures, pending_dav_changes, pending_dav_failures, desktop_settings;
+    alter table dav_collections drop column if exists calendar_synced_at;
     create table if not exists dav_contacts (
       collection_id uuid not null references dav_collections(id) on delete cascade,
       href text not null, name text not null default '', emails text[] not null default '{}', org text not null default '',
       primary key (collection_id, href)
     );
     create index if not exists dav_contacts_search on dav_contacts using gin ((lower(name || ' ' || org)) gin_trgm_ops);
-    -- the whole card too (encrypted), for the Contacts view: it opens at once and works offline; cards without an email
-    -- address are kept as well (suggestions only use the ones with one)
+    -- the whole card too (encrypted), so its groups can be read again; cards without an email address are kept as well
+    -- (suggestions only use the ones with one)
     alter table dav_contacts add column if not exists etag text not null default '';
     alter table dav_contacts add column if not exists sealed bytea;
     alter table dav_contacts add column if not exists phones text[] not null default '{}';

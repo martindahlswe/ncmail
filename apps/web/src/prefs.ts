@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from "react";
 
 /** Small settings kept in this browser. Components re-render when one changes (also across tabs). */
-export type ThemeId = "auto" | "light" | "dark" | "macos" | "kde" | "gnome" | "denim" | "sapphire" | "quartz" | "indigo" | "onyx";
+export type ThemeId = "auto" | "light" | "dark" | "denim" | "sapphire" | "quartz" | "indigo" | "onyx";
 const DEFAULTS = { density: "comfortable" as "comfortable" | "compact", undoSend: 10, threads: true, persist: true, confirmDelete: false, readReceipt: false, theme: "auto" as ThemeId, dateStyle: "auto" as "auto" | "24h" | "12h" };
 export type Prefs = typeof DEFAULTS;
 

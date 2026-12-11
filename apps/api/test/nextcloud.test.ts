@@ -127,11 +127,6 @@ describe("Nextcloud Contacts", () => {
     expect(s).toMatchObject({ linked: true, isDefault: true, calendarName: "Personal" });
   });
 
-  it("knows the user's Nextcloud email address as theirs when showing invitations", async () => {
-    const r = (await call("/calendar/events?from=2026-12-01T00:00:00Z&to=2026-12-31T00:00:00Z&refresh=1")).data;
-    expect(r.events.find((e: any) => e.title === "Standup")?.myStatus).toBe("NEEDS-ACTION");
-  });
-
   it("suggests contacts from Nextcloud while typing, ahead of mail history", async () => {
     const r = (await call("/contacts?q=anna")).data;
     expect(r[0]).toMatchObject({ email: "anna.nc@example.org", name: "Anna Nextcloud", source: "nextcloud" });

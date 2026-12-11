@@ -125,7 +125,7 @@ Press `?` in the app for the full list.
 | `g` then `i`, `s`, `d`, `a`, `t`, `j` | Go to Inbox, Sent, Drafts, Archive, Trash, Junk |
 | `⌘/Ctrl`+`Enter` / `⌘/Ctrl`+`S` | Send / save the draft |
 
-With messages selected, the message keys act on all of them. In the desktop app, Calendar and Contacts have their own: `t` today, `j`/`k` to move, `d`/`w`/`m`/`a` for the view and `c` for a new event; `/` to search, `c` for a new contact, `e` to edit and `Enter` to write to them.
+With messages selected, the message keys act on all of them.
 
 ## Limits
 

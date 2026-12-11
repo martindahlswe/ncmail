@@ -147,18 +147,6 @@ export async function listCollections(c: DavCreds, home: string, kind: "calendar
 }
 
 export interface DavObject { url: string; etag: string; data: string }
-const fmt = (d: Date) => d.toISOString().replace(/[-:]/g, "").replace(/\.\d{3}/, "");
-
-/** The calendar objects with an event in the time range (the server works out repeating events). */
-export async function calendarQuery(c: DavCreds, calendarUrl: string, from: Date, to: Date): Promise<DavObject[]> {
-  const body = `<?xml version="1.0" encoding="utf-8"?><c:calendar-query xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:prop><d:getetag/><c:calendar-data/></d:prop>` +
-    `<c:filter><c:comp-filter name="VCALENDAR"><c:comp-filter name="VEVENT"><c:time-range start="${fmt(from)}" end="${fmt(to)}"/></c:comp-filter></c:comp-filter></c:filter></c:calendar-query>`;
-  const r = await davRequest(c, calendarUrl, { method: "REPORT", maxBytes: MAX_DATA, headers: { depth: "1", "content-type": "application/xml; charset=utf-8" }, body });
-  if (r.status !== 207) throw httpError(502, `The calendar server answered ${r.status}.`);
-  return (await multistatus(r)).filter((x) => x.props["calendar-data"] !== undefined && sameOrigin(x.href, r.url))
-    .map((x) => ({ url: sameOrigin(x.href, r.url)!, etag: text(x.props.getetag), data: decodeRefs(text(x.props["calendar-data"])) }));
-}
-
 /** Every contact card in an address book. */
 export async function addressbookQuery(c: DavCreds, bookUrl: string): Promise<DavObject[]> {
   const body = `<?xml version="1.0" encoding="utf-8"?><card:addressbook-query xmlns:d="DAV:" xmlns:card="urn:ietf:params:xml:ns:carddav"><d:prop><d:getetag/><card:address-data/></d:prop></card:addressbook-query>`;
@@ -168,32 +156,8 @@ export async function addressbookQuery(c: DavCreds, bookUrl: string): Promise<Da
     .map((x) => ({ url: sameOrigin(x.href, r.url)!, etag: text(x.props.getetag), data: decodeRefs(text(x.props["address-data"])) }));
 }
 
-export async function getObject(c: DavCreds, url: string): Promise<DavObject | null> {
-  const r = await davRequest(c, url, { method: "GET", maxBytes: MAX_DATA });
-  if (r.status === 404) return null;
-  if (!r.ok) throw httpError(502, `The calendar server answered ${r.status}.`);
-  return { url, etag: r.headers.get("etag") ?? "", data: await r.text() };
-}
-
-/** Create (only if absent) or replace (only if still the version read, when its ETag is known) one object. */
-export async function putObject(c: DavCreds, url: string, data: string, opts: { create?: boolean; etag?: string; type?: string } = {}): Promise<string> {
-  const cond: Record<string, string> = opts.create ? { "if-none-match": "*" } : opts.etag ? { "if-match": opts.etag } : {};
-  const r = await davRequest(c, url, { method: "PUT", headers: { "content-type": opts.type ?? "text/calendar; charset=utf-8", ...cond }, body: data });
-  if (r.status === 412) throw httpError(409, opts.create ? "Something with that name already exists on the server." : "It was changed somewhere else in the meantime. Reload and try again.");
-  if (r.status === 403) throw httpError(403, "The server does not allow changes here (a read-only calendar?).");
-  if (!r.ok) throw httpError(502, `The server refused the change (${r.status}).`);
-  return r.headers.get("etag") ?? "";
-}
-
-export async function deleteObject(c: DavCreds, url: string, etag?: string): Promise<void> {
-  const r = await davRequest(c, url, { method: "DELETE", headers: etag ? { "if-match": etag } : {} });
-  if (r.status === 412) throw httpError(409, "It was changed somewhere else in the meantime. Reload and try again.");
-  if (r.status === 403) throw httpError(403, "The server does not allow changes here (a read-only calendar?).");
-  if (!r.ok && r.status !== 404) throw httpError(502, `The server refused to delete it (${r.status}).`);
-}
-
 /** Every object in a collection with its ETag: what changed since the last sync is what has another ETag. */
-export async function listEtags(c: DavCreds, collectionUrl: string, what = "calendar"): Promise<{ url: string; etag: string }[]> {
+export async function listEtags(c: DavCreds, collectionUrl: string, what = "contacts"): Promise<{ url: string; etag: string }[]> {
   const r = await davRequest(c, collectionUrl, { method: "PROPFIND", maxBytes: MAX_DATA, timeoutMs: DATA_TIMEOUT, headers: { depth: "1", "content-type": "application/xml; charset=utf-8" }, body: propfind("<d:getetag/><d:resourcetype/>") });
   if (r.status !== 207) throw httpError(502, `The ${what} server answered ${r.status}.`);
   const self = new URL(collectionUrl).pathname.replace(/\/+$/, "");
@@ -205,17 +169,6 @@ export async function listEtags(c: DavCreds, collectionUrl: string, what = "cale
 }
 
 const hrefList = (urls: string[]) => urls.map((u) => `<d:href>${new URL(u).pathname.replace(/&/g, "&amp;").replace(/</g, "&lt;")}</d:href>`).join("");
-
-/** The calendar objects at these addresses, in one request (RFC 4791 calendar-multiget). */
-export async function multiget(c: DavCreds, calendarUrl: string, urls: string[]): Promise<DavObject[]> {
-  if (!urls.length) return [];
-  const hrefs = hrefList(urls);
-  const body = `<?xml version="1.0" encoding="utf-8"?><c:calendar-multiget xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:prop><d:getetag/><c:calendar-data/></d:prop>${hrefs}</c:calendar-multiget>`;
-  const r = await davRequest(c, calendarUrl, { method: "REPORT", maxBytes: MAX_DATA, headers: { depth: "1", "content-type": "application/xml; charset=utf-8" }, body });
-  if (r.status !== 207) throw httpError(502, `The calendar server answered ${r.status}.`);
-  return (await multistatus(r)).filter((x) => x.props["calendar-data"] !== undefined && sameOrigin(x.href, r.url))
-    .map((x) => ({ url: sameOrigin(x.href, r.url)!, etag: text(x.props.getetag), data: decodeRefs(text(x.props["calendar-data"])) }));
-}
 
 /**
  * The contact cards at these addresses, in one request (RFC 6352 addressbook-multiget). Address books are read this way a

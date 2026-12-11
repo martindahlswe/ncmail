@@ -2,7 +2,7 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 import { E2E_PORT, MAILPIT } from "../fixtures.ts";
 
 /**
- * Windows inside the app (FloatWindow.tsx): the composer, the event and contact editors and the attachment viewer move by
+ * Windows inside the app (FloatWindow.tsx): the composer and the attachment viewer move by
  * their header and resize from their edges, keep their size and place per kind, and stay inside the app. The composer
  * leaves the rest of the app usable; the others are modal. Under 820px wide they are full-screen sheets, as before.
  */
@@ -112,46 +112,6 @@ test("keys typed in the composer are its own, and the app's keys work beside it"
   await composer.getByRole("textbox", { name: "Subject" }).focus();
   await page.keyboard.press("Escape");
   await expect(composer).toHaveCount(0);
-});
-
-test("the contact editor is modal over a light backdrop, and moves and keeps its place", async ({ page }) => {
-  await page.addInitScript(() => { try { localStorage.setItem("ncmail.mode", "mail"); } catch { /* fine */ } });
-  await page.route("**/api/auth/me", async (route) => {
-    const r = await route.fetch();
-    await route.fulfill({ response: r, json: { ...(await r.json()), desktop: true } });
-  });
-  await page.route("**/api/addressbook/**", (route) => {
-    const u = new URL(route.request().url());
-    if (u.pathname.endsWith("/books")) return route.fulfill({ json: [{ id: "b1", name: "Contacts", account: "Nextcloud", nextcloud: true, enabled: true, readOnly: false, count: 0, syncedAt: null }] });
-    if (u.pathname.endsWith("/cards")) return route.fulfill({ json: { cards: [], errors: [] } });
-    return route.continue();
-  });
-  await page.goto("/");
-  await page.getByRole("button", { name: "Contacts", exact: true }).click();
-  await page.getByRole("button", { name: "New contact" }).click();
-  const editor = page.getByRole("dialog", { name: "New contact" });
-  await expect(editor).toBeVisible();
-  await expect(editor).toHaveAttribute("aria-modal", "true");
-  const backdrop = page.locator(".modal-backdrop.float-backdrop");
-  await expect(backdrop).toBeVisible();
-  expect(await backdrop.evaluate((el) => getComputedStyle(el).backgroundColor)).toBe("rgba(8, 10, 14, 0.14)");
-
-  const frame = frameOf(editor);
-  const start = await box(frame);
-  // centred until it is moved
-  expect(Math.abs(start.x + start.w / 2 - 720)).toBeLessThanOrEqual(1);
-  await drag(page, { x: start.x + 160, y: start.y + 20 }, { x: -200, y: 0 });
-  const moved = await box(frame);
-  expect(moved).toMatchObject({ x: start.x - 200, y: start.y });
-  expect(await page.evaluate(() => JSON.parse(localStorage.getItem("ncmail.win.contact")!))).toEqual(moved);
-  // its place is its own: the composer's is not touched
-  expect(await page.evaluate(() => localStorage.getItem("ncmail.win.compose"))).toBeNull();
-
-  // a press on the backdrop closes it, as before
-  await page.mouse.click(1420, 880);
-  await expect(editor).toHaveCount(0);
-  await page.getByRole("button", { name: "New contact" }).click();
-  expect(await box(frame)).toEqual(moved);
 });
 
 test("under 820px wide the windows are full-screen sheets that do not move", async ({ page }) => {
@@ -267,28 +227,4 @@ test("a window of its own keeps what was written when it is closed, and its Clos
 test("a reloaded composer window says where the message is", async ({ page }) => {
   await page.goto("/?compose=00000000-0000-4000-8000-000000000000");
   await expect(page.getByText("This message is no longer here. If it was saved, it is in Drafts.")).toBeVisible({ timeout: 25_000 });
-});
-
-test("in the desktop app on a Mac, the window's header leaves room for the window buttons and moves the window", async ({ page, browserName }) => {
-  test.skip(browserName !== "chromium", "the desktop app is Chromium");
-  await page.context().addInitScript(() => {
-    (window as any).ncmailDesktop = { native: { chrome: true, accent: null, platform: "darwin" }, onNavigate() {}, ready() {}, setNativeLook() {}, onAccent() {} };
-  });
-  await page.goto("/");
-  await expect(row(page, "Lunch on Friday?")).toBeVisible();
-  const subject = `Pop-out native ${Date.now().toString(36)}`;
-  await page.getByRole("button", { name: "New message" }).click();
-  const composer = page.getByRole("dialog", { name: "New message" });
-  await composer.getByRole("textbox", { name: "Subject" }).fill(subject);
-  const { popup, solo } = await popOut(page, composer);
-  const head = solo.locator(".modal-head");
-  expect(await head.evaluate((el) => getComputedStyle(el).paddingLeft)).toBe("80px");
-  expect(await head.evaluate((el) => (getComputedStyle(el) as any).webkitAppRegion ?? getComputedStyle(el).getPropertyValue("-webkit-app-region"))).toBe("drag");
-  expect(await solo.getByRole("button", { name: "Close" }).evaluate((el) => (getComputedStyle(el) as any).webkitAppRegion ?? getComputedStyle(el).getPropertyValue("-webkit-app-region"))).toBe("no-drag");
-  // the window closes and nothing is left behind
-  await solo.getByRole("button", { name: "Delete draft…" }).click();
-  const closed = popup.waitForEvent("close");
-  await popup.getByRole("button", { name: /^Delete/ }).last().click();
-  await closed;
-  await dropDrafts(new RegExp(`^${subject}$`));
 });

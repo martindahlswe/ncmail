@@ -419,8 +419,8 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
       dirty.current = false;
       fetch(`/api/accounts/${l.sender!.account.id}/drafts`, { method: "POST", keepalive: true, headers: { "content-type": "application/json" }, body }).catch(() => {});
     };
-    // too large to save on the way out: a browser asks first (the desktop app's windows do not ask)
-    const ask = (e: BeforeUnloadEvent) => { if (!(window as any).ncmailDesktop && unsaved() && draftBody(latest.current, draftUid.current).length > 63_000) e.preventDefault(); };
+    // too large to save on the way out: the browser asks first
+    const ask = (e: BeforeUnloadEvent) => { if (unsaved() && draftBody(latest.current, draftUid.current).length > 63_000) e.preventDefault(); };
     window.addEventListener("pagehide", save);
     window.addEventListener("beforeunload", ask);
     return () => { window.removeEventListener("pagehide", save); window.removeEventListener("beforeunload", ask); };
@@ -555,7 +555,7 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
     </>
   );
   return solo
-    // the whole window: in the desktop app on a Mac its header is where the window is dragged, beside the window buttons
+    // the whole window
     ? <main className="modal compose-win compose-solo" aria-label="New message" {...drops}>{content}</main>
     // a window of its own in the app: it moves and resizes, and the rest of the app stays usable while it is open
     : <FloatWindow kind="compose" modal={false} width="min(760px, 100%)" label="New message" className="modal compose-win" {...drops}>{content}</FloatWindow>;

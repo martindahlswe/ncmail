@@ -180,7 +180,7 @@ test("Shift+F10 opens the menu of what has the focus, and v moves with a filtera
   await page.keyboard.press("Escape");
   await expect(menu).toHaveCount(0);
   await page.keyboard.press("b");
-  await expect(menu.getByRole("menuitem", { name: /Tomorrow/ })).toBeVisible();
+  await expect(menu.getByRole("menuitem", { name: /^Tomorrow morning/ })).toBeVisible(); // (on a Friday "This weekend" is tomorrow too)
   await page.keyboard.press("Escape");
 
   // a folder's menu from the keyboard
@@ -259,7 +259,6 @@ test("⌘/Ctrl+S saves the draft, and the shortcuts list covers the keys", async
   const help = page.getByRole("dialog", { name: "Keyboard shortcuts" });
   for (const t of ["Go to Junk", "Mark as read", "Move to", "Snooze", "Save the draft", "With messages selected, these act on the selection."]) await expect(help.getByText(t, { exact: true })).toBeVisible();
   await expect(help.getByText(/opens more actions for whatever has the focus/)).toBeVisible();
-  await expect(help.getByRole("heading", { name: "Calendar" })).toHaveCount(0); // a desktop-app view
 });
 
 test("right-click menus on people in a message and on the account", async ({ page }) => {

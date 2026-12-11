@@ -8,8 +8,8 @@ import { InvitationSettings } from "./CalendarSettings.tsx";
 import { Field, useRun } from "./settingsKit.tsx";
 
 /**
- * Settings > Calendars and contacts: the CalDAV and CardDAV servers whose calendars show in the calendar and whose contacts are
- * suggested as recipients. Your Nextcloud (through its existing connection, connected by itself when Nextcloud is) first, then
+ * Settings > Calendars and contacts: the CalDAV and CardDAV servers whose calendars take invitations and whose contacts
+ * are suggested as recipients. Your Nextcloud (through its existing connection, connected by itself when Nextcloud is) first, then
  * which calendar each mail account's invitations go to, then any other server, found from its address.
  */
 interface DavCalendar { id: string; name: string; color: string; enabled: boolean; readOnly: boolean; invitationsFor: string[] }
@@ -105,7 +105,7 @@ function AccountCard({ account: a, onChanged }: { account: DavAccount; onChanged
   const rename = async () => { const n = await dialog.prompt({ title: "Rename calendar server", label: "Name", initial: a.name, confirmLabel: "Rename" }); if (n?.trim() && n.trim() !== a.name) run(() => api(`/dav/accounts/${a.id}`, { method: "PATCH", body: JSON.stringify({ name: n.trim() }) }), "Renamed"); };
   const password = async () => { const p = await dialog.prompt({ title: `New password for ${a.username}`, label: "Password", type: "password", confirmLabel: "Save" }); if (p) run(() => api(`/dav/accounts/${a.id}`, { method: "PATCH", body: JSON.stringify({ password: p }) }), "Password saved"); };
   const remove = async () => {
-    if (await dialog.confirm({ title: `Disconnect ${a.name}?`, message: "Its calendars leave the calendar here and its contacts leave the suggestions. Nothing is deleted on the server.", confirmLabel: "Disconnect", danger: true }))
+    if (await dialog.confirm({ title: `Disconnect ${a.name}?`, message: "Its calendars stop taking invitations and its contacts leave the suggestions. Nothing is deleted on the server.", confirmLabel: "Disconnect", danger: true }))
       run(() => api(`/dav/accounts/${a.id}`, { method: "DELETE" }), `Disconnected ${a.name}`);
   };
   return (
@@ -129,7 +129,6 @@ function AccountCard({ account: a, onChanged }: { account: DavAccount; onChanged
             <input type="checkbox" checked={c.enabled} disabled={busy} onChange={(e) => patch(c.id, { enabled: e.target.checked })} />
             <span>{c.name}{c.readOnly && <span className="hint"> · read-only</span>}{c.invitationsFor.length > 0 && <span className="hint"> · invitations from {c.invitationsFor.join(", ")}</span>}</span>
           </label>
-          <input type="color" className="color-input" aria-label={`Colour of ${c.name}`} value={c.color || "#1c58d9"} disabled={busy} onChange={(e) => patch(c.id, { color: e.target.value })} />
         </div>
       ))}
       {a.addressBooks.length > 0 && <h4 className="settings-subhead">Address books</h4>}

@@ -14,7 +14,7 @@ import { Icon, folderIcon, type IconName } from "./icons.tsx";
 import { EmptyState, IconButton, isTyping, Menu, useDialog, useToast, type MenuItem } from "./ui.tsx";
 import { clearLastUndo, setLastUndo } from "./undoStack.ts";
 import { usePref } from "./prefs.ts";
-import { recheckPending, usePendingChanges, useReach } from "./connection.ts";
+import { useReach } from "./connection.ts";
 import { Resizer } from "./Resizer.tsx";
 import { useContextMenu } from "./ContextMenu.tsx";
 import { forwardAsAttachmentInit, forwardInit, replyInit, replyToListInit } from "./replies.ts";
@@ -157,7 +157,7 @@ const MessageList = memo(function MessageList({ items, keyOf, rowHeight, scrolle
 /** Memo: App passes stable props (callbacks, the search object), so its other state changes do not redraw the list and reader. */
 export const MailView = memo(MailViewImpl);
 function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUnseen, onCompose, focus, onFocused, rechecking = false, tools }: {
-  /** The header's place for the view's Refresh (the same place in Calendar and Contacts). */
+  /** The header's place for the list's Refresh. */
   tools?: HTMLElement | null;
   /** Checking again after the tab was left alone: a sync error from before is not shown meanwhile. */
   rechecking?: boolean;
@@ -200,7 +200,6 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
   const [syncing, setSyncing] = useState(false);
   // cut off from the mail server: say so, with when the copy was made, instead of "syncing…"
   const reach = useReach(folder.accountId, accounts.map((a) => a.id));
-  const pending = usePendingChanges();
   const asOf = folder.lastSyncedAt ? (new Date(folder.lastSyncedAt).toDateString() === new Date().toDateString() ? fmtTime(new Date(folder.lastSyncedAt)) : `${fmtShortDate(new Date(folder.lastSyncedAt))} ${fmtTime(new Date(folder.lastSyncedAt))}`) : "";
   const scroller = useRef<HTMLDivElement>(null);
   const gen = useRef(0); // guards against stale responses after switching folder/filter
@@ -461,7 +460,6 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
   /** Run a bulk action on the server, then say what happened, with Undo where it can be undone. */
   const perform = async (body: Record<string, unknown>, action: BulkAction, target?: Folder) => {
     const r = await bulk(body);
-    recheckPending();
     const n = r.affected;
     const msg =
       action === "move" ? (target?.specialUse === "\\Archive" ? `Archived ${plural(n, "message")}` : `Moved ${plural(n, "message")} to ${target ? folderPath(target) : ""}`)
@@ -797,8 +795,7 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
             <div className="list-head">
               <label className="sel-all" title="Select all loaded"><TriCheck state="none" onChange={selectAllLoaded} /></label>
               <h2>{folderLabel(folder)}</h2>
-              <span className="hint">{folder.total.toLocaleString()}{reach !== "ok" ? <span title={`${reach === "offline" ? "This computer is offline" : "The mail server cannot be reached"}${asOf ? `; last synced ${asOf}` : ""}. Everything synced so far stays here and can be read; what you change is made on the server when the connection is back.`}> · offline</span> : folder.queued ? " · waiting for other imports…" : syncing ? " · syncing…" : ""}
-                {pending > 0 && <span title={`${pending} ${pending === 1 ? "change" : "changes"} made while the mail server could not be reached; made on the server as soon as it can be reached.`}> · {pending} waiting</span>}</span>
+              <span className="hint">{folder.total.toLocaleString()}{reach !== "ok" ? <span title={`${reach === "offline" ? "This computer is offline" : "The mail server cannot be reached"}${asOf ? `; last synced ${asOf}` : ""}. Everything synced so far stays here and can be read.`}> · offline</span> : folder.queued ? " · waiting for other imports…" : syncing ? " · syncing…" : ""}</span>
               <span className="spacer" />
               {tools && createPortal(<IconButton icon="refresh" label="Refresh" className={refreshing ? "spin" : ""} disabled={refreshing} onClick={refreshNow} />, tools)}
               <Menu icon="sort" label="Sort" items={sortItems} align="right" title={`Sort: ${SORT_LABELS[sort]}`} />

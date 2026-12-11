@@ -21,8 +21,8 @@ const name = (token: string) => `ncmail-compose-${token}`;
 export type Note = { type: "sent"; id: string; info: SentInfo } | { type: "ack"; id: string } | { type: "changed" } | { type: "handoff"; token: string };
 
 /**
- * The window first, at once (a browser opens a window only right after a click), on its final address (the desktop app
- * opens a window of its own only for the app's address); the message follows once its draft is saved.
+ * The window first, at once (a browser opens a window only right after a click), on its final address; the message
+ * follows once its draft is saved.
  */
 export function openWindow(size: { w: number; h: number }) {
   const token = crypto.randomUUID();
