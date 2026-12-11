@@ -6,6 +6,16 @@ All notable changes to NCMail are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-11
+
+### Removed
+- **Everything that existed only for a desktop app.** NCMail is a Nextcloud webmail component again: the Calendar and
+  Contacts views and their routes, the desktop bridge (menu-bar feed, window title bar, native window looks, Talk app
+  choice, the Nextcloud address setting), the desktop token (`NCMAIL_DESKTOP_TOKEN`) and its routes, queued changes while
+  the mail server is unreachable (`NCMAIL_OFFLINE_CHANGES`), offline copies of message bodies (`NCMAIL_OFFLINE_DAYS`) and
+  certificates from the computer's own store (`NCMAIL_TRUSTED_CERTS`). The data only these used is dropped on upgrade.
+- **The macOS, KDE and GNOME themes.** Anyone using one gets Automatic.
+
 ## [0.11.4] - 2026-12-09
 
 ### Fixed
@@ -703,7 +713,8 @@ into `custom_apps/`). The app supports Nextcloud 33, 34 and 35. See [docs/deploy
 - Shared folders follow the mail server's own permissions, which servers cache briefly, so a change can take a few
   minutes to show.
 
-[Unreleased]: https://github.com/martindahlswe/ncmail/compare/v0.11.4...HEAD
+[Unreleased]: https://github.com/martindahlswe/ncmail/compare/v0.12.0...HEAD
+[0.12.0]: https://github.com/martindahlswe/ncmail/compare/v0.11.4...v0.12.0
 [0.11.4]: https://github.com/martindahlswe/ncmail/compare/v0.11.3...v0.11.4
 [0.11.3]: https://github.com/martindahlswe/ncmail/compare/v0.11.1...v0.11.3
 [0.11.1]: https://github.com/martindahlswe/ncmail/compare/v0.11.0...v0.11.1
