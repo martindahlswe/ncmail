@@ -6,7 +6,7 @@ import { allowImagesFrom, imagesAllowedFor, useReaderPrefs } from "./readerPrefs
 import { useIntegrations, type ToKind } from "./integrations.ts";
 import { api, can, folderPath, sortFolders, escapeHtml, fmtAddr, fmtSize, stripSubject, textToHtml, type BulkAction, type Folder, type MessageFull, type MessageItem } from "./api.ts";
 import { Avatar } from "./ThreadBits.tsx";
-import { Icon } from "./icons.tsx";
+import { Icon, type IconName } from "./icons.tsx";
 import { IconButton, Menu, Skeleton, useDialog, useMedia, useToast, type MenuItem } from "./ui.tsx";
 import { SecurityBanner } from "./SecurityBanner.tsx";
 import { InviteBanner } from "./InviteBanner.tsx";
@@ -15,7 +15,9 @@ import { analyzeLinks } from "./linkCheck.ts";
 import { isKnownContact, setKnownContact, useNc } from "./nc.ts";
 import { openTalk } from "./talk.ts";
 import { useContextMenu } from "./ContextMenu.tsx";
-import { timeMenu } from "./schedule.tsx";
+import { timeMenu, whenLabel } from "./schedule.tsx";
+import { cancelReminder, followUpMenu, followUpOf, remindMe, useFollowUps } from "./followUps.ts";
+import { isVip, useVips, vipMenuItem } from "./vips.tsx";
 import { labelChipStyle, refreshLabels, useLabels } from "./labels.ts";
 import { noLabelsYet, settingsPath } from "./wording.ts";
 import { canPreview, mailCsp, printMessage } from "./mailDoc.ts";
@@ -99,6 +101,9 @@ interface Common {
   /** Move / copy / delete / spam by message id, with the list's undo toast. */
   act: (action: BulkAction, ids: string[], target?: Folder, extra?: Record<string, unknown>) => Promise<void>;
   onBack: () => void;
+  /** The open conversation is muted; muting or unmuting it (with the list's undo toast). */
+  muted?: boolean; mayMute?: boolean;
+  onMute?: (muted: boolean) => Promise<void>;
 }
 
 const fullDate = (iso: string) => { const d = new Date(iso); return Number.isNaN(d.getTime()) ? "Invalid Date" : fmtDateTime(d); };
@@ -123,6 +128,9 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
   const [showSource, setShowSource] = useState(false);
   const { labels: allLabels } = useLabels(folder.accountId);
   const [pickSnooze, setPickSnooze] = useState(false);
+  const [pickRemind, setPickRemind] = useState(false);
+  const vips = useVips();
+  const followUps = useFollowUps();
   const [preview, setPreview] = useState<number | null>(null);
   const [savePick, setSavePick] = useState<null | { idx: string; label: string }>(null);
   const toolbar = useRef<HTMLDivElement>(null);
@@ -233,6 +241,7 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
       { label: `Find messages from ${who}`, icon: "search", onClick: () => find(`from:${p.address}`) },
       { label: `Find messages to ${who}`, icon: "search", onClick: () => find(`to:${p.address}`) },
       ...(sender && nc.connected && known === false ? [{ label: "Add to contacts", icon: "user" as const, onClick: addContact }] : []),
+      vipMenuItem(vips, p, (message, error) => toast({ message, kind: error ? "error" : "success" })),
     ];
   };
   const people = (list: { name: string; address: string }[]) => list.map((a, i) => <Fragment key={i}>{i > 0 && ", "}<span className="person" onContextMenu={(e) => ctxMenu(e, personMenu(a))}>{fmtAddr(a)}</span></Fragment>);
@@ -259,6 +268,19 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
     try { await c.act(has ? "unlabel" : "label", [m.id], undefined, { label: slug }); const labels = has ? (m.labels ?? []).filter((x) => x !== slug) : [...(m.labels ?? []), slug]; setM({ ...m, labels }); c.onChanged(m.id, { labels }); patchCached<MessageFull>(`/messages/${m.id}`, (v) => ({ ...v, labels })); }
     catch { /* toast already shown */ }
   };
+  // "Remind me if no reply" on a message you sent, or its reminder cancelled
+  const reminder = followUpOf(m.id, followUps);
+  const remind = async (d: Date) => {
+    try { await remindMe(m.id, d); toast({ kind: "success", message: `Reminder set for ${whenLabel(d)}. If nobody replies by then, the message comes back to your Inbox.` }); }
+    catch (e: any) { toast({ kind: "error", message: e.message }); }
+  };
+  const remindMenu = () => { const r = toolbar.current?.getBoundingClientRect(); ctxMenu({ clientX: (r?.right ?? 0) - 220, clientY: r?.bottom ?? 0, preventDefault() {} }, followUpMenu(remind, () => setPickRemind(true))); };
+  const unremind = async () => {
+    if (!reminder) return;
+    try { await cancelReminder(reminder.id); toast({ message: "Reminder cancelled", action: { label: "Undo", run: () => { remind(new Date(Math.max(Date.parse(reminder.due), Date.now() + 60_000))); } } }); }
+    catch (e: any) { toast({ kind: "error", message: e.message }); }
+  };
+  const mutable = !isDraft && !!c.onMute && !!c.mayMute && mayRemove;
   const copyTo = async (target: Folder) => { try { await c.act("copy", [m.id], target); } catch { /* toast already shown */ } };
   const editDraft = async () => {
     const d = await api<any>(`/messages/${m.id}/draft`);
@@ -348,6 +370,11 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
               { label: "Forward as attachment", icon: "forward" as const, onClick: forwardAsAttachment },
               { label: "", divider: true },
             ] : []),
+            ...(mutable ? [{ label: c.muted ? "Unmute conversation" : "Mute conversation", icon: (c.muted ? "bell" : "bellOff") as IconName, hint: "m", onClick: () => { c.onMute!(!c.muted); } }] : []),
+            ...(folder.specialUse === "\\Sent" ? [reminder
+              ? { label: "Cancel reminder", icon: "bell" as const, detail: whenLabel(new Date(reminder.due)), onClick: unremind }
+              : { label: "Remind me if no reply…", icon: "bell" as const, onClick: remindMenu }] : []),
+            ...(mutable || folder.specialUse === "\\Sent" ? [{ label: "", divider: true }] : []),
             ...(integrations?.tasks ? [{ label: "Create a task…", icon: "check" as const, onClick: () => setToNc("task") }] : []),
             ...(integrations?.calendar ? [{ label: "Create an event…", icon: "calendar" as const, onClick: () => setToNc("event") }] : []),
             ...(integrations?.talk ? [{ label: "Share to Talk…", icon: "send" as const, onClick: () => setToNc("talk") }] : []),
@@ -362,7 +389,7 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
           <div className="sender">
             {!inThread && <Avatar name={m.fromName} address={m.fromAddr} />}
             <div className="sender-main" onContextMenu={(e) => ctxMenu(e, personMenu({ name: m.fromName, address: m.fromAddr }, true))} onClick={onToggle} style={{ cursor: onToggle ? "pointer" : undefined }}>
-              <div><span className="sender-name">{m.fromName || m.fromAddr}</span> <span className="sender-meta">&lt;{m.fromAddr}&gt;</span></div>
+              <div><span className="sender-name">{m.fromName || m.fromAddr}</span>{isVip(vips, m.fromAddr) && <> <span className="vip-tag" title="One of your VIPs">VIP</span></>} <span className="sender-meta">&lt;{m.fromAddr}&gt;</span></div>
               <div className="sender-meta">
                 {fullDate(m.date)} · to {m.to.slice(0, 2).map((a, i) => <Fragment key={i}>{i > 0 && ", "}<span className="person" onContextMenu={(e) => ctxMenu(e, personMenu(a))}>{a.name || a.address}</span></Fragment>)}{m.to.length > 2 ? ` +${m.to.length - 2}` : ""}{m.cc.length ? ` · cc ${m.cc.length}` : ""}
                 {" "}<button className="btn link" onClick={(e) => { e.stopPropagation(); setDetails(!details); }}>{details ? "Hide details" : "Details"}</button>
@@ -410,6 +437,7 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
         )}
         <AutoFrame key={themed ? "themed" : "original"} doc={doc} recolorWith={themed ? look : undefined} sheet={!themed} onCannotRecolor={() => setAsWritten(true)} />
         {pickSnooze && <PickTime title="Snooze until" onPick={(d) => { setPickSnooze(false); snooze(d); }} onClose={() => setPickSnooze(false)} />}
+        {pickRemind && <PickTime title="Remind me if no reply by" onPick={(d) => { setPickRemind(false); remind(d); }} onClose={() => setPickRemind(false)} />}
         {showSource && <SourceModal messageId={m.id} onClose={() => setShowSource(false)} />}
         {toNc && <ToNextcloud kind={toNc} message={m} onClose={() => setToNc(null)} onDone={(text, open) => { setToNc(null); toast({ kind: "success", message: text, ...(open ? { ttl: 10000, action: { label: "Open chat", run: () => openTalk(open) } } : {}) }); }} />}
         {preview !== null && <AttachmentPreview messageId={m.id} items={m.attachments.filter((x) => canPreview(x.contentType))} start={preview} onClose={() => setPreview(null)} extra={nc.connected ? (a) => <button className="btn sm ghost" onClick={() => { setPreview(null); setSavePick({ idx: String(a.idx), label: a.filename }); }}><Icon name="cloud" size={14} /> Save to Nextcloud…</button> : undefined} />}

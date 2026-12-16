@@ -19,6 +19,7 @@ import { setReadReceipts, stopImagesFrom, useReaderPrefs } from "./readerPrefs.t
 import { EmptyState, useDialog } from "./ui.tsx";
 import { Field, confirmDiscard, useRun, useSavedPref } from "./settingsKit.tsx";
 import { LIST_LAYOUTS, LayoutIcon, READING_PANES } from "./listLayout.tsx";
+import { addVips, removeVips, useVips } from "./vips.tsx";
 import { DEFAULT_COLS, SHOW_FIELDS, parseCols, parseShow, stringifyCols } from "./listColumns.ts";
 
 export type AccountTab = "account" | "senders" | "filters" | "labels" | "encryption" | "search";
@@ -28,7 +29,7 @@ export type SettingsPage = { kind: PrefPage } | { kind: "nextcloud" } | { kind: 
 const PREFS: { id: PrefPage; label: string; blurb: string }[] = [
   { id: "reading", label: "Reading", blurb: "How messages are listed and what happens when a sender asks for a read receipt." },
   { id: "writing", label: "Writing", blurb: "Sending, read receipts you ask for, templates and signatures." },
-  { id: "privacy", label: "Notifications and privacy", blurb: "New-mail notifications, what this browser keeps, and whose images load by themselves." },
+  { id: "privacy", label: "Notifications and privacy", blurb: "New-mail notifications, your VIPs, what this browser keeps, and whose images load by themselves." },
   { id: "look", label: "Appearance and keyboard", blurb: "Theme, message list, dates and times, and keyboard shortcuts." },
 ];
 
@@ -154,8 +155,50 @@ function ImageSenders() {
   );
 }
 
+/**
+ * VIPs: the people whose mail matters most. Their mail has a smart folder of its own and a VIP tag in the list. Kept on
+ * the server, the same for every account and browser.
+ */
+function Vips() {
+  const vips = useVips();
+  const { run, busy, note } = useRun();
+  const [address, setAddress] = useState("");
+  const add = async () => {
+    const a = address.trim();
+    if (!a) return;
+    if (await run(() => addVips([a]), `${a} is a VIP`)) setAddress("");
+  };
+  return (
+    <section className="card">
+      <h3>VIPs</h3>
+      <p className="hint">Mail from your VIPs gets a VIP tag in the list and has a folder of its own, VIPs, in the sidebar, with their mail from every account. Add someone here, or choose <b>Add to VIPs</b> on a message from them.</p>
+      <form className="row" onSubmit={(e) => { e.preventDefault(); add(); }}>
+        <input type="email" aria-label="Email address of a VIP" placeholder="name@example.com" value={address} onChange={(e) => setAddress(e.target.value)} />
+        <button className="btn" type="submit" disabled={busy || !address.trim()}>Add</button>
+      </form>
+      {vips && vips.vips.length > 0 && (
+        <div className="list">
+          {vips.vips.map((v) => (
+            <div key={v.address} className="list-row">
+              <div className="list-row-main">
+                <div className="list-row-title">{v.name ? <><b>{v.name}</b> <span className="hint">{v.address}</span></> : <b>{v.address}</b>}</div>
+                <div className="row list-row-actions">
+                  <button className="btn sm" disabled={busy} aria-label={`Remove ${v.name || v.address} from VIPs`} onClick={() => run(() => removeVips([v.address]), "Saved")}>Remove</button>
+                </div>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+      {note}
+    </section>
+  );
+}
+
 function Reading() {
   const [threads, setThreads] = useSavedPref("threads");
+  const [smartStarred, setSmartStarred] = useSavedPref("smartStarred");
+  const [smartUnread, setSmartUnread] = useSavedPref("smartUnread");
   return (
     <div className="stack">
       <section className="card">
@@ -165,6 +208,18 @@ function Reading() {
           <span><b>Group messages into conversations</b><span className="field-hint">Replies are shown together as one row. You can switch this from the list header too.</span></span>
         </label>
         <ReadReceipts />
+      </section>
+      <section className="card">
+        <h3>Smart folders</h3>
+        <p className="hint">In the sidebar, mail from every account in one list.</p>
+        <label className="check-row">
+          <input type="checkbox" checked={smartStarred} onChange={(e) => setSmartStarred(e.target.checked)} />
+          <span><b>Starred</b><span className="field-hint">Starred mail, wherever it is filed (not in Trash or Junk).</span></span>
+        </label>
+        <label className="check-row">
+          <input type="checkbox" checked={smartUnread} onChange={(e) => setSmartUnread(e.target.checked)} />
+          <span><b>Unread</b><span className="field-hint">Unread mail, wherever it is filed (not in Trash, Junk, Sent or Drafts).</span></span>
+        </label>
       </section>
     </div>
   );
@@ -207,6 +262,7 @@ function Privacy() {
   return (
     <div className="stack">
       <Notifications />
+      <Vips />
       <section className="card">
         <h3>Privacy</h3>
         <label className="check-row">

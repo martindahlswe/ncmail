@@ -21,15 +21,22 @@ let gen = 0; // bumped by forgetUser(): answers to requests started before then 
 
 export const persistEnabled = () => localStorage.getItem("ncmail.persist") !== "0";
 const persistable = (path: string) =>
-  /^\/accounts$|^\/accounts\/[^/]+\/folders$|^\/(folders\/[^/?]+|unified)\/messages\?limit=50(&(unread|threads|sort|filter)=[\w]+)*$/.test(path);
+  /^\/accounts$|^\/accounts\/[^/]+\/folders$|^\/(folders\/[^/?]+|unified|vips)\/messages\?(scope=\w+&)?limit=50(&(unread|threads|sort|filter)=[\w]+)*$/.test(path);
+
+/** Lists across accounts (All inboxes, the smart folders, VIPs): one message each, no conversations or previews. */
+const across = (folderId: string) => folderId === "unified" || folderId === "vip" || folderId.startsWith("unified:");
+/** Where a folder's list is read, up to its first parameter (`limit` comes next). */
+export const listBase = (folderId: string) =>
+  folderId === "vip" ? "/vips/messages?" : folderId.startsWith("unified:") ? `/unified/messages?scope=${encodeURIComponent(folderId.slice(8))}&`
+  : folderId === "unified" ? "/unified/messages?" : `/folders/${folderId}/messages?`;
 
 /** First page of a folder's list; the key shared by every screen that shows or prefetches it. */
 export const listPath = (folderId: string, o: { filter?: string; sort?: string; threads?: boolean; preview?: boolean } = {}) =>
-  `${folderId === "unified" ? "/unified" : `/folders/${folderId}`}/messages?limit=50${o.filter && o.filter !== "all" ? `&filter=${o.filter}` : ""}${o.sort && o.sort !== "date_desc" ? `&sort=${o.sort}` : ""}${o.threads && (!o.sort || o.sort.startsWith("date")) ? "&threads=1" : ""}${o.preview && folderId !== "unified" ? "&preview=1" : ""}`;
+  `${listBase(folderId)}limit=50${o.filter && o.filter !== "all" ? `&filter=${o.filter}` : ""}${o.sort && o.sort !== "date_desc" ? `&sort=${o.sort}` : ""}${o.threads && (!o.sort || o.sort.startsWith("date")) ? "&threads=1" : ""}${o.preview && !across(folderId) ? "&preview=1" : ""}`;
 
 /** The first page a folder opens on, with the saved order and conversation setting (MailView starts with no filter), so a prefetch matches it. */
 export const openingListPath = (folderId: string) =>
-  listPath(folderId, { sort: localStorage.getItem("ncmail.sort") || undefined, threads: folderId !== "unified" && localStorage.getItem("ncmail.threads") !== "0", preview: ["preview", "compact"].includes(localStorage.getItem("ncmail.pref.listLayout") ?? "") });
+  listPath(folderId, { sort: localStorage.getItem("ncmail.sort") || undefined, threads: !across(folderId) && localStorage.getItem("ncmail.threads") !== "0", preview: ["preview", "compact"].includes(localStorage.getItem("ncmail.pref.listLayout") ?? "") });
 
 export function peek<T>(path: string): T | undefined {
   if (mem.has(path)) return mem.get(path) as T;

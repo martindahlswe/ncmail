@@ -19,7 +19,10 @@ import { Resizer } from "./Resizer.tsx";
 import { askParentToLink, authCheck, handshake, inFrame, keepSession, onParent, setParentOrigin, tellParentReady } from "./embed.ts";
 import { loadNc, needsRelink, refreshNc } from "./nc.ts";
 import type { ScheduledItem } from "./Scheduled.tsx";
-import { Help, Scheduled } from "./modals.tsx";
+import { Help, Scheduled, WaitingReply } from "./modals.tsx";
+import { refreshFollowUps, useFollowUps, type FollowUp } from "./followUps.ts";
+import { reloadVips, useVips, vipFolder, VIP_FOLDER } from "./vips.tsx";
+import { SmartFolders, acrossAccounts, useSmartCounts, useSmartFolder } from "./SmartFolders.tsx";
 import { useContextMenu } from "./ContextMenu.tsx";
 import { refreshLabels, useLabels, type Saved } from "./labels.ts";
 import { forgetUser } from "./cache.ts";
@@ -148,7 +151,7 @@ function MailApp() {
     const accs = peek<AccountSummary[]>("/accounts");
     const aid = accs?.some((a) => a.id === l.accountId) ? l.accountId! : accs?.[0]?.id ?? null;
     const fl = (aid ? peek<Folder[]>(`/accounts/${aid}/folders`) : undefined) ?? [];
-    const fid = l.folderId === "unified" || fl.some((f) => f.id === l.folderId) ? l.folderId! : fl.find((f) => f.specialUse === "\\Inbox")?.id ?? null;
+    const fid = acrossAccounts(l.folderId) || fl.some((f) => f.id === l.folderId) ? l.folderId! : fl.find((f) => f.specialUse === "\\Inbox")?.id ?? null;
     return { accs: accs ?? [], aid, fl, fid, known: !!accs };
   });
   const toast = useToast();
@@ -170,6 +173,9 @@ function MailApp() {
   const [allFolders, setAllFolders] = useState<Folder[]>([]); // every account's folders, for the unified inbox
   const [scheduled, setScheduled] = useState<ScheduledItem[]>([]);
   const [schedOpen, setSchedOpen] = useState(false);
+  const followUps = useFollowUps(); // sent messages waiting for a reply
+  const [waitingOpen, setWaitingOpen] = useState(false);
+  const [mailTick, setMailTick] = useState(0); // counts server events about mail: the smart folders' counts are read again then
 
   // ---- search: the box applies typed text after a short pause (typing re-renders only the box); picking a folder ends the search ----
   const searchBox = useRef<SearchHandle>(null);
@@ -199,7 +205,7 @@ function MailApp() {
     setFolders((prev) => (sameFolders(prev, f) ? prev : f));
     const want = wantFolder.current && f.some((x) => x.id === wantFolder.current) ? wantFolder.current : null;
     if (want) wantFolder.current = null;
-    setFolderId((cur) => want ?? (cur === "unified" || (cur && f.some((x) => x.id === cur)) ? cur : f.find((x) => x.specialUse === "\\Inbox")?.id ?? f[0]?.id ?? null));
+    setFolderId((cur) => want ?? (acrossAccounts(cur) || (cur && f.some((x) => x.id === cur)) ? cur : f.find((x) => x.specialUse === "\\Inbox")?.id ?? f[0]?.id ?? null));
   }, [accountId]);
   const firstRun = useRef(true);
   useEffect(() => {
@@ -262,10 +268,11 @@ function MailApp() {
         } } });
     }
   }, [toast, dialog]);
-  useEffect(() => { checkOutbox(); }, [checkOutbox]);
+  useEffect(() => { checkOutbox(); refreshFollowUps(); }, [checkOutbox]);
 
   // ---- live updates: the server pushes an event whenever a sync finished (IMAP IDLE, polling, actions) ----
   const sseTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const countTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const loadAll = useCallback(async () => {
     if (accounts.length < 2) { setAllFolders([]); return; }
     const lists = await Promise.all(accounts.map((a) => cload<Folder[]>(`/accounts/${a.id}/folders`).catch(() => [] as Folder[])));
@@ -284,9 +291,11 @@ function MailApp() {
       es.onmessage = (m) => {
         const e = JSON.parse(m.data) as { type?: string; accountId: string; folderId?: string };
         const cur = live.current;
-        if (e.type === "outbox") { cur.checkOutbox(); return; }
+        if (e.type === "outbox") { cur.checkOutbox(); refreshFollowUps(); return; } // (reminders change with the outbox's event too)
         if (e.type === "search") { window.dispatchEvent(new CustomEvent("ncmail:search-done", { detail: e })); return; } // the open results may grow
-        if (cur.folderId === "unified") { clearTimeout(sseTimer.current); sseTimer.current = setTimeout(() => { live.current.loadFolders(); live.current.loadAll(); }, 300); refreshSoon(); return; }
+        // the smart folders' counts and the VIPs' (bursts coalesce)
+        clearTimeout(countTimer.current); countTimer.current = setTimeout(() => { setMailTick((t) => t + 1); reloadVips().catch(() => {}); }, 500);
+        if (acrossAccounts(cur.folderId)) { clearTimeout(sseTimer.current); sseTimer.current = setTimeout(() => { live.current.loadFolders(); live.current.loadAll(); }, 300); refreshSoon(); return; }
         if (e.accountId === cur.accountId) {
           clearTimeout(sseTimer.current); sseTimer.current = setTimeout(() => live.current.loadFolders(), 300); // counts / folder list (bursts coalesce)
           if (!e.folderId || e.folderId === cur.folderId) refreshSoon(); // the open list (bursts coalesce too)
@@ -316,7 +325,7 @@ function MailApp() {
     try {
       reconnectEvents.current();
       await api(`/accounts/${acct}/sync`, { method: "POST" }).catch(() => {});
-      if (fid && fid !== "unified") {
+      if (fid && !acrossAccounts(fid)) {
         await api(`/folders/${fid}/sync`, { method: "POST" }).catch(() => {});
         const until = Date.now() + 20_000; // wait for that sync to finish (or give up waiting) before showing its outcome
         while (Date.now() < until) {
@@ -357,7 +366,20 @@ function MailApp() {
     total: unifiedTotal, unseen: unifiedUnseen }), [unifiedAccount, unifiedTotal, unifiedUnseen]);
   const unifiedOn = folderId === "unified" && accounts.length > 1;
   useEffect(() => { if (folderId === "unified" && loaded && accounts.length < 2) setFolderId(folders.find((f) => f.specialUse === "\\Inbox")?.id ?? null); }, [folderId, accounts.length, loaded, folders]);
-  const folder = unifiedOn ? unifiedFolder : folders.find((f) => f.id === folderId);
+  // the VIP smart folder and the smart folders Starred and Unread: every account's mail, listed as All inboxes is
+  const vips = useVips();
+  const vipOn = folderId === VIP_FOLDER;
+  const vipView = useMemo(() => vipFolder(unifiedAccount, vips), [unifiedAccount, vips?.total, vips?.unseen]);
+  useEffect(() => { if (vipOn && loaded && vips && !vips.vips.length) setFolderId(folders.find((f) => f.specialUse === "\\Inbox")?.id ?? null); }, [vipOn, vips, loaded, folders]);
+  const unseenAll = (accounts.length > 1 ? allFolders : folders).reduce((n, f) => n + f.unseen + f.total, 0);
+  const smartCounts = useSmartCounts(`${unseenAll}:${mailTick}`);
+  const smartFolder = useSmartFolder(folderId, unifiedAccount, smartCounts);
+  const [smartStarred] = usePref("smartStarred");
+  const [smartUnread] = usePref("smartUnread");
+  useEffect(() => { // a smart folder switched off in Settings while it is open: back to the Inbox
+    if ((folderId === "unified:starred" && !smartStarred) || (folderId === "unified:unread" && !smartUnread)) setFolderId(folders.find((f) => f.specialUse === "\\Inbox")?.id ?? null);
+  }, [folderId, smartStarred, smartUnread, folders]);
+  const folder = unifiedOn ? unifiedFolder : vipOn ? vipView : smartFolder ?? folders.find((f) => f.id === folderId);
   const account = accounts.find((a) => a.id === accountId);
 
   // "Find messages from this sender" and similar ask the search box to run a query
@@ -366,6 +388,13 @@ function MailApp() {
   useEffect(() => { const h = (e: Event) => { setSettingsPage((e as CustomEvent<SettingsPage>).detail); setView("settings"); }; window.addEventListener("ncmail:open-settings", h); return () => window.removeEventListener("ncmail:open-settings", h); }, []);
   const openFolder = useCallback((id: string) => { setFolderId(id); setView("mail"); runSearch(""); setNavOpen(false); }, [runSearch]);
   const openCompose = useCallback((i: ComposeInit) => setCompose(i), []);
+  /** Opens a message by its id here (in its own folder and account), as a link from Nextcloud does. */
+  const openMessage = useCallback(async (id: string) => {
+    const m = await api<any>(`/messages/${encodeURIComponent(id)}`).catch(() => null);
+    if (!m) { toast({ kind: "error", message: "That message could not be found." }); return; }
+    wantFolder.current = String(m.folderId);
+    setAccountId(m.accountId); setFolderId(String(m.folderId)); setView("mail"); setFocus(m); runSearch("");
+  }, [toast, runSearch]);
   const openAccountSettings = useCallback(() => { const id = live.current.accountId; if (id) setSettingsPage({ kind: "account", id, tab: "account" }); setView("settings"); }, []);
   // a message read or marked unread here: the folder's count changes at once (the server's next event confirms it)
   const adjustUnseen = useCallback((id: string, delta: number) => {
@@ -455,10 +484,12 @@ function MailApp() {
           <button className="btn primary new" data-compose disabled={!accounts.length} onClick={() => { setCompose({ accountId: accountId ?? undefined }); setNavOpen(false); }}>
             <Icon name="compose" size={16} /> New message
           </button>
-          {(accounts.length > 1 || scheduled.length > 0) && (
+          {(accounts.length > 1 || scheduled.length > 0 || followUps.length > 0 || smartStarred || smartUnread || !!vips?.vips.length) && (
             <div className="nav-views" aria-label="Across all accounts">
               {accounts.length > 1 && <button className={`nav-item${unifiedOn ? " active" : ""}`} onClick={() => openFolder("unified")}><Icon name="inbox" size={16} /><span className="nav-name">All inboxes</span>{unifiedFolder.unseen > 0 && <span className="nav-count">{unifiedFolder.unseen.toLocaleString()}</span>}</button>}
               {scheduled.length > 0 && <button className="nav-item" onClick={() => { setSchedOpen(true); setNavOpen(false); }}><Icon name="clock" size={16} /><span className="nav-name">Scheduled</span><span className="nav-count">{scheduled.length}</span></button>}
+              {followUps.length > 0 && <button className="nav-item" title="Sent messages that come back to your Inbox if nobody replies" onClick={() => { setWaitingOpen(true); setNavOpen(false); }}><Icon name="bell" size={16} /><span className="nav-name">Waiting for reply</span><span className="nav-count">{followUps.length.toLocaleString()}</span></button>}
+              <SmartFolders activeId={folderId} counts={smartCounts} onOpen={openFolder} />
             </div>
           )}
           {accounts.length > 1 && (
@@ -492,7 +523,7 @@ function MailApp() {
         {!folder ? (
           <main className="content"><div className="content-inner"><Skeleton label={loaded ? "Loading folders" : "Loading"} lines={4} /></div></main>
         ) : (
-          <MailView key={folder.id} rechecking={rechecking} focus={focus} onFocused={clearFocus} folder={folder} folders={unifiedOn ? allFolders : folders} accounts={accounts} onFolderUpdate={loadFolders} onUnseen={adjustUnseen} onCompose={openCompose} search={search} tools={viewTools} />
+          <MailView key={folder.id} rechecking={rechecking} focus={focus} onFocused={clearFocus} folder={folder} folders={(unifiedOn || ((vipOn || smartFolder) && accounts.length > 1)) ? allFolders : folders} accounts={accounts} onFolderUpdate={loadFolders} onUnseen={adjustUnseen} onCompose={openCompose} search={search} tools={viewTools} />
         )}
       </div>
       {view === "settings" && (
@@ -509,6 +540,7 @@ function MailApp() {
       )}
       {compose && <Suspense fallback={null}><Compose accounts={accounts} init={compose} undoSeconds={undoSend} onSent={onSent} onClose={() => setCompose(null)} onChanged={loadFolders} popOut={canPopOut} /></Suspense>}
       {schedOpen && <Scheduled items={scheduled} onChange={checkOutbox} onClose={() => setSchedOpen(false)} />}
+      {waitingOpen && <WaitingReply items={followUps} onOpen={(f: FollowUp) => f.messageId && openMessage(f.messageId)} onClose={() => setWaitingOpen(false)} />}
       {help && <Help onClose={() => setHelp(false)} />}
     </div>
   );

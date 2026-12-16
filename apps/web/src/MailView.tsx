@@ -3,11 +3,13 @@ import { inFloat } from "./FloatWindow.tsx";
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import type { AccountSummary } from "@ncmail/shared";
-import { load as cload, peek, prefetch, listPath } from "./cache.ts";
+import { load as cload, peek, prefetch, listBase, listPath } from "./cache.ts";
 import {
-  api, bulk, liveEvents, can, undoMove, fmtDate, fmtSize, folderPath, sortFolders, stripSubject, FILTER_LABELS, SORT_LABELS,
-  type BulkAction, type FilterKey, type Folder, type ListPage, type MessageFull, type MessageItem, type SearchState, type SortKey,
+  api, bulk, liveEvents, can, muteThreads, undoMove, undoMute, fmtDate, fmtSize, folderPath, sortFolders, stripSubject, FILTER_LABELS, SORT_LABELS,
+  type BulkAction, type FilterKey, type Folder, type ListPage, type MessageFull, type MessageItem, type Muted, type SearchState, type SortKey,
 } from "./api.ts";
+import { acrossAccounts } from "./SmartFolders.tsx";
+import { useVips, vipMenuItem, vipSet, VIP_FOLDER } from "./vips.tsx";
 import { Avatar } from "./ThreadBits.tsx";
 import { Reader } from "./Reader.tsx";
 import { Icon, folderIcon, type IconName } from "./icons.tsx";
@@ -106,8 +108,9 @@ interface RowLook { layout: ListLayout; pictures: boolean; previewLines: 1 | 2;
 const GROUP_HEAD = 30;
 
 /** One list row. Memo: scrolling only moves rows (start), and a refresh that changed nothing keeps the same item objects. */
-const MessageRow = memo(function MessageRow({ m, index, rowKey, start, height, many, isChecked, anyChecked, ctx, active, showFolder, showAccount, allLabels, look, fns }: {
+const MessageRow = memo(function MessageRow({ m, index, rowKey, start, height, many, isChecked, anyChecked, ctx, active, vip, showFolder, showAccount, allLabels, look, fns }: {
   m: MessageItem; index: number; rowKey: string; start: number; height: number; many: boolean; isChecked: boolean; anyChecked: boolean; ctx: boolean; active: boolean;
+  /** from one of the VIPs (vips.tsx) */ vip: boolean;
   showFolder: boolean; showAccount: boolean; allLabels: Label[]; look: RowLook; fns: RowFns;
 }) {
   usePref("dateStyle"); // the date column follows the setting
@@ -119,7 +122,9 @@ const MessageRow = memo(function MessageRow({ m, index, rowKey, start, height, m
   const accountName = m.accountName || look.account;
   const places = <>{folderChip && m.folderName && <span className="folder-chip">{m.folderName}</span>}{accountChip && accountName && <span className="folder-chip" title="Account">{accountName}</span>}</>;
   const unverified = m.unverified && <span className="unverified-tag" title="Your mail server could not confirm who sent this message">Not verified</span>;
-  const from = <span className="msg-from">{many && <span className="count" title={`${m.count} messages in this conversation`}><Icon name="thread" size={11} />{m.count}</span>}<span>{who}</span>{unverified}</span>;
+  const vipTag = vip && !many && <span className="vip-tag" title="From one of your VIPs">VIP</span>;
+  const from = <span className="msg-from">{many && <span className="count" title={`${m.count} messages in this conversation`}><Icon name="thread" size={11} />{m.count}</span>}<span>{who}</span>{vipTag}{unverified}</span>;
+  const mutedIcon = m.muted && <Icon name="bellOff" size={12} className="muted-on" title="Muted: new replies skip the Inbox" />;
   const subject = (many ? stripSubject(m.subject) : m.subject) || "(no subject)";
   return (
     <div className={`msg-row${isChecked ? " checked" : ""}${anyChecked ? " any" : ""}${ctx ? " ctx-target" : ""}`} onContextMenu={(e) => fns.context(e, m, rowKey)}
@@ -137,7 +142,7 @@ const MessageRow = memo(function MessageRow({ m, index, rowKey, start, height, m
             switch (id) {
               case "attach": return <span key={id} className="tc-icon">{m.hasAttachments && <Icon name="paperclip" size={12} title="Has attachments" />}</span>;
               case "from": return <Fragment key={id}>{from}</Fragment>;
-              case "subject": return <span key={id} className="msg-subject"><span>{subject}</span></span>;
+              case "subject": return <span key={id} className="msg-subject">{mutedIcon}<span>{subject}</span></span>;
               case "labels": return <span key={id} className="tc-labels">{chips}{places}</span>;
               case "account": return <span key={id} className="tc-text">{accountName}</span>;
               case "folder": return <span key={id} className="tc-text">{m.folderName ?? ""}</span>;
@@ -152,6 +157,7 @@ const MessageRow = memo(function MessageRow({ m, index, rowKey, start, height, m
         </span>
         <span className="msg-subject">
           {m.flagged && <Icon name="star" size={12} filled className="star-on" />}
+          {mutedIcon}
           <span>{subject}</span>
           {look.layout === "compact" && m.preview ? <span className="msg-snippet">– {m.preview}</span> : null}
           {look.show.attach && m.hasAttachments && <Icon name="paperclip" size={12} title="Has attachments" />}
@@ -165,12 +171,13 @@ const MessageRow = memo(function MessageRow({ m, index, rowKey, start, height, m
 });
 
 /** The virtualized rows. Its own component, so scrolling redraws only this (and only rows that came into view), not MailView and the reader. */
-const MessageList = memo(function MessageList({ items, keyOf, rowHeight, scroller, scrollTo, loadMore, hasNext, checked, wholeFolder, ctxKey, activeKey, threadMode, showFolder, showAccount, allLabels, look, grouped, fns }: {
+const MessageList = memo(function MessageList({ items, keyOf, rowHeight, scroller, scrollTo, loadMore, hasNext, checked, wholeFolder, ctxKey, activeKey, threadMode, showFolder, showAccount, allLabels, look, grouped, vips, fns }: {
   items: MessageItem[]; keyOf: (i: MessageItem) => string; rowHeight: number; scroller: React.RefObject<HTMLDivElement | null>;
   /** Set here: scrolls the row of `items[index]` into view. */
   scrollTo: React.RefObject<((index: number) => void) | null>;
   loadMore: () => void; hasNext: boolean; checked: Set<string>; wholeFolder: boolean; ctxKey: string | null; activeKey: string | undefined; threadMode: boolean;
   showFolder: boolean; showAccount: boolean; allLabels: Label[]; look: RowLook; grouped: boolean; fns: RowFns;
+  /** the VIPs' addresses */ vips: Set<string>;
 }) {
   // with date headings: the list is headings and rows (`index` into items); without, rows only
   const day = new Date().toDateString(); // (the headings move on at midnight)
@@ -203,7 +210,7 @@ const MessageList = memo(function MessageList({ items, keyOf, rowHeight, scrolle
         const m = items[index]!;
         const key = keyOf(m);
         return <MessageRow key={key} m={m} index={index} rowKey={key} start={v.start} height={rowHeight} many={threadMode && (m.count ?? 1) > 1} isChecked={wholeFolder || checked.has(key)} anyChecked={anyChecked}
-          ctx={ctxKey === key} active={activeKey === key} showFolder={showFolder} showAccount={showAccount} allLabels={allLabels} look={look} fns={fns} />;
+          ctx={ctxKey === key} active={activeKey === key} vip={vips.has(m.fromAddr.toLowerCase())} showFolder={showFolder} showAccount={showAccount} allLabels={allLabels} look={look} fns={fns} />;
       })}
     </div>
   );
@@ -225,7 +232,9 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
   const ctxMenu = useContextMenu();
   const [ctxKey, setCtxKey] = useState<string | null>(null);
   const [sourceId, setSourceId] = useState<string | null>(null);
-  const isUnified = folder.id === "unified"; // every account's inbox in one list
+  const isUnified = acrossAccounts(folder.id); // every account's inbox (or a smart folder, or VIPs' mail) in one list
+  const vips = useVips();
+  const vipAddrs = useMemo(() => vipSet(vips), [vips]);
   const { labels: allLabels } = useLabels(folder.accountId);
   const [pickRows, setPickRows] = useState<MessageItem[] | null>(null);
   // ---- how the list looks (Settings › Appearance and keyboard › Message list, and the View menu) ----
@@ -290,7 +299,7 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
       return `/accounts/${folder.accountId}/search?q=${encodeURIComponent(search.q)}&scope=${search.scope}&folderId=${folder.id}${search.text ? "&text=1" : ""}&limit=${limit}` +
         (cursor ? `&beforeDate=${encodeURIComponent(cursor.date)}&beforeId=${cursor.id}` : "");
     }
-    return `${isUnified ? "/unified" : `/folders/${folder.id}`}/messages?limit=${limit}${filter !== "all" ? `&filter=${filter}` : ""}${sort !== "date_desc" ? `&sort=${sort}` : ""}${threadMode ? "&threads=1" : ""}${wantPreview ? "&preview=1" : ""}` +
+    return `${listBase(folder.id)}limit=${limit}${filter !== "all" ? `&filter=${filter}` : ""}${sort !== "date_desc" ? `&sort=${sort}` : ""}${threadMode ? "&threads=1" : ""}${wantPreview ? "&preview=1" : ""}` +
       (cursor ? `&cursor=${encodeURIComponent(JSON.stringify({ v: cursor.v ?? cursor.date, id: cursor.id }))}` : "");
   };
 
@@ -610,6 +619,57 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
     catch (e: any) { toast({ message: e.message, kind: "error" }); throw e; }
   });
   const closeReader = useCallback(() => setSelection(null), []);
+
+  /**
+   * Mute (or unmute) the conversations of these rows: muting archives them (read, out of the Inbox), and their new mail
+   * skips the Inbox from then on. Undo unmutes and moves them back. Each account's part in turn (lists across accounts).
+   */
+  const mayMute = !["\\Drafts", "\\Trash", "\\Junk"].includes(folder.specialUse ?? "");
+  const muteRows = async (rows: MessageItem[], muted: boolean) => {
+    if (!rows.length) return;
+    const keys = new Set(rows.map(keyOf));
+    const snapshot = items;
+    // (gone from this list: an inbox, or Unread, as muting marks it read)
+    const leaves = muted && (folder.id === "unified" || folder.id === "unified:unread" || folder.specialUse === "\\Inbox");
+    setItems((cur) => (leaves ? cur.filter((i) => !keys.has(keyOf(i))) : cur.map((i) => (keys.has(keyOf(i)) ? { ...i, muted, ...(muted ? { seen: true, unseenCount: 0 } : {}) } : i))));
+    // the open conversation's own copy of its row too, or the reader's Mute/Unmute goes stale
+    const markOpen = (m: boolean) => setSelection((s) => (s && keys.has(s.key) ? { ...s, item: { ...s.item, muted: m } } : s));
+    if (leaves) setSelection((s) => (s && keys.has(s.key) ? null : s));
+    else markOpen(muted);
+    clearSel();
+    try {
+      const byAccount = new Map<string, string[]>();
+      for (const r of rows) byAccount.set(acctOf(r), [...(byAccount.get(acctOf(r)) ?? []), r.id]);
+      const done: Muted[] = [];
+      for (const ids of byAccount.values()) done.push(await muteThreads(ids, muted));
+      const archived = done.reduce((n, d) => n + d.archived, 0);
+      const undo = async () => {
+        try {
+          for (const d of done) await undoMute(d);
+          if (!leaves) markOpen(!muted);
+          onFolderUpdate(); setReloadTick((t) => t + 1); clearLastUndo();
+        } catch (e: any) { toast({ message: e.message, kind: "error" }); }
+      };
+      const n = rows.length, one = n === 1;
+      const message = muted
+        ? (archived ? (one ? "Muted the conversation and archived it" : `Muted ${n} conversations and archived them`) : (one ? "Muted the conversation" : `Muted ${n} conversations`))
+        : one ? "Unmuted the conversation" : `Unmuted ${n} conversations`;
+      toast({ message, action: { label: "Undo", run: undo } });
+      setLastUndo(undo);
+      onFolderUpdate();
+      setTimeout(() => refreshRef.current(), 400);
+    } catch (e: any) {
+      toast({ message: e.message, kind: "error" });
+      setItems(snapshot);
+      if (!leaves) markOpen(!muted);
+    }
+  };
+  const muteItem = (rows: MessageItem[]): MenuItem => {
+    const all = rows.length > 0 && rows.every((r) => r.muted);
+    return { label: all ? "Unmute" : "Mute", icon: all ? "bell" : "bellOff", hint: "m", onClick: () => muteRows(rows, !all) };
+  };
+  // the reader's Mute: the open row's conversation
+  const readerMute = useStableFn((muted: boolean) => { const row = selection && items.find((i) => keyOf(i) === selection.key); return muteRows([row ?? selection!.item], muted); });
   /** Keep the current search under a name, in the sidebar. */
   const saveSearch = async () => {
     if (!search) return;
@@ -670,13 +730,15 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
     const starred = rows.every((r) => r.flagged);
     if (mayFlag) items.push({ label: starred ? "Remove star" : "Star", icon: "star", hint: "s", onClick: () => runBulk(starred ? "unstar" : "star", undefined, rows) });
     if (mayRemove) items.push({ label: "Snooze", icon: "clock", hint: "b", children: timeMenu((d) => runBulk("snooze", undefined, rows, { until: d.toISOString() }), () => setPickRows(rows)) });
+    if (mayRemove && mayMute) items.push(muteItem(rows));
     if (!isUnified) {
       items.push({ divider: true, label: "" });
       if (mayRemove) items.push({ label: "Move to", icon: "move", hint: "v", filterable: true, children: targets.filter((f) => search || f.id !== folder.id).map((f) => ({ label: folderPath(f), onClick: () => runBulk("move", f, rows) })) });
       items.push({ label: "Copy to", icon: "copy", filterable: true, children: targets.map((f) => ({ label: folderPath(f), onClick: () => runBulk("copy", f, rows) })) });
       if (mayFlag) items.push({ label: "Labels", icon: "tag", children: labelItems(rows) });
     }
-    if (one && one.fromAddr && folder.specialUse !== "\\Drafts" && folder.specialUse !== "\\Sent") items.push({ divider: true, label: "" }, { label: `Find messages from ${one.fromName || one.fromAddr}`, icon: "search", onClick: () => window.dispatchEvent(new CustomEvent("ncmail:search", { detail: `from:${one.fromAddr}` })) });
+    if (one && one.fromAddr && folder.specialUse !== "\\Drafts" && folder.specialUse !== "\\Sent") items.push({ divider: true, label: "" }, { label: `Find messages from ${one.fromName || one.fromAddr}`, icon: "search", onClick: () => window.dispatchEvent(new CustomEvent("ncmail:search", { detail: `from:${one.fromAddr}` })) },
+      vipMenuItem(vips, { name: one.fromName, address: one.fromAddr }, (message, error) => toast({ message, kind: error ? "error" : "success" })));
     if (one) items.push(...(items[items.length - 1]?.icon === "search" ? [] : [{ divider: true, label: "" }]), { label: "View source and headers", icon: "info", onClick: () => setSourceId(one.id) }, { label: "Download as .eml", icon: "download", onClick: () => { window.location.href = `/api/messages/${one.id}/source?download=1`; } });
     return items;
   };
@@ -776,6 +838,7 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
       case "u": if (sel.length && maySeen) { e.preventDefault(); if (one && !selection!.threadId) cmd("unread"); else runBulk("unread", undefined, sel); } break;
       case "I": if (sel.length && maySeen) { e.preventDefault(); if (one && !selection!.threadId) cmd("read"); else runBulk("read", undefined, sel); } break;
       case "v": if (sel.length && mayRemove && !isUnified) { e.preventDefault(); ctxMenu(at(), folderItems((f) => runBulk("move", f, sel), true), undefined, { filterable: true }); } break;
+      case "m": if (sel.length && mayRemove && mayMute) { e.preventDefault(); muteRows(sel, !sel.every((r) => r.muted)); } break;
       case "b": if (sel.length && mayRemove) { e.preventDefault(); ctxMenu(at(), timeMenu((d) => runBulk("snooze", undefined, sel, { until: d.toISOString() }), () => setPickRows(sel))); } break;
       case "r": cmd("reply"); break;
       case "a": cmd("replyAll"); break;
@@ -853,7 +916,8 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
       </button>
     );
   };
-  const emptyMsg = search ? "No matching messages" : filter === "unread" ? "No unread messages" : filter === "starred" ? "No starred messages" : filter === "attachments" ? "No messages with attachments" : folder.specialUse === "\\Inbox" ? "Your inbox is empty" : "No messages here";
+  const emptyMsg = search ? "No matching messages" : folder.id === VIP_FOLDER && filter === "all" ? "No mail from your VIPs yet"
+    : folder.id === "unified:starred" && filter === "all" ? "No starred messages" : folder.id === "unified:unread" && filter === "all" ? "No unread messages" : filter === "unread" ? "No unread messages" : filter === "starred" ? "No starred messages" : filter === "attachments" ? "No messages with attachments" : folder.specialUse === "\\Inbox" ? "Your inbox is empty" : "No messages here";
 
   return (
     <div className={`mail pane-${pane}${reading ? " reading" : ""}`}>
@@ -876,6 +940,7 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
             {mayFlag && <IconButton icon="star" label={selectedItems.length && selectedItems.every((r) => r.flagged) ? "Remove star" : "Star"} hint="s" disabled={bulkBusy}
               onClick={() => runBulk(selectedItems.length && selectedItems.every((r) => r.flagged) ? "unstar" : "star")} />}
             {mayRemove && <Menu icon="clock" iconOnly label="Snooze" title="Snooze (b)" items={timeMenu((d) => runBulk("snooze", undefined, selectedItems, { until: d.toISOString() }), () => setPickRows(selectedItems))} />}
+            {mayRemove && mayMute && (() => { const all = selectedItems.length > 0 && selectedItems.every((r) => r.muted); return <IconButton icon={all ? "bell" : "bellOff"} label={all ? "Unmute" : "Mute"} hint="m" disabled={bulkBusy} onClick={() => muteRows(selectedItems, !all)} />; })()}
             {!isUnified && <span className="sep" />}
             {!isUnified && mayRemove && <Menu icon="move" label="Move to" title="Move to (v)" filterable items={folderItems((f) => runBulk("move", f), true)} />}
             {!isUnified && <Menu icon="copy" iconOnly label="Copy to" filterable items={folderItems((f) => runBulk("copy", f), false)} />}
@@ -922,7 +987,7 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
               {filterMenu}
               <Menu icon="rows" label="View" iconOnly items={viewItems} align="right" title="View: layout and reading pane" />
               {layout !== "table" && <Menu icon="sort" label="Sort" iconOnly items={sortItems} align="right" title={`Sort: ${SORT_LABELS[sort]}`} />}
-              <IconButton icon="thread" label={isUnified ? "Conversations are not shown in All inboxes" : !dated ? "Conversations need sorting by date" : threadPref ? "Conversations are on" : "Group into conversations"} active={threadPref && dated} disabled={!dated || isUnified} onClick={() => setThreadPref(!threadPref)} />
+              <IconButton icon="thread" label={isUnified ? `Conversations are not shown in ${folder.name}` : !dated ? "Conversations need sorting by date" : threadPref ? "Conversations are on" : "Group into conversations"} active={threadPref && dated} disabled={!dated || isUnified} onClick={() => setThreadPref(!threadPref)} />
             </div>
           </>
         )}
@@ -960,7 +1025,7 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
             </div>
           )}
           <MessageList items={items} keyOf={keyOf} rowHeight={ROW} scroller={scroller} scrollTo={scrollToRow} loadMore={loadMore} hasNext={!!next} checked={checked} wholeFolder={wholeFolder}
-            ctxKey={ctxKey} activeKey={selection?.key} threadMode={threadMode} showFolder={!!search} showAccount={isUnified} allLabels={allLabels} look={look} grouped={grouped} fns={rowFns} />
+            ctxKey={ctxKey} activeKey={selection?.key} threadMode={threadMode} showFolder={!!search || (isUnified && folder.id !== "unified")} showAccount={isUnified} allLabels={allLabels} look={look} grouped={grouped} vips={vipAddrs} fns={rowFns} />
           {!next && !search && !isUnified && (folder.olderOnServer ?? 0) > 0 && filter === "all" && (
             <div className="older-footer">
               <Icon name="clock" size={18} />
@@ -982,7 +1047,8 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
       <section className="reader-pane" aria-label="Message">
         {selection
           ? <Reader key={selection.threadId ?? selection.messageId} selection={selection} folder={folders.find((f) => f.id === selection.item.folderId) ?? folder} folders={folders} accounts={accounts}
-              onChanged={patchLocal} onUnseen={unseenLocal} onRemoved={removeLocal} onCompose={onCompose} act={readerAct} onBack={closeReader} onEmpty={readerEmpty} />
+              onChanged={patchLocal} onUnseen={unseenLocal} onRemoved={removeLocal} onCompose={onCompose} act={readerAct} onBack={closeReader} onEmpty={readerEmpty}
+              muted={!!selection.item.muted} onMute={readerMute} mayMute={mayMute} />
           : <div className="reader-empty"><EmptyState icon="mailOpen" title="Select a message to read" text={<>Tip: press <kbd>?</kbd> for keyboard shortcuts</>} /></div>}
       </section>
     </div>

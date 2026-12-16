@@ -229,6 +229,11 @@ export function installAuth(app: FastifyInstance) {
       await need(req, "folder", [body.folderId, body.targetFolderId].filter(Boolean).map(String));
     } else if (under("/api/messages/:id")) await need(req, "message", [String(p.id)]);
     else if (route === "/api/threads/:threadId") await need(req, "folder", [q.folderId].filter(Boolean).map(String));
+    else if (route === "/api/threads/mute") {
+      await need(req, "message", (body.messageIds ?? []).map(String));
+      await need(req, "folder", [body.folderId].filter(Boolean).map(String));
+      await need(req, "account", [body.accountId].filter(Boolean).map(String));
+    } else if (route === "/api/follow-ups") await need(req, "message", [body.messageId].filter(Boolean).map(String));
     else if (under("/api/keys/:id")) await need(req, "key", [String(p.id)]);
     else if (under("/api/outbox/:id")) await need(req, "outbox", [String(p.id)]);
     else if (under("/api/templates/:id")) await need(req, "template", [String(p.id)]);
