@@ -56,7 +56,8 @@ test("make a key, save its backup, and choose how keys are found and shared", as
   const download = page.waitForEvent("download");
   await settings.getByRole("button", { name: "Save backup file…" }).first().click();
   const file = await download;
-  expect(file.suggestedFilename()).toBe(`${E2E_USER} secret key backup.asc`);
+  // (WebKit turns the spaces of a downloaded file's name into underscores)
+  expect(file.suggestedFilename().replace(/_/g, " ")).toBe(`${E2E_USER} secret key backup.asc`);
   const text = await (await file.createReadStream()).toArray().then((c) => Buffer.concat(c).toString("utf8"));
   expect(text).toContain("-----BEGIN PGP PRIVATE KEY BLOCK-----");
   await settings.getByRole("button", { name: "Done" }).click();
