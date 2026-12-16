@@ -21,7 +21,8 @@ async function decorate(page: Page, asked: string[] = []) {
   await page.route("**/api/folders/*/messages*", async (route) => {
     const url = route.request().url();
     asked.push(url);
-    const r = await route.fetch();
+    // uncompressed: Firefox asks for zstd, which route.fetch() hands over still compressed
+    const r = await route.fetch({ headers: { ...route.request().headers(), "accept-encoding": "identity" } });
     const body = await r.json();
     const items = body.items.map((i: any) => ({
       ...i, ...(url.includes("preview=1") ? { preview: `Preview of ${i.subject}` } : {}), ...(i.subject === "Holiday plans" ? { unverified: true } : {}),
