@@ -6,6 +6,45 @@ All notable changes to NCMail are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-16
+
+### Added
+- **Command palette** (`⌘K` / `Ctrl+K`): finds every command that can be done now, every folder of every account, labels, saved searches and people ("Write to …"), with each command's shortcut, by a few of its letters. Keyboard only, with recent choices first.
+- **Shortcuts you can change** under Settings > Appearance and keyboard > Keyboard shortcuts: change, add or remove a command's keys (sequences like `g` then `i` too), reset one or all, with clashes and keys the browser keeps pointed out. The list of shortcuts (`?`), the palette, tooltips and menus show the keys as they are set.
+- **More shortcuts**: `⌘/Ctrl+Shift+F` forward, `⌘/Ctrl+Backspace` delete, `⌘/Ctrl+Shift+U` read or unread, `⌘/Ctrl+Shift+L` star, `Shift+U` unread, `Shift+L` reply to list, `⌘/Ctrl+Z` undo, `⌘/Ctrl+/` the list of shortcuts, and `⌃⌘A` archive on a Mac. The existing ones are unchanged.
+- **Open a message in a new window** from its ... menu, its right-click menu or `⌘O` / `Ctrl+O`, with the reader's actions. Inside Nextcloud the window is Nextcloud's page for the message, so it stays signed in.
+- **Fonts, sizes, colours and alignment** in the composer's formatting bar, sent as inline styles so other mail programs show them too.
+- **Plain text** in the composer: More > **Use plain text** writes the message as plain text, sent as `text/plain` only (asking first when formatting would be lost), and **Use rich text** switches back. Drafts keep the choice. Settings > Writing can make plain text the default, and can answer plain-text mail in plain text.
+- **Encrypt when everyone can**: when you and every recipient have keys of the same kind, the composer offers **Encrypt**, and recipients you could encrypt to get a lock on their address.
+- **Encrypt your mail**: Settings > (account) > Encryption makes an OpenPGP key for the account's addresses with one click, locked for its backup file with a passphrase you choose, and offers **Save backup file…**.
+- **Publish your key** at your mail provider's key directory (Web Key Service), with the provider's check answered by itself when you open its message. A provider without a key directory is named as such.
+- **Finding and sharing keys**, per account: **Encrypt automatically** when everyone can get encrypted mail, **Look up keys at mail providers** (Web Key Directory, off by default), **Keep keys that come with mail** (Autocrypt; such keys are marked unverified and never suggested) and **Send my key with my mail** (an Autocrypt header). Other people's keys say where they came from.
+- **Message list layouts**: Comfortable, Compact (one line per message), With preview (the first lines of each message, from the account's text index) and Table (columns you can sort, resize, reorder and choose with a right-click on the headings).
+- **Reading pane below the list, or off** (the message opens over the list; Back or Esc returns).
+- **Group by date**: headings for Today, Yesterday, Earlier this week, Last week and each month.
+- **Show in list**: sender pictures, labels, attachment icon, size and account, per layout.
+- **View menu** above the list with all of these, and a Message list card under Settings > Appearance and keyboard.
+- **Not verified** next to the sender of new mail whose sender your mail server could not confirm (SPF, DKIM and DMARC in its Authentication-Results).
+- **A message's right-click menu** starts with a row of icons for Reply, Reply all, Forward, Archive, Delete, Read or unread and Star, followed by Snooze, Move to, Labels, Report spam, a submenu named after the sender (Find their messages, VIPs, Make a filter), Mute, Reply to list, Forward as attachment, Copy to and, on sent mail, Remind me if no reply. The row of icons and the submenus work with the arrow keys.
+- **Make a filter from this message…** (right-click menu, the message's ... menu and the command palette): tick the sender, your address it came to, the mailing list or the subject, and continue in the filter editor with the rule filled in.
+- **More filter conditions**: To or Cc, any other header by its name, the message text (where the mail server's filters can read it), size under as well as over (in MB or KB), "matches" with `*` and `?`, and "is present".
+- **Choose which new mail notifies in Nextcloud** (Settings > Notifications and privacy): all new mail, only mail from VIPs, or none for each account, and which folders notify (the Inbox, a folder a filter files into, a folder shared with you). With the split inbox on, only Important mail in the Inbox notifies; mail from VIPs always does.
+- **Quiet hours**: no new-mail notifications on the evenings and whole days you choose, in your time zone. VIPs can still get through.
+- **Smart folders** in the sidebar, across all accounts: **Starred**, **Unread** and **VIPs**, with the account and folder on each row. Starred and Unread can be hidden under Settings > Reading.
+- **VIPs**: **Add to VIPs** on a message's sender or in its right-click menu, or by address under Settings > Notifications and privacy. Their mail gets a VIP tag and a folder of its own.
+- **Mute conversation** (`m`, in the ... and right-click menus and on selected messages): the conversation is marked read and archived, and new replies to it skip the Inbox. A crossed-out bell marks it in the list.
+- **Remind me if no reply** on a sent message or from the composer (the bell next to Send): if nobody replies in time, the message comes back to the top of the Inbox, unread. **Waiting for reply** in the sidebar lists the reminders.
+- **Split inbox** (off by default, Settings > Reading): the Inbox gets tabs for **Important**, **Newsletters**, **Notifications** and the **Screener**, with counts; `[` and `]` switch tabs. Newsletter rows offer a one-click **Unsubscribe**.
+- **The Screener** holds mail from people writing to you for the first time until you decide: **Yes** lets them into Important, **Newsletter** sends their mail to that tab, and **No** sends it to Junk, now and from now on (by a filter on your mail server where it can be changed). Every decision can be undone, and Settings > Reading lists them.
+- Filters can test that an address field **is the address** exactly (Sieve's address test), as the Screener's own rules do.
+
+### Changed
+- The All / Unread / Starred / Attachments buttons above the list are now a **Filter** menu, highlighted while it filters.
+- The List density setting became the list layouts: Compact density is the Comfortable layout without sender pictures, as before.
+
+### Fixed
+- A quoted or forwarded message that carried a signature mark of its own could have its block taken for your signature when the sender changed.
+
 ## [0.12.0] - 2026-12-11
 
 ### Removed
@@ -713,7 +752,8 @@ into `custom_apps/`). The app supports Nextcloud 33, 34 and 35. See [docs/deploy
 - Shared folders follow the mail server's own permissions, which servers cache briefly, so a change can take a few
   minutes to show.
 
-[Unreleased]: https://github.com/martindahlswe/ncmail/compare/v0.12.0...HEAD
+[Unreleased]: https://github.com/martindahlswe/ncmail/compare/v0.13.0...HEAD
+[0.13.0]: https://github.com/martindahlswe/ncmail/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/martindahlswe/ncmail/compare/v0.11.4...v0.12.0
 [0.11.4]: https://github.com/martindahlswe/ncmail/compare/v0.11.3...v0.11.4
 [0.11.3]: https://github.com/martindahlswe/ncmail/compare/v0.11.1...v0.11.3

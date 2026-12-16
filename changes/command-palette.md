@@ -1,5 +1,0 @@
-### Added
-- **Command palette** (`⌘K` / `Ctrl+K`): finds every command that can be done now, every folder of every account, labels, saved searches and people ("Write to …"), with each command's shortcut, by a few of its letters. Keyboard only, with recent choices first.
-- **Shortcuts you can change** under Settings > Appearance and keyboard > Keyboard shortcuts: change, add or remove a command's keys (sequences like `g` then `i` too), reset one or all, with clashes and keys the browser keeps pointed out. The list of shortcuts (`?`), the palette, tooltips and menus show the keys as they are set.
-- **More shortcuts**: `⌘/Ctrl+Shift+F` forward, `⌘/Ctrl+Backspace` delete, `⌘/Ctrl+Shift+U` read or unread, `⌘/Ctrl+Shift+L` star, `Shift+U` unread, `Shift+L` reply to list, `⌘/Ctrl+Z` undo, `⌘/Ctrl+/` the list of shortcuts, and `⌃⌘A` archive on a Mac. The existing ones are unchanged.
-- **Open a message in a new window** from its ... menu, its right-click menu or `⌘O` / `Ctrl+O`, with the reader's actions. Inside Nextcloud the window is Nextcloud's page for the message, so it stays signed in.
