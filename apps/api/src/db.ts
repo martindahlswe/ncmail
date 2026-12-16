@@ -497,4 +497,26 @@ const SCHEMA = `
     alter table outbox add column if not exists follow_up_at timestamptz;
     alter table outbox add column if not exists message_id text;
     alter table outbox add column if not exists follow_up_to jsonb;
+
+    -- the split inbox (screener.ts): each message's kind from its headers ('people', 'newsletter', 'notification'; null for
+    -- mail mirrored before kinds were kept, which counts as from a person you know), and whether its List-Unsubscribe
+    -- offers a way out (the Newsletters tab's Unsubscribe)
+    alter table messages add column if not exists category text;
+    alter table messages add column if not exists can_unsubscribe boolean not null default false;
+    -- whether the split inbox is on (off unless switched on)
+    alter table user_prefs add column if not exists split_inbox boolean not null default false;
+    -- the Screener's decisions, per person, by address (lower case), the same for every account: yes (a known sender),
+    -- newsletter (their mail is a newsletter) or no (their mail goes to Junk). decided_id is the newest message id when it
+    -- was decided (mail mirrored after it is new); sieve_accounts the accounts whose filters hold a No's rule
+    create table if not exists screener (
+      owner text not null,
+      address text not null,
+      decision text not null check (decision in ('yes', 'no', 'newsletter')),
+      decided_at timestamptz not null default now(),
+      decided_id bigint not null default 0,
+      sieve_accounts jsonb not null default '[]',
+      primary key (owner, address)
+    );
+    -- the senders of starred and answered mail: they are known (screener.ts: knownByYouSql)
+    create index if not exists messages_kept_from on messages (lower(from_addr)) where '\\Flagged' = any(flags) or '\\Answered' = any(flags);
   `;

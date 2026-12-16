@@ -852,3 +852,28 @@ html.compose-solo-page, html.compose-solo-page body { height: 100%; overflow: hi
 :is(.float-frame.placed > .compose-win, .compose-solo) > .modal-body > .editor > :last-child { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 :is(.float-frame.placed > .compose-win, .compose-solo) .editor-body { flex: 1; min-height: 90px; max-height: none; }
 
+
+/* the split inbox (screener.ts): the Inbox's tabs, the Screener's rows, and a newsletter row's Unsubscribe */
+.inbox-tabs { display: flex; gap: 2px; padding: 0 8px 0 7px; border-bottom: 1px solid var(--c-border); overflow-x: auto; scrollbar-width: none; }
+.inbox-tabs button { display: inline-flex; align-items: center; gap: 5px; height: 34px; padding: 0 7px; border: 0; border-bottom: 2px solid transparent; background: none; color: var(--c-muted); font: inherit; font-size: 13px; font-weight: 500; cursor: pointer; white-space: nowrap; }
+.inbox-tabs button:hover { color: var(--c-text); }
+.inbox-tabs button.on { color: var(--c-text); border-bottom-color: var(--c-primary); }
+.inbox-tabs .tab-count { min-width: 18px; padding: 0 5px; border-radius: 9px; background: var(--c-hover); color: var(--c-text); font-size: 11.5px; line-height: 18px; text-align: center; font-variant-numeric: tabular-nums; }
+.inbox-tabs button.on .tab-count { background: var(--c-accent-soft); }
+.screener-list { list-style: none; margin: 0; padding: 0; }
+.screener-row { position: relative; padding: 10px 14px 12px 64px; border-bottom: 1px solid var(--c-border); }
+.list-pane.no-pics .screener-row { padding-left: 46px; }
+.screener-row .msg-av { top: 14px; margin-top: 0; }
+.screener-row.active { background: var(--c-accent-soft); }
+.screener-main { display: grid; grid-template-columns: 1fr auto; gap: 2px 8px; width: 100%; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.screener-main:hover .screener-subject { text-decoration: underline; }
+.screener-who { display: flex; gap: 6px; align-items: baseline; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 13.5px; }
+.screener-who .hint { overflow: hidden; text-overflow: ellipsis; font-size: 12px; }
+.screener-date { grid-column: 2; grid-row: 1; color: var(--c-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.screener-subject { grid-column: 1 / -1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--c-muted); font-size: 13px; }
+.screener-main.unseen .screener-subject { color: var(--c-text); }
+.screener-ask { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-top: 8px; font-size: 12.5px; }
+.screener-ask .row { gap: 6px; }
+.msg-row .row-unsub { position: absolute; right: 12px; bottom: 6px; z-index: 2; height: 24px; opacity: 0; }
+.msg-row:hover .row-unsub, .msg-row .row-unsub:focus-visible { opacity: 1; }
+@media (hover: none) { .msg-row .row-unsub { opacity: 1; } }

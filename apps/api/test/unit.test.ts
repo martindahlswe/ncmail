@@ -1820,3 +1820,84 @@ describe("follow-up times in the composer (apps/web/src/followUps.ts)", async ()
     expect(Object.values(FOLLOW_UP_LABELS)).toEqual(["Tomorrow", "In 3 days", "Next week"]);
   });
 });
+
+describe("the split inbox's kinds of mail (category.ts)", async () => {
+  const { classify, isNoReply, offersUnsubscribe, signalsOf } = await import("../src/category.ts");
+  const none = { listId: null, listUnsubscribe: null, precedence: null, autoSubmitted: null };
+  const with_ = (o: Partial<typeof none>) => ({ ...none, ...o });
+
+  it("a person writing is people", () => {
+    expect(classify("anna@example.test", none)).toBe("people");
+    // Auto-Submitted: no is a person, as is a header left empty
+    expect(classify("anna@example.test", with_({ autoSubmitted: "no" }))).toBe("people");
+    expect(classify("anna@example.test", with_({ listId: "  " }))).toBe("people");
+    expect(classify("anna@example.test", with_({ precedence: "first-class" }))).toBe("people");
+    // a name that only starts like a no-reply word is a person
+    expect(classify("notifyme.anna@example.test", none)).toBe("people");
+    expect(isNoReply("not an address")).toBe(false);
+  });
+
+  it("machines are notifications", () => {
+    for (const auto of ["auto-generated", "auto-replied", 'Auto-Notified; owner-email="x@y"']) expect(classify("anna@example.test", with_({ autoSubmitted: auto }))).toBe("notification");
+    for (const a of ["noreply@shop.test", "no-reply@github.test", "DoNotReply@bank.test", "do-not-reply@x.test", "notifications@github.test",
+      "notification@x.test", "MAILER-DAEMON@mx.test", "postmaster@x.test", "noreply+abc@x.test", "noreply-billing@x.test"]) expect(classify(a, none)).toBe("notification");
+    // a notification wins over the list headers it often carries too
+    expect(classify("noreply@shop.test", with_({ listUnsubscribe: "<https://x.test/u>" }))).toBe("notification");
+  });
+
+  it("lists and bulk mail are newsletters", () => {
+    expect(classify("news@shop.test", with_({ listUnsubscribe: "<mailto:u@shop.test>" }))).toBe("newsletter");
+    expect(classify("anna@example.test", with_({ listId: "Users <users.list.test>" }))).toBe("newsletter");
+    for (const p of ["bulk", "List", " junk "]) expect(classify("news@shop.test", with_({ precedence: p }))).toBe("newsletter");
+  });
+
+  it("reads the signals from the header block, and whether there is a way to unsubscribe", () => {
+    const s = signalsOf("From: News <news@shop.test>\r\nList-Unsubscribe: <https://shop.test/u?x=1>,\r\n <mailto:u@shop.test>\r\nPrecedence: bulk\r\n\r\n");
+    expect(s).toEqual({ listId: null, listUnsubscribe: "<https://shop.test/u?x=1>, <mailto:u@shop.test>", precedence: "bulk", autoSubmitted: null });
+    expect(offersUnsubscribe(s.listUnsubscribe)).toBe(true);
+    expect(offersUnsubscribe("<mailto:u@shop.test>")).toBe(true);
+    expect(offersUnsubscribe("<javascript:alert(1)>")).toBe(false);
+    expect(offersUnsubscribe(null)).toBe(false);
+  });
+});
+
+describe("the Screener (screener.ts)", async () => {
+  const { addRefusal, addressOf, parseTab, removeRefusal, ruleId, tabSql } = await import("../src/screener.ts");
+  const { buildScript, configSchema, readConfig } = await import("../src/sieve/script.ts");
+
+  it("keeps decisions by address, in lower case", () => {
+    expect(addressOf(" Ann@B.test ")).toBe("ann@b.test");
+    for (const bad of ["nobody", "@b.test", "a@", "a@b@c.test", "a b@c.test"]) expect(addressOf(bad)).toBeNull();
+    expect(parseTab("screener")).toBe("screener");
+    expect(parseTab("all")).toBeNull();
+  });
+
+  it("a VIP's mail is always Important, and the other tabs leave it out", () => {
+    for (const tab of ["newsletters", "notifications"] as const) expect(tabSql("m", tab, "$2")).toContain("and not (lower(m.from_addr) in (select address from vips where owner = $2))");
+    expect(tabSql("m", "important", "$2").startsWith("((lower(m.from_addr) in (select address from vips")).toBe(true);
+    // the Screener: from a person, unknown, undecided, not a VIP, its sender confirmed
+    const s = tabSql("m", "screener", "$2");
+    expect(s).toContain("m.category = 'people' and not m.unverified");
+  });
+
+  it("a No is one filter rule, first, testing the sender's address exactly", () => {
+    const cfg = configSchema.parse({ rules: [{ id: "r1", name: "Lists", conditions: [{ field: "list-id", op: "contains", value: "dev" }], actions: [{ type: "move", value: "Lists" }] }] });
+    expect(addRefusal(cfg, "spam@y.test", "Junk")).toBe(true);
+    expect(addRefusal(cfg, "spam@y.test", "Junk")).toBe(false);
+    expect(cfg.rules[0]).toMatchObject({ id: ruleId("spam@y.test"), name: "Screener: spam@y.test", conditions: [{ field: "from", op: "address-is", value: "spam@y.test" }] });
+    expect(ruleId("spam@y.test")).toBe(ruleId("spam@y.test"));
+    expect(ruleId("spam@y.test").length).toBeLessThanOrEqual(40);
+    const text = buildScript(cfg, []);
+    // the address exactly: "jumbo@y.test" or "spam@y.test.evil" is not the sender said No to
+    expect(text).toContain('if address :is :all "from" "spam@y.test" {');
+    expect(text).toContain('fileinto :create "Junk";');
+    expect(text).not.toContain('header :contains "from" "spam@y.test"');
+    const back = readConfig(text)!;
+    expect(back).toEqual(configSchema.parse(cfg));
+    // a filter of your own that tests the same address is not the Screener's
+    back.rules.push({ id: "r2", name: "Bo", enabled: true, match: "all", conditions: [{ field: "from", op: "address-is", value: "spam@y.test" }], actions: [{ type: "star", value: "" }] });
+    expect(removeRefusal(back, "spam@y.test")).toBe(true);
+    expect(removeRefusal(back, "spam@y.test")).toBe(false);
+    expect(back.rules.map((r) => r.id)).toEqual(["r1", "r2"]);
+  });
+});

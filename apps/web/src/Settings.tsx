@@ -20,6 +20,8 @@ import { EmptyState, useDialog } from "./ui.tsx";
 import { Field, confirmDiscard, useRun, useSavedPref } from "./settingsKit.tsx";
 import { LIST_LAYOUTS, LayoutIcon, READING_PANES } from "./listLayout.tsx";
 import { addVips, removeVips, useVips } from "./vips.tsx";
+import { DECISION_LABELS, listDecisions, undecide, useSplitInbox, type DecisionRow } from "./screener.ts";
+import { fmtShortDate } from "./format.ts";
 import { DEFAULT_COLS, SHOW_FIELDS, parseCols, parseShow, stringifyCols } from "./listColumns.ts";
 
 export type AccountTab = "account" | "senders" | "filters" | "labels" | "encryption" | "search";
@@ -27,7 +29,7 @@ type PrefPage = "reading" | "writing" | "privacy" | "look";
 export type SettingsPage = { kind: PrefPage } | { kind: "nextcloud" } | { kind: "dav" } | { kind: "add" } | { kind: "account"; id: string; tab: AccountTab };
 
 const PREFS: { id: PrefPage; label: string; blurb: string }[] = [
-  { id: "reading", label: "Reading", blurb: "How messages are listed and what happens when a sender asks for a read receipt." },
+  { id: "reading", label: "Reading", blurb: "How messages are listed, the split inbox, and what happens when a sender asks for a read receipt." },
   { id: "writing", label: "Writing", blurb: "Sending, read receipts you ask for, templates and signatures." },
   { id: "privacy", label: "Notifications and privacy", blurb: "New-mail notifications, your VIPs, what this browser keeps, and whose images load by themselves." },
   { id: "look", label: "Appearance and keyboard", blurb: "Theme, message list, dates and times, and keyboard shortcuts." },
@@ -195,6 +197,45 @@ function Vips() {
   );
 }
 
+/**
+ * The split inbox: the Inbox as tabs by the kind of mail, with a Screener for first-time senders. While it is on, the
+ * Screener's decisions are listed, and each can be forgotten (the sender waits in the Screener again).
+ */
+function SplitInboxSetting() {
+  const [split, setSplit] = useSplitInbox();
+  const { run, busy, note } = useRun();
+  const [decisions, setDecisions] = useState<DecisionRow[] | null>(null);
+  const [want, setWant] = useState<boolean | null>(null); // (shown at once, while the server saves it)
+  const reload = () => listDecisions().then(setDecisions).catch(() => setDecisions([]));
+  useEffect(() => { if (split) reload(); else setDecisions(null); }, [split]);
+  return (
+    <>
+      <label className="check-row">
+        <input type="checkbox" checked={want ?? split} disabled={busy} onChange={(e) => { const on = e.target.checked; setWant(on); run(() => setSplit(on), "Saved").finally(() => setWant(null)); }} />
+        <span><b>Split inbox: Important, Newsletters, Notifications, Screener</b>
+          <span className="field-hint">The Inbox shows tabs by the kind of mail. People writing to you for the first time wait in the Screener until you let them in.</span></span>
+      </label>
+      {split && decisions && decisions.length > 0 && (
+        <Field group label="Screener decisions" hint="Forget a decision and the sender waits in the Screener again. Mail already moved to Junk stays there.">
+          <div className="list">
+            {decisions.map((d) => (
+              <div key={d.address} className="list-row">
+                <div className="list-row-main">
+                  <div className="list-row-title"><b>{d.address}</b> <span className="hint">{DECISION_LABELS[d.decision]} · {fmtShortDate(new Date(d.decidedAt))}</span></div>
+                  <div className="row list-row-actions">
+                    <button className="btn sm" disabled={busy} aria-label={`Forget the decision about ${d.address}`} onClick={() => run(async () => { await undecide(d.address); await reload(); }, "Saved")}>Forget</button>
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </Field>
+      )}
+      {note}
+    </>
+  );
+}
+
 function Reading() {
   const [threads, setThreads] = useSavedPref("threads");
   const [smartStarred, setSmartStarred] = useSavedPref("smartStarred");
@@ -207,6 +248,7 @@ function Reading() {
           <input type="checkbox" checked={threads} onChange={(e) => setThreads(e.target.checked)} />
           <span><b>Group messages into conversations</b><span className="field-hint">Replies are shown together as one row. You can switch this from the list header too.</span></span>
         </label>
+        <SplitInboxSetting />
         <ReadReceipts />
       </section>
       <section className="card">

@@ -15,6 +15,9 @@ interface State { available: boolean; error?: string; connection: { host: string
 
 const FIELDS: [string, string][] = [["from", "From"], ["to", "To"], ["cc", "Cc"], ["subject", "Subject"], ["list-id", "Mailing list"], ["size", "Size"]];
 const OPS: [string, string][] = [["contains", "contains"], ["is", "is exactly"], ["not-contains", "does not contain"], ["starts-with", "starts with"], ["ends-with", "ends with"]];
+/** On an address field: the address exactly, as the Screener's rules test it (not a header that merely contains it). */
+const ADDRESS_FIELDS = ["from", "to", "cc"];
+const opsFor = (field: string) => (ADDRESS_FIELDS.includes(field) ? [...OPS, ["address-is", "is the address"] as [string, string]] : OPS);
 const ACTS: [string, string][] = [["move", "Move to folder"], ["read", "Mark as read"], ["star", "Star it"], ["label", "Add label"], ["forward", "Send a copy to"], ["discard", "Delete it"], ["stop", "Stop here"]];
 const newRule = (): Rule => ({ id: Math.random().toString(36).slice(2, 10), name: "", enabled: true, match: "all", conditions: [{ field: "from", op: "contains", value: "" }], actions: [{ type: "move", value: "" }] });
 const json = (x: unknown) => JSON.stringify(x);
@@ -145,8 +148,8 @@ export function FilterSettings({ account }: { account: AccountSummary }) {
               <select aria-label="Match" value={r.match} onChange={(e) => setRule(i, { ...r, match: e.target.value as "all" | "any" })}><option value="all">all of these</option><option value="any">any of these</option></select><span>match:</span></div>
             {r.conditions.map((c, k) => (
               <div className="row" key={k}>
-                <select aria-label="Field" value={c.field} onChange={(e) => setRule(i, { ...r, conditions: r.conditions.map((x, j) => (j === k ? { ...x, field: e.target.value, op: e.target.value === "size" ? "over" : x.op === "over" ? "contains" : x.op } : x)) })}>{FIELDS.map(([a, b]) => <option key={a} value={a}>{b}</option>)}</select>
-                {c.field === "size" ? <span>is over</span> : <select aria-label="Test" value={c.op} onChange={(e) => setRule(i, { ...r, conditions: r.conditions.map((x, j) => (j === k ? { ...x, op: e.target.value } : x)) })}>{OPS.map(([a, b]) => <option key={a} value={a}>{b}</option>)}</select>}
+                <select aria-label="Field" value={c.field} onChange={(e) => setRule(i, { ...r, conditions: r.conditions.map((x, j) => (j === k ? { ...x, field: e.target.value, op: e.target.value === "size" ? "over" : x.op === "over" || (x.op === "address-is" && !ADDRESS_FIELDS.includes(e.target.value)) ? "contains" : x.op } : x)) })}>{FIELDS.map(([a, b]) => <option key={a} value={a}>{b}</option>)}</select>
+                {c.field === "size" ? <span>is over</span> : <select aria-label="Test" value={c.op} onChange={(e) => setRule(i, { ...r, conditions: r.conditions.map((x, j) => (j === k ? { ...x, op: e.target.value } : x)) })}>{opsFor(c.field).map(([a, b]) => <option key={a} value={a}>{b}</option>)}</select>}
                 <input className="grow" aria-label="Value" placeholder={c.field === "size" ? "MB" : "text"} value={c.value} onChange={(e) => setRule(i, { ...r, conditions: r.conditions.map((x, j) => (j === k ? { ...x, value: e.target.value } : x)) })} />
                 {c.field === "size" && <span>MB</span>}
                 {r.conditions.length > 1 && <IconButton icon="x" label="Remove condition" size={14} onClick={() => setRule(i, { ...r, conditions: r.conditions.filter((_, j) => j !== k) })} />}
