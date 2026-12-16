@@ -79,18 +79,24 @@ async function snapshot() {
     const folders = await api<any[]>(`/accounts/${a.id}/folders`);
     const inbox = folders.find((f) => f.specialUse === "\\Inbox");
     const msgs = (await api<{ items: any[] }>(`/folders/${inbox.id}/messages?threads=0&limit=100`)).items;
+    const archive = folders.find((f) => f.specialUse === "\\Archive");
+    const archived = archive ? (await api<{ items: any[] }>(`/folders/${archive.id}/messages?threads=0&limit=100`)).items : [];
     out[a.email] = {
       folders: folders.map((f) => f.path).sort(),
       inbox: msgs.map((m) => `${m.subject}|${m.seen ? "read" : "unread"}|${m.flagged ? "starred" : ""}|${(m.labels ?? []).join(",")}`).sort(),
       identities: (await api<any[]>(`/accounts/${a.id}/identities`)).map((i) => `${i.name} <${i.email}>`).sort(),
       labels: (await api<any[]>(`/accounts/${a.id}/labels`)).map((l) => l.name).sort(),
       savedSearches: (await api<any[]>(`/accounts/${a.id}/saved-searches`)).map((s) => `${s.name}: ${s.query}`).sort(),
+      muted: archived.filter((m) => m.muted).map((m) => m.subject).sort(),
       syncWindow: (await api<any>(`/accounts/${a.id}/sync-window`)).months,
     };
   }
   out.templates = (await api<any[]>("/templates")).map((t) => t.name).sort();
   out.imageSenders = (await api<any>("/image-senders")).senders ?? (await api<any>("/image-senders"));
   out.outbox = (await api<any[]>("/outbox")).map((o) => o.subject).sort();
+  // VIPs and follow-up reminders came in 0.13: an older version has neither (a 404 reads as none)
+  out.vips = await api<any>("/vips").then((v) => v.vips.map((x: any) => `${x.name} <${x.address}>`).sort(), () => []);
+  out.followUps = await api<any[]>("/follow-ups").then((l) => l.map((f) => `${f.subject}|${f.due}`).sort(), () => []);
   const servers = (await signed<any>("GET", "/api/internal/mail-servers")).admin;
   out.mailServers = { allowCustom: servers.allowCustom, servers: servers.servers.map((x: any) => `${x.name}: ${x.imap.host}:${x.imap.port} ${x.smtp.host}:${x.smtp.port} ${x.domains.join(",")}`).sort() };
   const prefs = await api<any>("/prefs");
@@ -107,6 +113,7 @@ async function main() {
   await freshDatabase();
   await resetMailbox(U);
   const base = new Date("2026-11-01T09:00:00Z").getTime();
+  await deliver(U, "Sent", { subject: "Waiting across the upgrade", from: U, to: "friend@example.org", messageId: "<upgrade-wait@example.test>", text: "Any news?", date: new Date(base), seen: true });
   await deliver(U, "INBOX", Array.from({ length: 6 }, (_, i) => ({ subject: `Before the upgrade ${i + 1}`, from: `Sender ${i} <s${i}@example.org>`, text: `Message ${i + 1}`, date: new Date(base + i * 3_600_000), seen: i % 2 === 0, flagged: i === 1 })));
 
   // ---- the old version builds up data ----
@@ -135,6 +142,17 @@ async function main() {
   await signed("POST", "/api/internal/mail-servers", { uid: "admin", config: { allowCustom: false, servers: [
     { id: "srv-corp", name: "Company mail", domains: ["example.com"], username: "email", imap: { host: "imap.example.com", port: 993, security: "tls" }, smtp: { host: "smtp.example.com", port: 465, security: "tls" } },
   ] } });
+  // a VIP, a muted conversation (muting archives it) and a follow-up reminder
+  await api("/vips", { body: { addresses: ["s0@example.org"], name: "Sender 0" } }).catch(() => log("(VIPs are not available in the old version)"));
+  const muteMe = (await api<{ items: any[] }>(`/folders/${inbox.id}/messages?threads=0`)).items.find((m) => m.subject === "Before the upgrade 5");
+  await api("/threads/mute", { body: { messageIds: [muteMe.id], muted: true } }).catch(() => log("(muting is not available in the old version)"));
+  const sentBox = (await api<any[]>(`/accounts/${acct.id}/folders`)).find((f) => f.specialUse === "\\Sent");
+  if (sentBox) {
+    await api(`/folders/${sentBox.id}/sync`, { method: "POST" });
+    await waitFor(async () => (await api<{ items: any[] }>(`/folders/${sentBox.id}/messages?threads=0`)).items.length > 0, { timeout: 60_000, what: "Sent to mirror under the old version" });
+    const waiting = (await api<{ items: any[] }>(`/folders/${sentBox.id}/messages?threads=0`)).items[0];
+    await api("/follow-ups", { body: { messageId: waiting.id, due: new Date(Date.now() + 30 * 86_400_000).toISOString() } }).catch(() => log("(follow-up reminders are not available in the old version)"));
+  }
   await api(`/accounts/${acct.id}/send`, { body: { to: ["friend@example.org"], subject: "Scheduled across the upgrade", text: "Sent later.", sendAt: new Date(Date.now() + 30 * 86_400_000).toISOString() } });
   const before = await snapshot();
   log("data before:", JSON.stringify(before));

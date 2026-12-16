@@ -1771,3 +1771,52 @@ describe("the message list's columns and date headings (apps/web/src/listColumns
     expect(dateGroup("not a date", now)).toEqual({ kind: "none" });
   });
 });
+
+describe("follow-up reminders, VIPs and the smart folders (followups.ts, vips.ts, unified.ts)", async () => {
+  const { messageIdOf, withDate, keyOf } = await import("../src/followups.ts");
+  const { vipAddress } = await import("../src/vips.ts");
+  const { parseScope } = await import("../src/unified.ts");
+  const raw = (head: string, body = "Hello\r\n") => Buffer.from(`${head.replace(/\n/g, "\r\n")}\r\n\r\n${body}`, "latin1");
+
+  it("finds a message's Message-ID, also folded onto a second line, and only in the header", () => {
+    expect(messageIdOf(raw("From: a@x.test\nMessage-ID: <abc@x.test>\nSubject: Hi"))).toBe("<abc@x.test>");
+    expect(messageIdOf(raw("Message-Id:\n <folded@x.test>\nSubject: Hi"))).toBe("<folded@x.test>");
+    expect(messageIdOf(raw("Subject: Hi", "Message-ID: <in-the-body@x.test>\r\n"))).toBe("");
+    expect(keyOf(" <ABC@X.test> ")).toBe("<abc@x.test>");
+  });
+
+  it("dates a copy anew: replaces the Date header (with its folded lines), or adds one", () => {
+    const at = new Date(Date.UTC(2026, 11, 16, 8, 30, 5));
+    const out = withDate(raw("From: a@x.test\nDate: Mon, 1 Jun 2026\n 09:00:00 +0200\nSubject: Hi", "Date: in the body stays\r\n"), at).toString("latin1");
+    expect(out).toBe("From: a@x.test\r\nDate: Wed, 16 Dec 2026 08:30:05 +0000\r\nSubject: Hi\r\n\r\nDate: in the body stays\r\n");
+    expect(withDate(raw("Subject: Hi"), at).toString("latin1").startsWith("Date: Wed, 16 Dec 2026 08:30:05 +0000\r\nSubject: Hi\r\n\r\n")).toBe(true);
+    // bytes that are not text pass through unchanged
+    const bin = Buffer.concat([Buffer.from("Subject: x\r\n\r\n"), Buffer.from([0xff, 0xfe, 0x00, 0xe5])]);
+    expect(withDate(bin, at).subarray(-4)).toEqual(Buffer.from([0xff, 0xfe, 0x00, 0xe5]));
+  });
+
+  it("keeps a VIP by address in lower case, and refuses what is not an address", () => {
+    expect(vipAddress("  Boss@Example.COM ")).toBe("boss@example.com");
+    for (const bad of ["", "boss", "boss@", "@example.com", "Boss <boss@example.com>", "a b@example.com"]) expect(vipAddress(bad)).toBeNull();
+  });
+
+  it("knows the lists across accounts", () => {
+    expect(parseScope(undefined)).toBe("inbox");
+    expect(parseScope("starred")).toBe("starred");
+    expect(parseScope("unread")).toBe("unread");
+    expect(parseScope("drafts")).toBeNull();
+  });
+});
+
+describe("follow-up times in the composer (apps/web/src/followUps.ts)", async () => {
+  const { followUpDue, FOLLOW_UP_LABELS } = await import("../../web/src/followUps.ts");
+
+  it("counts days from when the message goes, at 08:00; a set time stays as it is", () => {
+    const sendAt = new Date(2026, 11, 16, 15, 20);
+    expect(followUpDue("1d", sendAt)).toEqual(new Date(2026, 11, 17, 8, 0));
+    expect(followUpDue("3d", sendAt)).toEqual(new Date(2026, 11, 19, 8, 0));
+    expect(followUpDue("7d", sendAt)).toEqual(new Date(2026, 11, 23, 8, 0));
+    expect(followUpDue("2027-01-04T10:00:00.000Z", sendAt).toISOString()).toBe("2027-01-04T10:00:00.000Z");
+    expect(Object.values(FOLLOW_UP_LABELS)).toEqual(["Tomorrow", "In 3 days", "Next week"]);
+  });
+});

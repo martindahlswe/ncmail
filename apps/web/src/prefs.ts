@@ -17,6 +17,8 @@ const DEFAULTS = {
   listColumns: "", listShow: "",
   /** Where an opened message is shown: beside the list, under it, or over it (Back or Esc returns to the list). */
   readingPane: "right" as ReadingPane,
+  /** The smart folders Starred and Unread in the sidebar (every account's starred or unread mail). */
+  smartStarred: true, smartUnread: true,
   undoSend: 10, threads: true, persist: true, confirmDelete: false, readReceipt: false, theme: "auto" as ThemeId, dateStyle: "auto" as "auto" | "24h" | "12h" };
 export type Prefs = typeof DEFAULTS;
 

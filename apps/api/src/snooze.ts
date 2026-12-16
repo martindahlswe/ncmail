@@ -3,6 +3,7 @@ import { loadAccount } from "./accounts.ts";
 import { withDeadline, withImap } from "./mail.ts";
 import { syncFolder } from "./sync.ts";
 import { publish } from "./events.ts";
+import { wakeFollowUps } from "./followups.ts";
 
 /**
  * Snoozing moves a message to a "Snoozed" folder (on the mail server, so every client sees it there) and records when to bring it back.
@@ -56,6 +57,7 @@ export async function wakeDue(log: Log) {
 
 export function startSnooze(log: Log) {
   let busy = false;
-  const tick = () => { if (busy) return; busy = true; wakeDue(log).catch((e) => log.warn(e)).finally(() => { busy = false; }); };
+  // (follow-up reminders that came due go back to the Inbox on the same beat: followups.ts)
+  const tick = () => { if (busy) return; busy = true; wakeDue(log).catch((e) => log.warn(e)).then(() => wakeFollowUps(log)).catch((e) => log.warn(e)).finally(() => { busy = false; }); };
   setInterval(tick, Number(process.env.NCMAIL_SNOOZE_TICK_MS ?? 20_000)).unref();
 }

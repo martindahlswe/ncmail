@@ -5,6 +5,8 @@ import { isConnectionLost, reconnectDelay, withDeadline, withImap, withImapRetry
 import { describeImapError } from "./imapError.ts";
 import { publish } from "./events.ts";
 import { assignThreads } from "./threads.ts";
+import { muteNewMail } from "./mute.ts";
+import { followUpsAfterNewMail } from "./followups.ts";
 import { forgetIndexCounts, kickIndexer } from "./bodyindex.ts";
 import { prefetchRecentBodies } from "./bodies.ts";
 import { recordContacts } from "./contacts.ts";
@@ -402,6 +404,15 @@ async function syncFolderWith(client: ImapFlow, f: FolderRow) {
     // New mail for Nextcloud's notifications: only what arrived in an inbox that was synced before (never a first sync or
     // older mail loaded on demand), still unread, and recent.
     if (inserted > 0 && f.special_use === "\\Inbox" && f.uidnext && hadMessages) await recordArrivals(f.id, maxUid);
+    // New mail may answer a sent message waiting for a reply (followups.ts), or belong to a muted conversation (mute.ts):
+    // looked at once this sync has let go of the folder (muting moves mail, on a connection of its own)
+    if (inserted > 0) {
+      const after = maxUid, inbox = f.special_use === "\\Inbox" && hadMessages, accountId = f.account_id!;
+      setImmediate(() => {
+        followUpsAfterNewMail(accountId).catch((e) => console.warn(`sync: follow-up reminders: ${e?.message ?? e}`));
+        if (inbox) muteNewMail(f.id, after).catch((e) => console.warn(`sync: muted conversations: ${e?.message ?? e}`));
+      });
+    }
     // The unread count is the mirror's. Counted again when this sync changed the mirror, and always while older mail is left
     // on the server: the folder-list sync puts the server's count (which includes that mail) there in between.
     // (and whether anything the folder list shows moved: counts, the sync position, an error that is now gone)

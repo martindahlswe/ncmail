@@ -311,6 +311,11 @@ html:root .settings-panel input[type="checkbox"]:disabled { opacity: .5; cursor:
 .msg-size { color: var(--c-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
 .msg-from .unverified-tag { flex: none; padding: 0 5px; border-radius: 4px; font-size: 10.5px; font-weight: 500; line-height: 16px;
   color: var(--c-warning); border: 1px solid color-mix(in srgb, var(--c-warning) 50%, var(--c-bg)); }
+/* mail from one of your VIPs (vips.tsx), in the list and the reader */
+.vip-tag { flex: none; display: inline-block; padding: 0 5px; border-radius: 4px; font-size: 10.5px; font-weight: 600; line-height: 16px; vertical-align: 1px;
+  color: color-mix(in srgb, var(--c-primary) 75%, var(--c-text)); background: var(--c-accent-soft); }
+/* a muted conversation (mute.ts): its new mail skips the Inbox */
+.muted-on { flex: none; color: var(--c-muted); }
 .list-group { position: absolute; top: 0; left: 0; width: 100%; box-sizing: border-box; display: flex; align-items: center; padding: 0 14px; background: var(--c-surface);
   border-bottom: 1px solid var(--c-border); font-size: 11.5px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--c-muted); }
 /* Compact: one line, the same parts laid out in a row */

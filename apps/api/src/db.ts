@@ -459,4 +459,42 @@ const SCHEMA = `
     -- the start of a message's text for the list's With preview layout, sealed like cached bodies (crypto.ts, purpose
     -- "preview", bound to the message): written by the body index, or when a message whose text is indexed is opened
     alter table message_text add column if not exists preview_sealed bytea;
+
+    -- VIPs: the people whose mail matters most, per person, by address (lower case) and the same for every account. Their
+    -- mail has a smart folder of its own (unified.ts), found through the index of senders below.
+    create table if not exists vips (
+      owner text not null,
+      address text not null,
+      name text not null default '',
+      created_at timestamptz not null default now(),
+      primary key (owner, address)
+    );
+    create index if not exists messages_from_lower on messages (lower(from_addr));
+    -- muted conversations (mute.ts): every thread key (thread_keys.msgid) of the conversation when it was muted, so the mute
+    -- holds when conversations merge or are numbered anew; new mail in it dated after muted_at skips the Inbox
+    create table if not exists muted_keys (
+      account_id uuid not null references accounts(id) on delete cascade,
+      msgid text not null,
+      muted_at timestamptz not null default now(),
+      primary key (account_id, msgid)
+    );
+    -- "Remind me if no reply" (followups.ts): a message you sent (its Message-ID, as thread keys have it), brought back to
+    -- the Inbox at due unless someone answered first
+    create table if not exists follow_ups (
+      id bigserial primary key,
+      account_id uuid not null references accounts(id) on delete cascade,
+      msgid text not null,
+      subject text not null default '',
+      to_addrs jsonb not null default '[]',
+      sent_at timestamptz not null,
+      due timestamptz not null,
+      attempts int not null default 0,
+      created_at timestamptz not null default now(),
+      unique (account_id, msgid)
+    );
+    create index if not exists follow_ups_due on follow_ups (due);
+    -- a queued message that asked for a reminder: when, its Message-ID and who it went to (To and Cc), for when it has gone
+    alter table outbox add column if not exists follow_up_at timestamptz;
+    alter table outbox add column if not exists message_id text;
+    alter table outbox add column if not exists follow_up_to jsonb;
   `;

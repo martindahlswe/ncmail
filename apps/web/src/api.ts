@@ -40,6 +40,8 @@ export interface MessageItem {
   preview?: string;
   /** The receiving mail server could not confirm the sender: anyone can write a From address (only sent when true) */
   unverified?: boolean;
+  /** Its conversation is muted: new mail in it skips the Inbox (only sent when true) */
+  muted?: boolean;
   /** Conversation mode only */
   threadId?: string | null; count?: number; unseenCount?: number; names?: string[];
   /** Search results only */
@@ -157,6 +159,15 @@ export function uploadFile(file: File, onProgress: (fraction: number) => void): 
 export type BulkAction = "read" | "unread" | "star" | "unstar" | "move" | "copy" | "delete" | "spam" | "notspam" | "snooze" | "label" | "unlabel";
 export const bulk = (body: Record<string, unknown>) =>
   api<{ affected: number; undo: string | null }>("/messages/bulk", { method: "POST", body: JSON.stringify(body) });
+/** Mute (or unmute) the conversations of these messages; muting archives them. `undo` moves them back (with undoMove). */
+export interface Muted { muted: boolean; accountId: string | null; threadIds: string[]; threads: number; archived: number; undo: string | null }
+export const muteThreads = (messageIds: string[], muted: boolean) =>
+  api<Muted>("/threads/mute", { method: "POST", body: JSON.stringify({ messageIds, muted }) });
+/** Undoes a mute (or an unmute): the same conversations, wherever their messages are now, then the move to Archive. */
+export async function undoMute(m: Muted) {
+  if (m.accountId && m.threadIds.length) await api("/threads/mute", { method: "POST", body: JSON.stringify({ accountId: m.accountId, threads: m.threadIds, muted: !m.muted }) });
+  if (m.undo) await undoMove(m.undo);
+}
 export const undoMove = (token: string) => api<{ restored: number }>(`/undo/${token}`, { method: "POST" });
 
 export const isEmail = (s: string) => /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(s);

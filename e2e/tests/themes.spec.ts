@@ -26,7 +26,12 @@ const name = (l: Look) => `${l.theme}${l.dark ? "-dark" : ""}`;
 async function open(page: Page, look: Look) {
   await page.clock.setFixedTime(new Date("2026-11-20T15:00:00Z")); // the seeded mail is from that morning
   await page.emulateMedia({ colorScheme: look.dark ? "dark" : "light" });
-  await page.addInitScript((theme) => { localStorage.setItem("ncmail.pref.theme", theme); }, look.theme);
+  await page.addInitScript((theme) => {
+    localStorage.setItem("ncmail.pref.theme", theme);
+    // the pictures predate the Starred and Unread smart folders in the sidebar
+    localStorage.setItem("ncmail.pref.smartStarred", "0");
+    localStorage.setItem("ncmail.pref.smartUnread", "0");
+  }, look.theme);
   await page.goto("/");
   await page.getByRole("region", { name: "Messages" }).getByText("Holiday plans", { exact: true }).click();
   await expect(page.frameLocator('iframe[title="Message"]').getByText("last week of December")).toBeVisible();

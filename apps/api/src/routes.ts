@@ -31,6 +31,8 @@ import { unsubscribeOffer } from "./listunsub.ts";
 import { receiptFor } from "./receipts.ts";
 import { imagesTrustable } from "./imagesenders.ts";
 import { mayHoldInvite } from "./calendar/parts.ts";
+import { markMuted } from "./mute.ts";
+import { messageIdOf, rememberFollowUp } from "./followups.ts";
 
 /** Opening a folder synced less than this long ago does not sync it again. */
 const FRESH_SECONDS = Number(process.env.NCMAIL_FOLDER_FRESH_SECONDS) || 20;
@@ -54,6 +56,8 @@ export const listItem = (r: any) => ({
   answered: r.flags.includes("\\Answered"), hasAttachments: r.has_attachments, size: r.size,
   // the receiving server could not confirm the sender (sync.ts: judgeSenders); only sent when true
   ...(r.unverified ? { unverified: true } : {}),
+  // its conversation is muted (mute.ts: markMuted); only sent when true
+  ...(r.muted ? { muted: true } : {}),
 });
 
 export async function mailRoutes(app: FastifyInstance) {
@@ -174,7 +178,7 @@ export async function mailRoutes(app: FastifyInstance) {
       const dir = sort.dir;
       const { rows } = await pool.query(
         `select ${LIST_COLS}, ${sort.key} as sk from messages m where ${where} order by ${sort.key} ${dir}, m.id ${dir} limit $${args.length}`, args);
-      const page = rows.slice(0, limit);
+      const page = await markMuted(rows.slice(0, limit));
       let items: any[] = page.map(listItem);
 
       if (threaded && page.length) {
@@ -213,6 +217,7 @@ export async function mailRoutes(app: FastifyInstance) {
       `select ${LIST_COLS}, f.id as fid, f.name as fname from messages m join folders f on f.id = m.folder_id
        where m.thread_id = $1 and f.account_id = (select account_id from folders where id = $2) and ${hiddenFolders} and ${READABLE_SQL}
        order by m.date asc, m.id asc`, [req.params.threadId, req.query.folderId, req.query.folderId]);
+    await markMuted(rows);
     return rows.map((r) => ({ ...listItem(r), folderId: String(r.fid), folderName: r.fname }));
   });
 
@@ -478,23 +483,27 @@ export async function mailRoutes(app: FastifyInstance) {
     sendAt: z.string().datetime().optional(),
     /** Sign and/or encrypt with a PGP key or S/MIME certificate. */
     security: z.object({ sign: z.boolean(), encrypt: z.boolean(), protocol: z.enum(["pgp", "smime"]) }).optional(),
+    /** "Remind me if no reply": when the message comes back to the Inbox if nobody has answered (followups.ts). */
+    followUpAt: z.string().datetime().optional(),
   });
   app.post<{ Params: { id: string } }>("/api/accounts/:id/send", async (req) => {
     const input = sendSchema.parse(req.body);
     const cfg = await loadAccount(req.params.id, req.owner);
     const from = await resolveIdentity(cfg.id, input.identityId);
     const prepared = await prepareMail(cfg, from, input);
+    const followUp = input.followUpAt ? { at: new Date(input.followUpAt), messageId: messageIdOf(prepared.raw), to: [...input.to, ...input.cc] } : undefined;
     if (input.sendAt) {
       const at = new Date(input.sendAt);
       if (at.getTime() > Date.now() + 366 * 86400_000) throw Object.assign(new Error("Send later can be at most a year ahead"), { statusCode: 400 });
-      const q = await queueOutbox({ accountId: cfg.id, prepared, subject: input.subject, delaySeconds: 0, sendAt: at.getTime() < Date.now() ? new Date() : at, draftUid: input.draftUid });
+      const q = await queueOutbox({ accountId: cfg.id, prepared, subject: input.subject, delaySeconds: 0, sendAt: at.getTime() < Date.now() ? new Date() : at, draftUid: input.draftUid, followUp });
       return { ok: true, queued: true, outboxId: q.id, sendAt: q.sendAt, scheduled: at.getTime() > Date.now() + 120_000 };
     }
     if (input.delaySeconds > 0) {
-      const q = await queueOutbox({ accountId: cfg.id, prepared, subject: input.subject, delaySeconds: input.delaySeconds, draftUid: input.draftUid });
+      const q = await queueOutbox({ accountId: cfg.id, prepared, subject: input.subject, delaySeconds: input.delaySeconds, draftUid: input.draftUid, followUp });
       return { ok: true, queued: true, outboxId: q.id, sendAt: q.sendAt };
     }
     await deliverPrepared(cfg, prepared);
+    if (followUp) await rememberFollowUp({ accountId: cfg.id, messageId: followUp.messageId, subject: input.subject, to: followUp.to, sentAt: new Date(), due: followUp.at }, app.log);
     if (input.draftUid) await deleteDraft(cfg.id, input.draftUid).catch((e) => app.log.warn(e, "could not remove sent draft"));
     return { ok: true };
   });

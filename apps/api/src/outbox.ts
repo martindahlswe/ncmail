@@ -5,6 +5,7 @@ import { loadAccount } from "./accounts.ts";
 import { deliverPrepared, type Prepared } from "./send.ts";
 import { deleteDraft } from "./drafts.ts";
 import { publish } from "./events.ts";
+import { rememberFollowUp } from "./followups.ts";
 
 /**
  * Messages are queued for a few seconds before they are sent, which is what makes "Undo send" possible, and safe:
@@ -28,7 +29,9 @@ const MAYBE_SENT = "It may have been delivered: check Sent before sending it aga
 export const sealOutgoing = (raw: Buffer, accountId: string) => seal("outbox", raw, accountId);
 export const openOutgoing = (raw: Buffer, accountId: string) => (isSealed(raw) ? unseal("outbox", raw, accountId) : raw);
 
-export async function queueOutbox(o: { accountId: string; prepared: Prepared; subject: string; delaySeconds: number; sendAt?: Date; draftUid?: number }) {
+export async function queueOutbox(o: { accountId: string; prepared: Prepared; subject: string; delaySeconds: number; sendAt?: Date; draftUid?: number;
+  /** "Remind me if no reply": remembered once the message has gone (followups.ts) */
+  followUp?: { at: Date; messageId: string; to: string[] } }) {
   const client = await pool.connect();
   try {
     await client.query("begin");
@@ -40,10 +43,11 @@ export async function queueOutbox(o: { accountId: string; prepared: Prepared; su
       "select count(*)::int as n from outbox o join accounts a on a.id = o.account_id where a.owner = $1 and o.status in ('pending','sending')", [owner]);
     if (q.n >= MAX_QUEUED()) throw Object.assign(new Error(`At most ${MAX_QUEUED()} messages can wait to be sent. Wait for some to go out, or cancel some first.`), { statusCode: 429 });
     const { rows: [r] } = await client.query(
-      `insert into outbox (account_id, from_addr, to_addrs, subject, raw, send_at, draft_uid, copies)
-       values ($1, $2, $3, $4, $5, coalesce($8::timestamptz, now() + make_interval(secs => $6)), $7, $9) returning id, send_at`,
+      `insert into outbox (account_id, from_addr, to_addrs, subject, raw, send_at, draft_uid, copies, follow_up_at, message_id, follow_up_to)
+       values ($1, $2, $3, $4, $5, coalesce($8::timestamptz, now() + make_interval(secs => $6)), $7, $9, $10, $11, $12) returning id, send_at`,
       [o.accountId, o.prepared.envelopeFrom, o.prepared.envelopeTo, o.subject, sealOutgoing(o.prepared.raw, o.accountId), o.delaySeconds, o.draftUid ?? null, o.sendAt ?? null,
-       o.prepared.copies?.length ? JSON.stringify(o.prepared.copies.map((c) => ({ to: c.to, raw: sealOutgoing(c.raw, o.accountId).toString("base64") }))) : null]);
+       o.prepared.copies?.length ? JSON.stringify(o.prepared.copies.map((c) => ({ to: c.to, raw: sealOutgoing(c.raw, o.accountId).toString("base64") }))) : null,
+       o.followUp?.at ?? null, o.followUp?.messageId || null, o.followUp ? JSON.stringify(o.followUp.to) : null]);
     await client.query("commit");
     return { id: String(r.id), sendAt: r.send_at.toISOString() };
   } catch (e) {
@@ -69,6 +73,10 @@ async function deliverRow(r: any, log: Log) {
       delivered = true;
       await pool.query("update outbox set status = 'sent', raw = null, copies = null where id = $1 and status = 'sending'", [r.id]);
       if (r.draft_uid) await deleteDraft(r.account_id, r.draft_uid).catch((e) => log.error(e, "could not remove sent draft"));
+      if (r.follow_up_at && r.message_id) {
+        await rememberFollowUp({ accountId: r.account_id, messageId: r.message_id, subject: r.subject, to: r.follow_up_to ?? [], sentAt: new Date(), due: r.follow_up_at },
+          { warn: (o, m) => log.error(o, m) });
+      }
     };
     const copies = (r.copies ?? []).map((c: { to: string; raw: string }) => ({ to: c.to, raw: openOutgoing(Buffer.from(c.raw, "base64"), r.account_id) }));
     await untilAborted(deliverPrepared(cfg, { raw: openOutgoing(r.raw, r.account_id), envelopeFrom: r.from_addr, envelopeTo: r.to_addrs, copies }, { signal: ac.signal, onDelivered }), ac.signal);
