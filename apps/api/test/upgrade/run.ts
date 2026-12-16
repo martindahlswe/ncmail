@@ -102,6 +102,17 @@ async function snapshot() {
   out.screener = await api<any[]>("/screener/decisions").then((l) => l.map((d) => `${d.address}: ${d.decision}`).sort(), () => []);
   const servers = (await signed<any>("GET", "/api/internal/mail-servers")).admin;
   out.mailServers = { allowCustom: servers.allowCustom, servers: servers.servers.map((x: any) => `${x.name}: ${x.imap.host}:${x.imap.port} ${x.smtp.host}:${x.smtp.port} ${x.domains.join(",")}`).sort() };
+  // which new mail notifies came in 0.13 too: an older version notifies for every account's Inbox, with no quiet hours
+  const paths = new Map<string, string>();
+  for (const a of accounts) for (const f of await api<any[]>(`/accounts/${a.id}/folders`)) paths.set(String(f.id), f.path);
+  const defaults = { accounts: Object.fromEntries(accounts.map((a) => [a.id, "all"])), folders: {},
+    quiet: { on: false, from: "18:00", to: "08:00", days: [0, 1, 2, 3, 4, 5, 6], allDay: [0, 6], vipsThrough: true, timeZone: "UTC" } };
+  const rules = await api<any>("/notify-rules").catch(() => defaults);
+  out.notifyRules = {
+    accounts: accounts.map((a) => `${a.email}: ${rules.accounts[a.id]}`).sort(),
+    folders: Object.entries(rules.folders).map(([id, on]) => `${paths.get(id)}: ${on}`).sort(),
+    quiet: rules.quiet,
+  };
   const prefs = await api<any>("/prefs");
   out.prefs = { readReceipts: prefs.readReceipts, notifyNewMail: prefs.notifyNewMail };
   return out;
@@ -147,6 +158,12 @@ async function main() {
   ] } });
   // a VIP, a muted conversation (muting archives it) and a follow-up reminder
   await api("/vips", { body: { addresses: ["s0@example.org"], name: "Sender 0" } }).catch(() => log("(VIPs are not available in the old version)"));
+  // an account notifying only for VIPs, the Archive notifying and the Inbox not, and quiet hours
+  const archiveBox = (await api<any[]>(`/accounts/${acct.id}/folders`)).find((f) => f.specialUse === "\\Archive");
+  await api("/notify-rules", { method: "PATCH", body: {
+    accounts: { [acct.id]: "vips" }, folders: { ...(archiveBox ? { [archiveBox.id]: true } : {}), [inbox.id]: false },
+    quiet: { on: true, from: "22:00", to: "07:00", days: [1, 2, 3, 4, 5], allDay: [0], vipsThrough: false, timeZone: "Europe/Stockholm" },
+  } }).catch(() => log("(notification rules are not available in the old version)"));
   // the split inbox on, and a Screener decision (a Yes: it changes no filters and moves nothing)
   await api("/screener", { method: "PATCH", body: { splitInbox: true } }).catch(() => log("(the split inbox is not available in the old version)"));
   await api("/screener", { body: { address: "s3@example.org", decision: "yes" } }).catch(() => log("(the Screener is not available in the old version)"));

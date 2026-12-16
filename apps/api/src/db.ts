@@ -519,4 +519,10 @@ const SCHEMA = `
     );
     -- the senders of starred and answered mail: they are known (screener.ts: knownByYouSql)
     create index if not exists messages_kept_from on messages (lower(from_addr)) where '\\Flagged' = any(flags) or '\\Answered' = any(flags);
+
+    -- which new mail notifies in Nextcloud (notifyRules.ts): per account all, only from VIPs or none; per folder on or off
+    -- where it differs from the default (null: a personal Inbox notifies, other folders do not); quiet hours per person
+    alter table accounts add column if not exists notify text not null default 'all';
+    alter table folders add column if not exists notify boolean;
+    alter table user_prefs add column if not exists quiet_hours jsonb;
   `;

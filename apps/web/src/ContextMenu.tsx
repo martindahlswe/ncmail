@@ -12,6 +12,20 @@ type Open = (e: { clientX: number; clientY: number; preventDefault: () => void; 
 const Ctx = createContext<Open>(() => {});
 export const useContextMenu = () => useContext(Ctx);
 
+/**
+ * Keyboard use wins over a pointer that is only resting on the menu: after a key, hovering is ignored until the pointer
+ * really moves. A browser can report the pointer entering an entry when the entry moves under it instead (WebKit does
+ * when a menu opens or a submenu closes), which would take the highlight and the focus away from the keys.
+ */
+let keyboard = false;
+let pointer: { x: number; y: number } | null = null;
+const trackPointer = (e: MouseEvent) => {
+  // (a "move" to the same place is the browser's own, after the page changed under a still pointer)
+  if (!pointer || pointer.x !== e.clientX || pointer.y !== e.clientY) keyboard = false;
+  pointer = { x: e.clientX, y: e.clientY };
+};
+const hovering = () => !keyboard;
+
 interface State { x: number; y: number; items: MenuItem[]; onClose?: () => void; filter?: boolean }
 
 export function ContextMenuProvider({ children }: { children: React.ReactNode }) {
@@ -29,11 +43,13 @@ export function ContextMenuProvider({ children }: { children: React.ReactNode })
       const el = document.activeElement;
       if (!(el instanceof HTMLElement) || el === document.body) return;
       e.preventDefault();
+      keyboard = true;
       const r = el.getBoundingClientRect();
       el.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: r.left + Math.min(24, r.width / 2), clientY: r.top + Math.min(r.height, 32) }));
     };
     window.addEventListener("keydown", h);
-    return () => window.removeEventListener("keydown", h);
+    document.addEventListener("mousemove", trackPointer, true);
+    return () => { window.removeEventListener("keydown", h); document.removeEventListener("mousemove", trackPointer, true); };
   }, []);
 
   useEffect(() => {
@@ -137,6 +153,7 @@ function Panel({ items, x, y, root, close, onLeft, filter, focusFirst, anchor }:
     <div ref={ref} className={`ctx-panel${root ? "" : " ctx-sub"}${flip ? " flip" : ""}`} role="menu" tabIndex={-1}
       style={root ? { left: pos?.left ?? x, top: pos?.top ?? y, visibility: pos ? "visible" : "hidden" } : { left: pos?.left ?? 0, top: pos?.top ?? 0, visibility: pos ? "visible" : "hidden" }}
       onKeyDown={(e) => {
+        keyboard = true;
         const typing = e.target instanceof HTMLInputElement;
         if (typing && !["ArrowDown", "ArrowUp", "Enter", "ArrowLeft", "ArrowRight"].includes(e.key)) return;
         // a key this menu handles is not passed on to the menu around it (a submenu's keys are its own)
@@ -157,18 +174,18 @@ function Panel({ items, x, y, root, close, onLeft, filter, focusFirst, anchor }:
       {filter && <input className="menu-filter" autoFocus={!root} placeholder="Type to filter…" aria-label="Filter the list" value={q} onChange={(e) => { setQ(e.target.value); setHi(-1); }} />}
       {needle && shown.length === 0 && <div className="hint" style={{ padding: "8px 10px" }}>Nothing matches “{q}”</div>}
       {shown.map((it, i) => it.divider ? <div key={i} className="menu-sep" role="separator" /> : it.row ? (
-        <div key={i} className="ctx-iconrow" role="group" aria-label={it.label} onMouseEnter={() => { setHi(i); openChild(-1, false); }}>
+        <div key={i} className="ctx-iconrow" role="group" aria-label={it.label} onMouseEnter={() => { if (hovering()) { setHi(i); openChild(-1, false); } }}>
           {it.row.filter((r) => !r.disabled).map((r, j) => (
             <button key={j} ref={(b) => { if (j === col) buttons.current[i] = b; }} role="menuitem" tabIndex={-1} aria-label={r.label}
               title={r.hint ? `${r.label} (${r.hint})` : r.label}
               className={`menu-item menu-icon${r.danger ? " danger" : ""}${hi === i && col === j ? " hi" : ""}`}
-              onMouseEnter={() => setCol(j)} onClick={() => choose(r)}>
+              onMouseEnter={() => { if (hovering()) setCol(j); }} onClick={() => choose(r)}>
               {r.icon && <Icon name={r.icon} size={17} />}
             </button>
           ))}
         </div>
       ) : (
-        <div key={i} ref={(d) => { rows.current[i] = d; }} className="ctx-row" onMouseEnter={() => { setHi(i); if (child !== i) openChild(it.children && !it.disabled ? i : -1, false); }}>
+        <div key={i} ref={(d) => { rows.current[i] = d; }} className="ctx-row" onMouseEnter={() => { if (!hovering()) return; setHi(i); if (child !== i) openChild(it.children && !it.disabled ? i : -1, false); }}>
           <button ref={(b) => { buttons.current[i] = b; }} {...itemRole(it)} tabIndex={-1} aria-haspopup={it.children ? "menu" : undefined} aria-expanded={it.children ? child === i : undefined} disabled={it.disabled}
             className={`menu-item${it.danger ? " danger" : ""}${hi === i || child === i ? " hi" : ""}`}
             onClick={() => (it.children ? openChild(i, false) : choose(it))}>

@@ -124,6 +124,8 @@ interface FolderRow {
   id: string;
   account_id?: string;
   special_use?: string | null;
+  /** new mail here notifies (notifyRules.ts); null: only in an Inbox */
+  notify?: boolean | null;
   path: string;
   uidvalidity: string | null;
   highestmodseq: string | null;
@@ -417,9 +419,10 @@ async function syncFolderWith(client: ImapFlow, f: FolderRow) {
     }
 
     if (inserted >= FINAL_ANALYZE) await analyzeTables();
-    // New mail for Nextcloud's notifications: only what arrived in an inbox that was synced before (never a first sync or
-    // older mail loaded on demand), still unread, and recent.
-    if (inserted > 0 && f.special_use === "\\Inbox" && f.uidnext && hadMessages) await recordArrivals(f.id, maxUid);
+    // New mail for Nextcloud's notifications: only what arrived in a folder that notifies (an Inbox unless switched off, any
+    // other folder switched on: notifyRules.ts) and was synced before (never a first sync or older mail loaded on demand),
+    // still unread, and recent. The rules for who and when are applied when it is handed out (internal.ts).
+    if (inserted > 0 && (f.notify ?? f.special_use === "\\Inbox") && f.uidnext && hadMessages) await recordArrivals(f.id, maxUid);
     // New mail may answer a sent message waiting for a reply (followups.ts), or belong to a muted conversation (mute.ts):
     // looked at once this sync has let go of the folder (muting moves mail, on a connection of its own)
     if (inserted > 0) {
@@ -702,7 +705,7 @@ export function syncAccount(accountId: string) {
     await withImapRetry(cfg.imap, async (client, lastTry) => {
       const listChanged = await syncFolderList(client, accountId);
       const { rows } = await pool.query(
-        "select id, path, account_id, special_use, uidvalidity, highestmodseq, uidnext, window_start, unsynced_older from folders where account_id = $1 and special_use = '\\Inbox'", [accountId]);
+        "select id, path, account_id, special_use, notify, uidvalidity, highestmodseq, uidnext, window_start, unsynced_older from folders where account_id = $1 and special_use = '\\Inbox'", [accountId]);
       const inboxChanged = rows[0] ? await syncFolderSafe(client, rows[0], lastTry) : false;
       // browsers reload the folder list (and the open list) on this: only when there is something new to see
       if (listChanged || inboxChanged) publish({ type: "sync", accountId, folderId: rows[0]?.id });
@@ -719,7 +722,7 @@ export function syncAccount(accountId: string) {
  */
 export function syncFolder(folderId: string, on?: ImapFlow) {
   return once(`f:${folderId}`, async () => {
-    const { rows } = await pool.query("select id, path, account_id, special_use, uidvalidity, highestmodseq, uidnext, window_start, unsynced_older from folders where id = $1", [folderId]);
+    const { rows } = await pool.query("select id, path, account_id, special_use, notify, uidvalidity, highestmodseq, uidnext, window_start, unsynced_older from folders where id = $1", [folderId]);
     const f = rows[0];
     if (!f) return;
     const cfg = await loadAccount(f.account_id);
@@ -813,7 +816,8 @@ export const bgDue = (healthy: boolean, lastRunAt: number | undefined, now: numb
   lastRunAt === undefined || now - lastRunAt >= (healthy ? cfg.healthyMs : cfg.degradedMs);
 
 /**
- * Background refresh: folder list + counts + INBOX, then Sent and Drafts (IDLE only watches the INBOX).
+ * Background refresh: folder list + counts + INBOX, then Sent and Drafts (IDLE only watches the INBOX), and the folders
+ * switched on for new-mail notifications (notifyRules.ts).
  * `isHealthy(accountId)` says whether that account's IDLE connection is up.
  */
 export function startBackgroundSync(log: { error: (...a: any[]) => void }, opts: { isHealthy?: (accountId: string) => boolean } = {}) {
@@ -829,7 +833,7 @@ export function startBackgroundSync(log: { error: (...a: any[]) => void }, opts:
       last.set(r.id, Date.now());
       syncAccount(r.id)
         .then(async () => {
-          const { rows: special } = await pool.query("select id from folders where account_id = $1 and special_use in ('\\Sent', '\\Drafts')", [r.id]);
+          const { rows: special } = await pool.query("select id from folders where account_id = $1 and (special_use in ('\\Sent', '\\Drafts') or (notify and special_use is distinct from '\\Inbox' and selectable and unavailable_at is null)) order by id", [r.id]);
           for (const f of special) await syncFolder(String(f.id));
         })
         .catch((e) => log.error(e, "background sync failed"));

@@ -217,8 +217,11 @@ test("menus from a button and right-click submenus work with the arrow keys", as
   await page.keyboard.press("Shift+F10");
   const menu = page.locator(".ctx");
   await expect(menu.getByRole("menuitem", { name: /^Snooze/ })).toBeVisible();
-  for (let i = 0; i < 30 && !/^Snooze/.test(await active()); i++) await page.keyboard.press("ArrowDown");
-  expect(await active()).toMatch(/^Snooze/);
+  // (the text of an entry, not of the menu: the menu itself has the focus until an arrow key, and its text starts with
+  // "Snooze" too, since the icons above it have no text)
+  const activeItem = () => page.evaluate(() => (document.activeElement?.getAttribute("role") === "menuitem" ? document.activeElement.textContent ?? "" : "").trim());
+  for (let i = 0; i < 30 && !/^Snooze/.test(await activeItem()); i++) await page.keyboard.press("ArrowDown");
+  expect(await activeItem()).toMatch(/^Snooze/);
   const inSub = () => page.evaluate(() => !!document.activeElement?.closest(".ctx-sub"));
   await page.keyboard.press("ArrowRight");
   await expect(menu.locator(".ctx-sub")).toBeVisible();
