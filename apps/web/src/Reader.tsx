@@ -22,7 +22,7 @@ import { labelChipStyle, refreshLabels, useLabels } from "./labels.ts";
 import { noLabelsYet, settingsPath } from "./wording.ts";
 import { canPreview, mailCsp, printMessage } from "./mailDoc.ts";
 import { recolor, themedCss, useLook, type Look } from "./messageLook.ts";
-import { AttachmentPreview, NcFilePicker, PickTime, SourceModal, ToNextcloud } from "./modals.tsx";
+import { AttachmentPreview, MakeFilter, NcFilePicker, PickTime, SourceModal, ToNextcloud } from "./modals.tsx";
 import type { ComposeInit } from "./Compose.tsx";
 import { fmtDateTime } from "./format.ts";
 import { usePref } from "./prefs.ts";
@@ -142,6 +142,7 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
   const { labels: allLabels } = useLabels(folder.accountId);
   const [pickSnooze, setPickSnooze] = useState(false);
   const [pickRemind, setPickRemind] = useState(false);
+  const [makeFilter, setMakeFilter] = useState(false);
   const vips = useVips();
   const followUps = useFollowUps();
   const [preview, setPreview] = useState<number | null>(null);
@@ -321,7 +322,7 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
   const replyList = () => m.listPost && c.onCompose(replyToListInit(m, c.accounts, folder.accountId));
   const forwardAsAttachment = () => c.onCompose(forwardAsAttachmentInit([m], c.accounts, folder.accountId, m));
   compose.current = { reply: () => !isDraft && reply(false), replyAll: () => !isDraft && reply(true), replyList: () => !isDraft && replyList(), forward: () => !isDraft && forward(),
-    unread: () => maySeen && seen && patch({ seen: false }), read: () => maySeen && !seen && patch({ seen: true }), star: () => mayFlag && patch({ flagged: !m.flagged }) };
+    unread: () => maySeen && seen && patch({ seen: false }), makeFilter: () => !isDraft && setMakeFilter(true), read: () => maySeen && !seen && patch({ seen: true }), star: () => mayFlag && patch({ flagged: !m.flagged }) };
 
   const fromDomain = m.fromAddr.split("@")[1]?.toLowerCase() ?? "";
   const alwaysImages = async (sender: string) => {
@@ -396,6 +397,7 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
               openMessageWindow(m.id).then((ok) => { if (!ok) toast({ kind: "error", message: "A new window could not be opened." }); });
             } }] : []),
             { label: "Print", icon: "file", onClick: () => printMessage(m, showImages) },
+            ...(!isDraft ? [{ label: "Make a filter from this message…", icon: "filter" as const, hint: hint("makeFilter"), onClick: () => setMakeFilter(true) }] : []),
             { label: "View source and headers", icon: "info", onClick: () => setShowSource(true) },
             { label: "Download as .eml", icon: "download", onClick: () => { window.location.href = `/api/messages/${m.id}/source?download=1`; } },
           ]} />
@@ -455,6 +457,7 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
         {pickSnooze && <PickTime title="Snooze until" onPick={(d) => { setPickSnooze(false); snooze(d); }} onClose={() => setPickSnooze(false)} />}
         {pickRemind && <PickTime title="Remind me if no reply by" onPick={(d) => { setPickRemind(false); remind(d); }} onClose={() => setPickRemind(false)} />}
         {showSource && <SourceModal messageId={m.id} onClose={() => setShowSource(false)} />}
+        {makeFilter && <MakeFilter messageId={m.id} onClose={() => setMakeFilter(false)} />}
         {toNc && <ToNextcloud kind={toNc} message={m} onClose={() => setToNc(null)} onDone={(text, open) => { setToNc(null); toast({ kind: "success", message: text, ...(open ? { ttl: 10000, action: { label: "Open chat", run: () => openTalk(open) } } : {}) }); }} />}
         {preview !== null && <AttachmentPreview messageId={m.id} items={m.attachments.filter((x) => canPreview(x.contentType))} start={preview} onClose={() => setPreview(null)} extra={nc.connected ? (a) => <button className="btn sm ghost" onClick={() => { setPreview(null); setSavePick({ idx: String(a.idx), label: a.filename }); }}><Icon name="cloud" size={14} /> Save to Nextcloud…</button> : undefined} />}
         {savePick && <NcFilePicker mode="folder" title={`Save ${savePick.label} to Nextcloud`} onPick={(p) => saveToNc(p[0]!)} onClose={() => setSavePick(null)} />}

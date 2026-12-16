@@ -141,7 +141,9 @@ export interface MenuItem { label: string; icon?: IconName; onClick?: () => void
   /** a section's heading inside a menu (not chosen; `label` is its text) */
   heading?: boolean;
   /** a small drawing shown in place of an icon (the View menu's layouts and reading panes) */
-  pict?: React.ReactNode }
+  pict?: React.ReactNode;
+  /** right-click menus: a row of icon buttons (each needs an icon; its label is the tooltip). `label` names the row for screen readers. */
+  row?: MenuItem[] }
 
 /** A button that opens a small list of actions. Closes on outside click or Escape. */
 export function Menu({ label, icon, items, align = "left", variant = "ghost", iconOnly, title, filterable, disabled }: {

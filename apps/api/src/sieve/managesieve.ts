@@ -24,6 +24,12 @@ export class ManageSieve {
   private buf = Buffer.alloc(0);
   private waiter: (() => void) | null = null;
   private closed: Error | null = null;
+  /** The Sieve extensions the server offers ("fileinto", "body"…), from its capabilities (empty when it lists none). */
+  extensions: string[] = [];
+  private noteCapabilities(lines: Token[][]) {
+    const l = lines.find((x) => String(x[0] ?? "").toUpperCase() === "SIEVE");
+    if (l) this.extensions = String(l[1] ?? "").split(/\s+/).filter(Boolean).map((x) => x.toLowerCase());
+  }
 
   static async open(c: SieveConn): Promise<ManageSieve> {
     const m = new ManageSieve();
@@ -54,14 +60,14 @@ export class ManageSieve {
       s.once("error", (e) => { clearTimeout(t); reject(err(`Could not reach the Sieve server on ${c.host}:${c.port} (${(e as any).code ?? e.message})`)); });
     });
     this.attach(sock);
-    await this.read(); // greeting with capabilities
+    this.noteCapabilities((await this.read()).lines); // greeting with capabilities
     if (c.security === "starttls") {
       await this.cmd("STARTTLS");
       this.sock.removeAllListeners("data");
       const secure = tls.connect({ socket: this.sock as net.Socket, servername: c.host });
       await new Promise<void>((res, rej) => { secure.once("secureConnect", res); secure.once("error", (e) => rej(err(`Could not secure the connection (${e.message})`))); });
       this.buf = Buffer.alloc(0); this.attach(secure);
-      await this.read(); // capabilities again
+      this.noteCapabilities((await this.read()).lines); // capabilities again
     }
     const r = await this.cmd(`AUTHENTICATE "PLAIN" "${Buffer.from(`\u0000${c.username}\u0000${c.password}`).toString("base64")}"`, true);
     if (r.status !== "OK") throw err("The mail server did not accept the login for filters", 400);

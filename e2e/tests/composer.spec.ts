@@ -45,8 +45,9 @@ test("font, size, colour and alignment are sent as inline styles", async ({ page
   await composer.getByRole("combobox", { name: "Text size" }).selectOption({ label: "Larger" });
   await composer.getByRole("button", { name: "Text colour" }).click();
   await composer.getByRole("group", { name: "Text colour" }).getByRole("button", { name: "Red" }).click();
-  await composer.getByRole("button", { name: "Centre" }).click();
-  await expect(composer.getByRole("button", { name: "Centre" })).toHaveAttribute("aria-pressed", "true");
+  await composer.getByRole("button", { name: /^Alignment/ }).click();
+  await page.getByRole("menuitemcheckbox", { name: "Centre" }).click();
+  await expect(composer.getByRole("button", { name: "Alignment: Centre" })).toBeVisible();
 
   const span = editor.locator("span[style]", { hasText: "Centred big words" });
   await expect(span).toHaveAttribute("style", /font-family: Georgia, serif/);

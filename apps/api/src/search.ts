@@ -5,7 +5,8 @@ import { loadAccount } from "./accounts.ts";
 import { withImap } from "./mail.ts";
 import { indexCounts } from "./bodyindex.ts";
 import { importUids } from "./sync.ts";
-import { LIST_COLS } from "./routes.ts";
+import { LIST_COLS, listItem } from "./routes.ts";
+import { markMuted } from "./mute.ts";
 import { publish } from "./events.ts";
 
 /**
@@ -360,13 +361,9 @@ export async function searchRoutes(app: FastifyInstance) {
         `select ${LIST_COLS}, f.id as fid, f.name as fname from messages m join folders f on f.id = m.folder_id
          where ${pageWhere.join(" and ")} order by m.date desc, m.id desc limit $${pageParams.length}`, pageParams);
 
-      const page = serverPaging ? rows : rows.slice(0, limit);
-      const items = page.map((r) => ({
-        id: r.id, uid: r.uid, subject: r.subject, fromName: r.from_name, fromAddr: r.from_addr,
-        date: r.date.toISOString(), seen: r.flags.includes("\\Seen"), flagged: r.flags.includes("\\Flagged"),
-        answered: r.flags.includes("\\Answered"), hasAttachments: r.has_attachments, size: r.size,
-        folderId: String(r.fid), folderName: r.fname,
-      }));
+      // the rows as a folder lists them (muted conversations, labels, unverified senders), and the folder each is in
+      const page = await markMuted(serverPaging ? rows : rows.slice(0, limit));
+      const items = page.map((r) => ({ ...listItem(r), folderId: String(r.fid), folderName: r.fname }));
       const last = rows[limit - 1];
       return {
         items,

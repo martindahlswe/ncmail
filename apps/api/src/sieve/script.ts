@@ -2,17 +2,33 @@ import { z } from "zod";
 
 /** Filter rules and the vacation reply as data, and the Sieve script made from them. The data travels inside the script as a comment, so the server holds the only copy. */
 
-const field = z.enum(["from", "to", "cc", "subject", "list-id", "size"]);
-/** "address-is": the address in an address field is exactly this one (any case), not a header that merely contains it. */
-const op = z.enum(["contains", "is", "not-contains", "starts-with", "ends-with", "over", "address-is"]);
+/**
+ * What a condition tests: a header the app knows, "to-cc" (the To and Cc headers both), "header" (any header, named in
+ * `header`), "body" (the message text: Sieve's "body" extension, RFC 5173) or "size" ("over" or "under", in MB, or "500K").
+ */
+const field = z.enum(["from", "to", "cc", "to-cc", "subject", "list-id", "header", "body", "size"]);
+/**
+ * "address-is": the address in an address field is exactly this one (any case), not a header that merely contains it.
+ * "matches": the person's own wildcards (* any text, ? one character). "exists": the header is there at all.
+ */
+const op = z.enum(["contains", "is", "not-contains", "starts-with", "ends-with", "matches", "exists", "over", "under", "address-is"]);
+/** The fields that hold addresses ("address-is" applies to them). */
+export const ADDRESS_FIELDS = ["from", "to", "cc", "to-cc"];
+/** A header name as a filter may test it: printable characters but the colon (RFC 5322), at most 100. */
+export const HEADER_NAME = /^[\x21-\x39\x3b-\x7e]{1,100}$/;
 /** The longest value an action may hold (a folder path for "move", an address for "forward"). */
 export const MAX_ACTION_VALUE = 200;
+const condition = z.object({ field, op, value: z.string().max(200).default(""), header: z.string().max(100).optional() }).superRefine((c, ctx) => {
+  // "is present" needs no text; every other test does
+  if (c.op !== "exists" && !c.value) ctx.addIssue({ code: "custom", path: ["value"], message: "Fill in what the condition looks for" });
+  if (c.field === "header" && !HEADER_NAME.test(c.header ?? "")) ctx.addIssue({ code: "custom", path: ["header"], message: "Invalid header name" });
+});
 export const ruleSchema = z.object({
   id: z.string().max(40),
   name: z.string().max(80).default(""),
   enabled: z.boolean().default(true),
   match: z.enum(["all", "any"]).default("all"),
-  conditions: z.array(z.object({ field, op, value: z.string().min(1).max(200) })).min(1).max(8),
+  conditions: z.array(condition).min(1).max(8),
   actions: z.array(z.object({ type: z.enum(["move", "read", "star", "label", "discard", "forward", "stop"]), value: z.string().max(MAX_ACTION_VALUE).default("") })).min(1).max(8),
 });
 const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
@@ -31,7 +47,37 @@ const q = (s: string) => `"${s.replace(/[\r\n]+/g, " ").replace(/\\/g, "\\\\").r
 /** Escape * and ? so a :matches pattern means the text literally. */
 const lit = (s: string) => s.replace(/[\\*?]/g, "\\$&");
 const textBlock = (s: string) => `text:\r\n${s.replace(/\r?\n/g, "\r\n").split("\r\n").map((l) => (l.startsWith(".") ? "." + l : l)).join("\r\n")}\r\n.\r\n`;
-const HEADER: Record<string, string> = { from: "from", to: "to", cc: "cc", subject: "subject", "list-id": "list-id" };
+/** The header (or headers) a field tests, as Sieve writes them. */
+const headersOf = (c: { field: string; header?: string }) => c.field === "to-cc" ? '["to", "cc"]' : q(c.field === "header" ? c.header ?? "" : c.field);
+/** A size condition's value as Sieve writes it: "5" is 5M, "500K" and "2M" as they are; at least 1. */
+export function sizeOf(value: string): string {
+  const m = /^\s*\+?(\d+)\s*([kmg]?)/i.exec(value);
+  const n = Math.max(1, Math.min(Number(m?.[1] ?? 1) || 1, 999_999));
+  return `${n}${(m?.[2] || "M").toUpperCase()}`;
+}
+/** Whether the rules need the server's "body" extension (rules that are switched off are not in the script). */
+export const usesBody = (cfg: SieveConfig) => cfg.rules.some((r) => r.enabled && r.conditions.some((c) => c.field === "body" && c.op !== "exists"));
+
+/** One condition as a Sieve test; `need` collects the extensions it requires. */
+function testOf(c: SieveConfig["rules"][number]["conditions"][number], need: Set<string>): string {
+  if (c.field === "size") return `size :${c.op === "under" ? "under" : "over"} ${sizeOf(c.value)}`;
+  // every message has a body, so "the text is present" is always true
+  if (c.field === "body" && c.op === "exists") return "true";
+  if (c.field === "body") need.add("body");
+  const h = c.field === "body" ? "" : ` ${headersOf(c)}`;
+  const test = c.field === "body" ? "body :text" : "header";
+  switch (c.op) {
+    case "address-is": return ADDRESS_FIELDS.includes(c.field) ? `address :is :all${h} ${q(c.value)}` : `${test} :is${h} ${q(c.value)}`;
+    case "exists": return `exists${h}`;
+    case "not-contains": return `not ${test} :contains${h} ${q(c.value)}`;
+    case "is": return `${test} :is${h} ${q(c.value)}`;
+    case "starts-with": return `${test} :matches${h} ${q(lit(c.value) + "*")}`;
+    case "ends-with": return `${test} :matches${h} ${q("*" + lit(c.value))}`;
+    case "matches": return `${test} :matches${h} ${q(c.value)}`;
+    // (and "over" / "under" on a field that is not a size: as "contains")
+    default: return `${test} :contains${h} ${q(c.value)}`;
+  }
+}
 
 export function buildScript(cfg: SieveConfig, ownAddresses: string[]): string {
   const need = new Set<string>();
@@ -51,14 +97,7 @@ export function buildScript(cfg: SieveConfig, ownAddresses: string[]): string {
 
   for (const r of cfg.rules) {
     if (!r.enabled) continue;
-    const tests = r.conditions.map((c) => {
-      if (c.field === "size") { const mb = Math.max(1, parseInt(c.value) || 1); return `size :over ${mb}M`; }
-      const h = q(HEADER[c.field]!);
-      if (c.op === "address-is" && ["from", "to", "cc"].includes(c.field)) return `address :is :all ${h} ${q(c.value)}`;
-      const t = c.op === "is" ? `header :is ${h} ${q(c.value)}` : c.op === "starts-with" ? (need.add("x"), `header :matches ${h} ${q(lit(c.value) + "*")}`)
-        : c.op === "ends-with" ? `header :matches ${h} ${q("*" + lit(c.value))}` : `header :contains ${h} ${q(c.value)}`;
-      return c.op === "not-contains" ? `not header :contains ${h} ${q(c.value)}` : t;
-    });
+    const tests = r.conditions.map((c) => testOf(c, need));
     const flags: string[] = [];
     let folder = "", discard = false, stop = false;
     const extra: string[] = [];
@@ -84,7 +123,6 @@ export function buildScript(cfg: SieveConfig, ownAddresses: string[]): string {
     const cond = tests.length === 1 ? tests[0]! : `${r.match === "all" ? "allof" : "anyof"}(${tests.join(", ")})`;
     body.push(`# ${r.name.replace(/[\r\n]/g, " ") || "Rule"}\r\nif ${cond} {\r\n  ${acts.join("\r\n  ")}\r\n}`);
   }
-  need.delete("x");
 
   const req = [...need].sort();
   const embedded = Buffer.from(JSON.stringify(cfg)).toString("base64");

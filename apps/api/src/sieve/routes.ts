@@ -5,7 +5,7 @@ import { loadAccount } from "../accounts.ts";
 import { decrypt, encrypt } from "../crypto.ts";
 import { safePresets } from "../presets.ts";
 import { withSieve, type SieveConn } from "./managesieve.ts";
-import { MAX_ACTION_VALUE, SCRIPT_NAME, buildScript, configSchema, emptyConfig, readConfig, type SieveConfig } from "./script.ts";
+import { MAX_ACTION_VALUE, SCRIPT_NAME, buildScript, configSchema, emptyConfig, readConfig, usesBody, type SieveConfig } from "./script.ts";
 
 /** Filters and the out-of-office reply, kept as a Sieve script on the mail server (so they work while this app is closed). */
 
@@ -71,7 +71,9 @@ export async function sieveRoutes(app: FastifyInstance) {
         const ours = scripts.find((x) => x.name === SCRIPT_NAME);
         const active = scripts.find((x) => x.active)?.name ?? "";
         const stored = ours ? readConfig(await s.get(SCRIPT_NAME)) : null;
-        return { available: true, connection, config: stored ?? emptyConfig(), active, oursActive: active === SCRIPT_NAME, hasOurs: !!ours, otherActive: active && active !== SCRIPT_NAME ? active : "", ownAddresses: await ownAddresses(req.params.id) };
+        // whether the rules may look at the message text: a server that lists no extensions is not ruled out
+        const body = !s.extensions.length || s.extensions.includes("body");
+        return { available: true, connection, config: stored ?? emptyConfig(), active, body, oursActive: active === SCRIPT_NAME, hasOurs: !!ours, otherActive: active && active !== SCRIPT_NAME ? active : "", ownAddresses: await ownAddresses(req.params.id) };
       });
     } catch (e: any) { return { available: false, error: e.message, connection }; }
   });
@@ -81,7 +83,11 @@ export async function sieveRoutes(app: FastifyInstance) {
     const cfg = configSchema.parse(req.body);
     const script = buildScript(cfg, await ownAddresses(req.params.id));
     const c = await conn(req.params.id, req.owner);
-    await oneAtATime(req.params.id, () => withSieve(c, async (s) => { await s.check(script); await s.put(SCRIPT_NAME, script); await s.setActive(SCRIPT_NAME); }));
+    await oneAtATime(req.params.id, () => withSieve(c, async (s) => {
+      if (usesBody(cfg) && s.extensions.length && !s.extensions.includes("body"))
+        throw Object.assign(new Error("Your mail server's filters can't look at the message text. Remove the conditions on the message text."), { statusCode: 400 });
+      await s.check(script); await s.put(SCRIPT_NAME, script); await s.setActive(SCRIPT_NAME);
+    }));
     return { ok: true, script };
   });
 

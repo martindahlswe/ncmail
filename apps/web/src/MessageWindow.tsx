@@ -59,7 +59,7 @@ export function MessageWindow({ id }: { id: string }) {
   const cmd = (name: string) => ({ ok: !!message, run: () => { window.dispatchEvent(new CustomEvent("ncmail:cmd", { detail: name })); } });
   useActions("message", () => ({
     reply: cmd("reply"), replyAll: cmd("replyAll"), replyList: cmd("replyList"), forward: cmd("forward"),
-    star: cmd("star"), read: cmd("read"), unread: cmd("unread"),
+    star: cmd("star"), read: cmd("read"), unread: cmd("unread"), makeFilter: cmd("makeFilter"),
   }));
   // Esc closes the window, as it closes a dialog
   useEffect(() => {

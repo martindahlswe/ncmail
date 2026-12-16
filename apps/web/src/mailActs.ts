@@ -30,7 +30,7 @@ export interface MailState {
     folders: (fn: (f: Folder) => void) => MenuItem[]; moveTargets: (fn: (f: Folder) => void) => MenuItem[];
     move: (f: Folder, rows: MessageItem[]) => void; copy: (f: Folder, rows: MessageItem[]) => void;
     labels: (rows: MessageItem[]) => MenuItem[]; snoozeMenu: (rows: MessageItem[]) => MenuItem[];
-    refresh: () => void; threads: () => void; saveSearch: () => void; source: (id: string) => void;
+    refresh: () => void; threads: () => void; saveSearch: () => void; source: (id: string) => void; makeFilter: (id: string) => void;
   };
 }
 
@@ -102,6 +102,7 @@ export function mailActs(s: MailState): Acts {
     threads: { ok: !s.search && s.threadsPossible, label: s.threadPref ? "Turn conversations off" : "Group into conversations", run: d.threads },
     saveSearch: { ok: !!s.search, run: d.saveSearch },
     source: { ok: !!openId, run: () => { if (openId) d.source(openId); } },
+    makeFilter: { ok: !!openId, run: () => { if (openId) d.makeFilter(openId); } },
     prevTab: { ok: !!s.tabs, run: () => s.tabs?.(-1) },
     nextTab: { ok: !!s.tabs, run: () => s.tabs?.(1) },
   };

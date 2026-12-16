@@ -79,7 +79,8 @@ test("Starred and Unread list every account's mail, and Settings can hide them",
 test("VIPs: added from a message, tagged in the list, with their own folder, and managed in Settings", async ({ page }) => {
   try {
     await row(page, "Holiday plans").click({ button: "right" });
-    await page.getByRole("menu").getByRole("menuitem", { name: "Add to VIPs" }).click();
+    await page.locator(".ctx").getByRole("menuitem", { name: /^Sam Example/ }).hover(); // the sender's own submenu
+    await page.locator(".ctx-sub").getByRole("menuitem", { name: "Add to VIPs" }).click();
     await expect(toast(page, "Sam Example is a VIP: their mail is in VIPs")).toBeVisible();
     const holiday = list(page).locator(".msg-row").filter({ hasText: "Holiday plans" });
     await expect(holiday.locator(".vip-tag")).toHaveText("VIP");

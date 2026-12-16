@@ -3,6 +3,7 @@ import { api } from "./api.ts";
 import { askParentToOpenMessage, inFrame } from "./embed.ts";
 import type { ComposeInit, SentInfo } from "./Compose.tsx";
 import type { useToast } from "./ui.tsx";
+import type { SettingsPage } from "./Settings.tsx";
 
 /**
  * The composer in a window of its own ("Open in a new window"). The app saves the draft, puts what is being written in
@@ -20,7 +21,9 @@ const name = (token: string) => `ncmail-compose-${token}`;
 
 export type Note = { type: "sent"; id: string; info: SentInfo } | { type: "ack"; id: string } | { type: "changed" } | { type: "handoff"; token: string }
   // a message window archived, moved or deleted its message and closed: the app says so, with Undo
-  | { type: "done"; message: string; undo: string | null };
+  | { type: "done"; message: string; undo: string | null }
+  // a message window asks Mail's window to show a page of Settings (the filter editor with a rule made from its message)
+  | { type: "settings"; id: string; page: SettingsPage };
 
 /**
  * The window first, at once (a browser opens a window only right after a click), on its final address; the message
@@ -82,6 +85,17 @@ export function tellChanged() { if (typeof BroadcastChannel === "undefined") ret
 /** In a message window: what it did to its message before it closed, for the app to say (with Undo). */
 export function tellDone(message: string, undo: string | null) { if (typeof BroadcastChannel === "undefined") return; const ch = channel(); ch.postMessage({ type: "done", message, undo } satisfies Note); ch.close(); }
 
+/** In a message window: Mail's own window shows `page` of Settings. Resolves false when no Mail window answered. */
+export function tellOpenSettings(page: SettingsPage): Promise<boolean> {
+  if (typeof BroadcastChannel === "undefined") return Promise.resolve(false);
+  const ch = channel(), id = crypto.randomUUID();
+  return new Promise((resolve) => {
+    const t = setTimeout(() => { ch.close(); resolve(false); }, 800);
+    ch.onmessage = (e: MessageEvent<Note>) => { if (e.data.type === "ack" && e.data.id === id) { clearTimeout(t); ch.close(); resolve(true); } };
+    ch.postMessage({ type: "settings", id, page } satisfies Note);
+  });
+}
+
 /** In the app: listens to the composer windows and the message windows. */
 export function useComposeWindows(onSent: (s: SentInfo) => void, onChanged: () => void, onDone?: (message: string, undo: string | null) => void) {
   const live = useRef({ onSent, onChanged, onDone });
@@ -95,6 +109,11 @@ export function useComposeWindows(onSent: (s: SentInfo) => void, onChanged: () =
       if (m.type === "sent") { if (!canPopOut) return; ch.postMessage({ type: "ack", id: m.id } satisfies Note); live.current.onSent(m.info); live.current.onChanged(); }
       else if (m.type === "changed") live.current.onChanged();
       else if (m.type === "done") { live.current.onChanged(); live.current.onDone?.(m.message, m.undo); }
+      else if (m.type === "settings") {
+        ch.postMessage({ type: "ack", id: m.id } satisfies Note);
+        window.dispatchEvent(new CustomEvent("ncmail:open-settings", { detail: m.page }));
+        try { window.focus(); } catch { /* the browser decides */ }
+      }
     };
     return () => ch.close();
   }, []);
