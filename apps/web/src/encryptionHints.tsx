@@ -1,8 +1,8 @@
-import { useEffect, useSyncExternalStore } from "react";
+import { useEffect, useRef, useSyncExternalStore } from "react";
 import { Icon } from "./icons.tsx";
 import "./encryption.css";
 
-import { canEncryptTo, encryptSuggestion, type Caps, type Protocol } from "./encryptSuggest.ts";
+import { autoEncryptNow, encryptSuggestion, lockOf, lockText, type Caps, type Protocol, type RecipientCaps } from "./encryptSuggest.ts";
 
 export type { Caps } from "./encryptSuggest.ts";
 
@@ -19,18 +19,43 @@ export function useChipLocks(caps: Caps | null) {
   useEffect(() => () => publish(null), []);
 }
 
-/** A lock on a recipient chip when they can get encrypted mail from you; nothing otherwise. */
+/** The lock for an address, as "lock|words" (a string, so the snapshot stays the same while nothing changes); "" for none. */
+const lockFor = (address: string): string => {
+  const r = current?.recipients.find((x) => x.email.toLowerCase() === address.toLowerCase());
+  if (!r || !current) return "";
+  // a key only counts when you have a key of that kind yourself (to sign and to keep a readable copy)
+  const mine: RecipientCaps = { ...r, pgp: r.pgp && current.sign.pgp, smime: r.smime && current.sign.smime };
+  const lock = lockOf(mine);
+  return lock === "none" ? "" : `${lock}|${lockText(mine)}`;
+};
+
+/**
+ * A lock on a recipient chip: closed when they can get encrypted mail from you (marked when their key only came with their
+ * mail), pulsing while their provider is asked for a key, nothing otherwise.
+ */
 export function ChipLock({ address }: { address: string }) {
-  const can = useSyncExternalStore(subscribe, () => canEncryptTo(current, address));
-  if (!can) return null;
-  const title = `${address} can get encrypted mail`;
-  return <span className="chip-lock" title={title} aria-label={title} role="img"><Icon name="lock" size={12} /></span>;
+  const v = useSyncExternalStore(subscribe, () => lockFor(address));
+  if (!v) return null;
+  const [lock, title] = [v.slice(0, v.indexOf("|")), v.slice(v.indexOf("|") + 1)];
+  return (
+    <span className={`chip-lock ${lock}`} title={title} aria-label={title} role="img">
+      <Icon name="lock" size={12} />
+    </span>
+  );
 }
 
-/** "Everyone can get encrypted mail · Encrypt": when everyone you write to has a key and the message is not encrypted. */
+/**
+ * "Everyone can get encrypted mail · Encrypt": when everyone you write to has a key and the message is not encrypted. With
+ * "Encrypt automatically" on, encryption is switched on by itself, once per message (switching it off again sticks).
+ */
 export function EncryptSuggestion({ caps, encrypting, preferred, onEncrypt }: {
   caps: Caps | null; encrypting: boolean; preferred: Protocol; onEncrypt: (protocol: Protocol) => void;
 }) {
+  const auto = useRef(false);
+  useEffect(() => {
+    const p = autoEncryptNow(caps, encrypting, auto.current, preferred);
+    if (p) { auto.current = true; onEncrypt(p); }
+  }, [caps, encrypting, preferred, onEncrypt]);
   const suggest = encryptSuggestion(caps, preferred);
   if (!suggest || encrypting) return null;
   return (

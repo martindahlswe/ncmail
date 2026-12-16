@@ -5,10 +5,16 @@ import { Icon } from "./icons.tsx";
 import { EmptyState, Skeleton, useDialog, useToast } from "./ui.tsx";
 import { useRun } from "./settingsKit.tsx";
 import { fmtMediumDate } from "./format.ts";
+import { EncryptionSetup, saveKeyBackup } from "./EncryptionSetup.tsx";
+
+/** Where someone's key came from, when it was found rather than added by you. */
+const FOUND: Record<string, string> = { autocrypt: "Came with their mail (Autocrypt)", wkd: "Found in their mail provider's key directory" };
 
 interface KeyView {
   id: string; kind: "pgp" | "smime"; hasPrivate: boolean; name: string; emails: string[]; fingerprint: string;
   notBefore: string | null; notAfter: string | null; canSign: boolean; canEncrypt: boolean; status: "valid" | "expired" | "not-yet-valid"; info: any;
+  /** where it came from: null (imported), "created" (made here), "wkd" (their provider's key directory), "autocrypt" (their mail) */
+  origin?: "created" | "wkd" | "autocrypt" | null; unverified?: boolean; hasBackup?: boolean;
 }
 interface KeyList { identities: { identityId: string; name: string; email: string; keys: KeyView[] }[]; contacts: KeyView[]; hidden: number }
 
@@ -27,14 +33,18 @@ function KeyRow({ k, busy, onDelete }: { k: KeyView; busy: boolean; onDelete: ()
         <span className={`chip ${k.status === "valid" ? "ok" : "bad"}`}>{k.status === "valid" ? "Valid" : k.status === "expired" ? "Expired" : "Not valid yet"}</span>
         {k.hasPrivate && k.canSign && <span className="chip on">Signs</span>}
         {k.canEncrypt && <span className="chip on">{k.hasPrivate ? "Decrypts" : "Encrypts"}</span>}
+        {k.unverified && <span className="chip warn" title="Nobody has confirmed this key is theirs, so encrypting to them is never suggested. Add their key yourself to verify it.">Unverified</span>}
       </div>
       <div className="hint">
         {k.name && <>{k.name} · </>}{k.emails.join(", ")}
         <br />Valid {day(k.notBefore)} to {day(k.notAfter)}{k.info?.issuer ? <> · issued by {String(k.info.issuer)}</> : null}{k.info?.algorithm ? <> · {String(k.info.algorithm)}</> : null}
         <br /><span title={k.fingerprint}>Fingerprint …{fp(k.fingerprint)}</span>
+        {k.origin && FOUND[k.origin] && <><br />{FOUND[k.origin]}</>}
+        {k.origin === "created" && <><br />Made here</>}
       </div>
       {limits.map((l) => <div key={l} className="note warning">{l}</div>)}
       <div className="row list-row-actions">
+        {k.hasBackup && <button type="button" className="btn sm ghost" onClick={() => saveKeyBackup(k.id)}><Icon name="download" size={14} /> Save backup file…</button>}
         <button className="btn sm ghost danger" disabled={busy} onClick={onDelete}><Icon name="trash" size={14} /> Remove…</button>
       </div>
     </div>
@@ -88,6 +98,7 @@ export function SecuritySettings({ account }: { account: AccountSummary }) {
 
   return (
     <div className="stack">
+      <EncryptionSetup account={account} keys={list} onChanged={reload} />
       <section className="card">
         <h3>Your keys and certificates</h3>
         <p className="hint">
@@ -137,7 +148,7 @@ export function SecuritySettings({ account }: { account: AccountSummary }) {
 
       <section className="card">
         <h3>Other people's keys</h3>
-        <p className="hint">Public keys and certificates of the people you write to. They let you encrypt to them and check their signatures. A certificate in a signed message can be kept with one click when you open that message.</p>
+        <p className="hint">Public keys and certificates of the people you write to. They let you encrypt to them and check their signatures. A certificate in a signed message can be kept with one click when you open that message; keys that come with mail or are found at a mail provider are added by themselves (see Finding and sharing keys).</p>
         {list && list.contacts.length === 0 && <EmptyState small icon="shield" title="No keys of other people yet" text="Add a public key or certificate above, or keep one from a signed message." />}
         {list && list.contacts.length > 0 && <div className="list">{list.contacts.map((k) => <KeyRow key={k.id} k={k} busy={keys.busy} onDelete={() => remove(k)} />)}</div>}
       </section>

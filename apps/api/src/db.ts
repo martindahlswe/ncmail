@@ -525,4 +525,32 @@ const SCHEMA = `
     alter table accounts add column if not exists notify text not null default 'all';
     alter table folders add column if not exists notify boolean;
     alter table user_prefs add column if not exists quiet_hours jsonb;
+
+    -- encryption made easy (secure/encryption.ts). Where a stored key came from: null (imported), 'created' (made here),
+    -- 'wkd' (found in the recipient's mail provider's key directory) or 'autocrypt' (came with their mail; unverified).
+    -- peer: Autocrypt's state for a key that came with mail (lastSeen, autocryptTimestamp, preferEncrypt, in ms).
+    -- backup_enc: a key made here, locked with the passphrase chosen for it (the backup file), sealed like private keys.
+    alter table crypto_keys add column if not exists origin text;
+    alter table crypto_keys add column if not exists peer jsonb;
+    alter table crypto_keys add column if not exists backup_enc text;
+    -- per account: look up recipients' keys at their providers (off unless switched on), keep keys that come with mail,
+    -- send your own key with your mail, and switch encryption on by itself when everyone can get it
+    create table if not exists encryption_settings (
+      account_id uuid primary key references accounts(id) on delete cascade,
+      look_up_keys boolean not null default false,
+      keep_autocrypt_keys boolean not null default true,
+      send_autocrypt boolean not null default true,
+      auto_encrypt boolean not null default false,
+      updated_at timestamptz not null default now()
+    );
+    -- keys sent to a provider's Web Key Service for publishing: sent, then confirmed once its check mail is answered
+    create table if not exists key_publish (
+      account_id uuid not null references accounts(id) on delete cascade,
+      email text not null,
+      fingerprint text not null,
+      submission_address text not null,
+      state text not null check (state in ('sent', 'confirmed')),
+      updated_at timestamptz not null default now(),
+      primary key (account_id, email)
+    );
   `;

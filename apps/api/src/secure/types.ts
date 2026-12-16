@@ -51,7 +51,12 @@ export interface SecurityInfo { signature?: SignatureInfo; encryption?: Encrypti
 export interface StoredKey {
   id: string; kind: Protocol; hasPrivate: boolean; emails: string[]; name: string; fingerprint: string; keyIds: string[];
   notBefore: Date | null; notAfter: Date | null; canSign: boolean; canEncrypt: boolean; publicData: string; privateData?: string;
+  /** where it came from: null (imported), "created" (made here), "wkd" (their provider's key directory), "autocrypt" (their mail) */
+  origin?: KeyOrigin | null;
+  /** Autocrypt's state, for a key that came with mail */
+  peer?: { lastSeen: number; autocryptTimestamp: number; preferEncrypt: boolean } | null;
 }
+export type KeyOrigin = "created" | "wkd" | "autocrypt";
 export const usable = (k: { notBefore: Date | null; notAfter: Date | null }, at = new Date()) =>
   (!k.notBefore || k.notBefore <= at) && (!k.notAfter || k.notAfter >= at);
 

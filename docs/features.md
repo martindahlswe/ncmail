@@ -120,6 +120,19 @@ Settings > (account) > Encryption takes PGP keys (`.asc .gpg .pgp .key .pub`) an
 
 When you have a key of your own for the sending address and everyone you write to has a key or certificate of the same kind, the composer says so ("Everyone can get encrypted mail", or "name@example.com can get encrypted mail" for one recipient) with an **Encrypt** button, and each recipient you could encrypt to has a lock on their address. The offer is not shown while the message is already encrypted.
 
+**Encrypt your mail** (Settings > (account) > Encryption, when the account has no OpenPGP key yet) makes one with one click: an OpenPGP key (Curve25519) for all of the account's sender addresses. You choose a passphrase of at least 8 characters, which locks the backup file of the key; **Save backup file…** downloads that file (it is also offered later on the key's row). The key itself is stored like an imported one (sealed with `SECRET_KEY`), and so is the passphrase-locked backup.
+
+**Finding and sharing keys**, per account:
+
+- **Encrypt automatically** (off by default): when everyone you write to can get encrypted mail, encryption is switched on by itself, once per message; switching it off for a message sticks.
+- **Look up keys at mail providers** (off by default): while you write, recipients without a key are looked up in their mail provider's Web Key Directory (WKD), which tells that provider whom you are writing to. A key found there counts like one you imported. A miss is asked again after six hours at the earliest. Lookups go over HTTPS only and follow the same private-network rules as mail servers (`NCMAIL_PRIVATE_HOSTS`); addresses at reserved domains (`.test`, `example.com` and the like) are never looked up.
+- **Keep keys that come with mail** (on by default): the key in an incoming message's `Autocrypt:` header is kept when the message is opened, for the sender's address only, following Autocrypt's rules (newer mail replaces it; a key that their mail stopped carrying more than 35 days ago is marked as possibly out of date). Nobody has confirmed such a key, so it is marked **Unverified**: the composer shows a yellow lock and a note, never suggests encrypting to it and never switches encryption on for it, but you can still encrypt to it by hand. Mail in Junk, Sent and Drafts and mail from your own addresses is skipped.
+- **Send my key with my mail** (on by default): once you have a key for the sending address, every message you send carries it in an `Autocrypt:` header (cut down to that address), so people can write back encrypted.
+
+Other people's keys say where they came from: "Came with their mail (Autocrypt)" or "Found in their mail provider's key directory".
+
+**Publish your key**: when your mail provider runs a Web Key Service (its `submission-address` is published under `/.well-known/openpgpkey/`), **Publish** sends your public key there (encrypted to the service's own key when it publishes one), and the address shows "Waiting for your provider". The provider writes back to check it is you; opening that message answers it by itself (only for a key sent from here, and only from that submission address), and the address shows "Published". **Send again** sends it once more. When the provider has no key directory, the page says so and offers nothing to press.
+
 ## Contacts and Files
 
 Opened inside Nextcloud, Mail is connected to your Nextcloud automatically (Nextcloud creates an app password for it; Mail never sees yours), and so are your Nextcloud calendars and address books. Settings > Nextcloud shows the state and can disconnect it. If the app password is revoked in Nextcloud, it says so and offers **Reconnect** (inside Nextcloud, a new one is made by itself).

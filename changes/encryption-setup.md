@@ -1,0 +1,4 @@
+### Added
+- **Encrypt your mail**: Settings > (account) > Encryption makes an OpenPGP key for the account's addresses with one click, locked for its backup file with a passphrase you choose, and offers **Save backup file…**.
+- **Publish your key** at your mail provider's key directory (Web Key Service), with the provider's check answered by itself when you open its message. A provider without a key directory is named as such.
+- **Finding and sharing keys**, per account: **Encrypt automatically** when everyone can get encrypted mail, **Look up keys at mail providers** (Web Key Directory, off by default), **Keep keys that come with mail** (Autocrypt; such keys are marked unverified and never suggested) and **Send my key with my mail** (an Autocrypt header). Other people's keys say where they came from.
