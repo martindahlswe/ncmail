@@ -2321,3 +2321,90 @@ describe("making a filter from a message (apps/web/src/filterDraft.ts, src/sieve
     expect(cameTo(null, null, me)).toBeNull();
   });
 });
+
+describe("new-mail notification rules", async () => {
+  const { announces, isQuiet, clockIn, quietAt, quietOf, minutes, DEFAULT_QUIET } = await import("../src/notifyRules.ts");
+  const SUN = 0, MON = 1, FRI = 5, SAT = 6;
+  const at = (h: number, m = 0) => h * 60 + m;
+  const q = (o: Partial<typeof DEFAULT_QUIET>) => ({ ...DEFAULT_QUIET, on: true, ...o });
+
+  it("reads times as HH:MM", () => {
+    expect(minutes("07:30")).toBe(450);
+    expect(minutes("7:05")).toBe(425);
+    expect(minutes("24:00")).toBeNull();
+    expect(minutes("12:60")).toBeNull();
+    expect(minutes("noon")).toBeNull();
+  });
+
+  it("is never quiet while switched off", () => {
+    expect(isQuiet({ ...DEFAULT_QUIET, on: false, allDay: [0, 1, 2, 3, 4, 5, 6] }, MON, at(3))).toBe(false);
+  });
+
+  it("keeps the hours of an evening that runs past midnight with the day they start on", () => {
+    const fridays = q({ from: "22:00", to: "07:00", days: [FRI], allDay: [] });
+    expect(isQuiet(fridays, FRI, at(23))).toBe(true);
+    expect(isQuiet(fridays, SAT, at(3))).toBe(true); // the morning after a quiet evening
+    expect(isQuiet(fridays, SAT, at(7))).toBe(false); // the hours end at 07:00
+    expect(isQuiet(fridays, FRI, at(3))).toBe(false); // Thursday evening was not quiet
+    expect(isQuiet(fridays, FRI, at(21, 59))).toBe(false);
+    expect(isQuiet(fridays, SAT, at(22))).toBe(false);
+  });
+
+  it("handles hours within one day, and the same time at both ends as none", () => {
+    const lunch = q({ from: "12:00", to: "13:00", days: [MON], allDay: [] });
+    expect(isQuiet(lunch, MON, at(12, 30))).toBe(true);
+    expect(isQuiet(lunch, MON, at(13))).toBe(false);
+    expect(isQuiet(lunch, SUN, at(12, 30))).toBe(false);
+    expect(isQuiet(q({ from: "09:00", to: "09:00", days: [MON], allDay: [] }), MON, at(9))).toBe(false);
+  });
+
+  it("is quiet all day on the days chosen, whatever the hours", () => {
+    const weekend = q({ from: "22:00", to: "07:00", days: [], allDay: [SAT, SUN] });
+    expect(isQuiet(weekend, SAT, at(12))).toBe(true);
+    expect(isQuiet(weekend, SUN, at(23, 59))).toBe(true);
+    expect(isQuiet(weekend, MON, at(3))).toBe(false); // Sunday evening is not one of the evenings
+  });
+
+  it("reads the clock in the rule's own time zone", () => {
+    const t = new Date("2026-12-18T22:30:00Z"); // a Friday
+    expect(clockIn("UTC", t)).toEqual({ weekday: FRI, minute: at(22, 30) });
+    expect(clockIn("Europe/Stockholm", t)).toEqual({ weekday: FRI, minute: at(23, 30) });
+    expect(clockIn("Asia/Tokyo", t)).toEqual({ weekday: SAT, minute: at(7, 30) });
+    expect(clockIn("Not/AZone", t)).toEqual({ weekday: FRI, minute: at(22, 30) }); // an unknown zone: UTC
+    const evenings = q({ from: "23:00", to: "07:00", days: [FRI], allDay: [], timeZone: "Europe/Stockholm" });
+    expect(quietAt(evenings, t)).toBe(true);
+    expect(quietAt({ ...evenings, timeZone: "UTC" }, t)).toBe(false);
+  });
+
+  it("fills in the defaults for stored rules", () => {
+    expect(quietOf(null)).toEqual(DEFAULT_QUIET);
+    expect(quietOf({ on: true, from: "20:00" })).toEqual({ ...DEFAULT_QUIET, on: true, from: "20:00" });
+  });
+
+  const base = { mode: "all" as const, folderOn: true, splitInbox: false, important: false, vip: false, quiet: false, vipsThrough: true };
+  it("follows the account's choice: all, only VIPs, none", () => {
+    expect(announces(base)).toBe(true);
+    expect(announces({ ...base, mode: "none" })).toBe(false);
+    expect(announces({ ...base, mode: "none", vip: true })).toBe(false);
+    expect(announces({ ...base, mode: "vips" })).toBe(false);
+    expect(announces({ ...base, mode: "vips", vip: true })).toBe(true);
+  });
+
+  it("only announces folders that notify", () => {
+    expect(announces({ ...base, folderOn: false })).toBe(false);
+    expect(announces({ ...base, folderOn: false, vip: true })).toBe(false);
+  });
+
+  it("with the split inbox, only announces Important mail, and a VIP's always", () => {
+    expect(announces({ ...base, splitInbox: true })).toBe(false);
+    expect(announces({ ...base, splitInbox: true, important: true })).toBe(true);
+    expect(announces({ ...base, splitInbox: true, vip: true })).toBe(true);
+  });
+
+  it("holds new mail back in quiet hours, unless it is from a VIP and they still get through", () => {
+    expect(announces({ ...base, quiet: true })).toBe(false);
+    expect(announces({ ...base, quiet: true, vip: true })).toBe(true);
+    expect(announces({ ...base, quiet: true, vip: true, vipsThrough: false })).toBe(false);
+    expect(announces({ ...base, quiet: true, important: true })).toBe(false);
+  });
+});

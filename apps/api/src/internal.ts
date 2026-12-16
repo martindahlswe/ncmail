@@ -13,6 +13,8 @@ import { checkAll, checkServer, recheck, statuses } from "./serverchecks.ts";
 import { discover } from "./discover.ts";
 import { MIN_APP_VERSION, SERVICE_VERSION, lastAppVersion, noteAppVersion } from "./compat.ts";
 import { otherInstances } from "./instances.ts";
+import { tabSql } from "./screener.ts";
+import { announces, quietAt, quietOf, type AccountMode } from "./notifyRules.ts";
 
 /**
  * Calls from the Nextcloud app to this service (not from browsers). Every one is signed by Nextcloud's private key
@@ -135,28 +137,41 @@ export async function internalRoutes(app: FastifyInstance) {
          update new_mail n set delivered_at = now() from picked where n.message_id = picked.message_id
          returning n.message_id, n.owner`);
       const ids = fresh.map((r) => r.message_id);
+      // what the rules need (notifyRules.ts); the Important tab is only worked out for Inbox mail with the split inbox on
       const { rows: info } = ids.length ? await client.query(
         `select m.id, m.subject, m.from_name, m.from_addr, m.date, a.name as account, ('\\Seen' = any(m.flags)) as seen,
-                coalesce(p.notify_new_mail, true) as wanted
+                coalesce(p.notify_new_mail, true) as wanted, a.notify as mode, coalesce(f.notify, f.special_use = '\\Inbox', false) as folder_on,
+                (coalesce(p.split_inbox, false) and coalesce(f.special_use = '\\Inbox', false)) as split,
+                (not m.unverified and lower(m.from_addr) in (select address from vips v where v.owner = a.owner)) as vip,
+                case when coalesce(p.split_inbox, false) and f.special_use = '\\Inbox'
+                     then (not m.unverified and ${tabSql("m", "important", "a.owner")}) else false end as important,
+                p.quiet_hours
            from messages m join folders f on f.id = m.folder_id join accounts a on a.id = f.account_id
            left join user_prefs p on p.owner = a.owner
           where m.id = any($1::bigint[])`, [ids]) : { rows: [] as any[] };
       const byId = new Map(info.map((r) => [String(r.id), r]));
+      const now = new Date();
       const items = fresh.flatMap((n) => {
         const m = byId.get(String(n.message_id));
         // read, moved or deleted before Nextcloud got to it, or notifications switched off: nothing to announce
         if (!m || m.seen || !m.wanted) return [];
+        const quiet = quietOf(m.quiet_hours);
+        // not wanted by the rules (an account, a folder, the split inbox, quiet hours): never announced, also not later
+        if (!announces({ mode: m.mode as AccountMode, folderOn: m.folder_on, splitInbox: m.split, important: m.important, vip: m.vip,
+          quiet: quietAt(quiet, now), vipsThrough: quiet.vipsThrough })) return [];
         return [{ uid: n.owner, id: String(m.id), subject: m.subject, from: m.from_name || m.from_addr, fromAddr: m.from_addr, account: m.account, date: m.date }];
       });
       const announced = new Set(items.map((i) => i.id));
       const skipped = ids.filter((id) => !announced.has(String(id)));
       if (skipped.length) await client.query("delete from new_mail where message_id = any($1::bigint[])", [skipped]);
-      // announced earlier and since read, moved out of the inbox or deleted (or notifications switched off): take them back
+      // announced earlier and since read, moved out of the folder or deleted (or notifications switched off, for its account or
+      // its folder too): take them back
       const { rows: done } = await client.query(
         `delete from new_mail n
           where n.delivered_at is not null and not (n.message_id = any($1::bigint[])) and (
-            not exists (select 1 from messages m join folders f on f.id = m.folder_id
-                         where m.id = n.message_id and f.special_use = '\\Inbox' and not ('\\Seen' = any(m.flags)))
+            not exists (select 1 from messages m join folders f on f.id = m.folder_id join accounts a on a.id = f.account_id
+                         where m.id = n.message_id and coalesce(f.notify, f.special_use = '\\Inbox', false) and a.notify <> 'none'
+                           and not ('\\Seen' = any(m.flags)))
             or exists (select 1 from user_prefs p where p.owner = n.owner and not p.notify_new_mail))
           returning n.message_id, n.owner`, [ids]);
       await client.query("commit");

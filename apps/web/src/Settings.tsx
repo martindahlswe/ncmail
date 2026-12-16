@@ -1,4 +1,5 @@
 import { ShortcutSettings } from "./ShortcutSettings.tsx";
+import { Notifications } from "./NotifySettings.tsx";
 import { useEffect, useRef, useState } from "react";
 import type { AccountSummary } from "@ncmail/shared";
 import { api } from "./api.ts";
@@ -34,7 +35,7 @@ export type SettingsPage = { kind: PrefPage } | { kind: "nextcloud" } | { kind: 
 const PREFS: { id: PrefPage; label: string; blurb: string }[] = [
   { id: "reading", label: "Reading", blurb: "How messages are listed, the split inbox, and what happens when a sender asks for a read receipt." },
   { id: "writing", label: "Writing", blurb: "Sending, read receipts you ask for, rich or plain text, templates and signatures." },
-  { id: "privacy", label: "Notifications and privacy", blurb: "New-mail notifications, your VIPs, what this browser keeps, and whose images load by themselves." },
+  { id: "privacy", label: "Notifications and privacy", blurb: "New-mail notifications and quiet hours, your VIPs, what this browser keeps, and whose images load by themselves." },
   { id: "look", label: "Appearance and keyboard", blurb: "Theme, message list, dates and times, and keyboard shortcuts." },
 ];
 
@@ -46,33 +47,6 @@ const TABS: { id: AccountTab; label: string; blurb: string }[] = [
   { id: "encryption", label: "Encryption", blurb: "PGP keys and S/MIME certificates for signing and encrypting mail." },
   { id: "search", label: "Sync and search", blurb: "How much mail is kept in sync, and searching inside message text." },
 ];
-
-/** New mail as Nextcloud notifications. Kept on the server, so it holds on every device. */
-function Notifications() {
-  const [me, setMe] = useState<{ authRequired: boolean } | null>(null);
-  const [on, setOn] = useState<boolean | null>(null);
-  const { run, note, setErr } = useRun();
-  useEffect(() => {
-    fetch("/api/auth/me").then((r) => r.json()).then(setMe).catch(() => {});
-    api<{ notifyNewMail: boolean }>("/prefs").then((p) => setOn(p.notifyNewMail)).catch((e) => setErr(e.message));
-  }, [setErr]);
-  if (!me?.authRequired || on === null) return null;
-  const change = async (v: boolean) => {
-    setOn(v);
-    if (!(await run(() => api("/prefs", { method: "PATCH", body: JSON.stringify({ notifyNewMail: v }) }), "Saved"))) setOn(!v);
-  };
-  return (
-    <section className="card">
-      <h3>Notifications</h3>
-      <label className="check-row">
-        <input type="checkbox" checked={on} onChange={(e) => change(e.target.checked)} />
-        <span><b>Notify me in Nextcloud about new mail</b>
-          <span className="field-hint">New unread mail in your inboxes appears in Nextcloud's notifications, with the sender and subject. It goes away once you read the message.</span></span>
-      </label>
-      {note}
-    </section>
-  );
-}
 
 /** Templates: made from the composer ("Save this message as a template"), renamed or removed here. */
 function Templates() {
@@ -317,11 +291,11 @@ function Writing({ accounts, onPage }: { accounts: AccountSummary[]; onPage: (p:
   );
 }
 
-function Privacy() {
+function Privacy({ accounts }: { accounts: AccountSummary[] }) {
   const [remember, setRemember] = useSavedPref("persist");
   return (
     <div className="stack">
-      <Notifications />
+      <Notifications accounts={accounts} />
       <Vips />
       <section className="card">
         <h3>Privacy</h3>
@@ -490,7 +464,7 @@ export function Settings({ accounts, page, onPage: setPage, onChanged, onAdded, 
   let title = "", blurb = "", panel: React.ReactNode = null;
   if (pref) {
     title = pref.label; blurb = pref.blurb;
-    panel = pref.id === "reading" ? <Reading /> : pref.id === "writing" ? <Writing accounts={accounts} onPage={onPage} /> : pref.id === "privacy" ? <Privacy /> : <Look />;
+    panel = pref.id === "reading" ? <Reading /> : pref.id === "writing" ? <Writing accounts={accounts} onPage={onPage} /> : pref.id === "privacy" ? <Privacy accounts={accounts} /> : <Look />;
   }
   if (page.kind === "nextcloud") { title = "Nextcloud"; blurb = "Your connection to Nextcloud, and what Mail uses it for."; panel = <NextcloudSettings onCalendars={() => onPage({ kind: "dav" })} />; }
   if (page.kind === "dav") { title = "Calendars and contacts"; blurb = "Calendars for invitations, and address books for recipient suggestions: your Nextcloud's, or any CalDAV and CardDAV server's."; panel = <DavSettings accounts={accounts} />; }

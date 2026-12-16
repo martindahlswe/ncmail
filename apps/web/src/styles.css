@@ -154,6 +154,13 @@ html:root .settings-panel input[type="checkbox"]:disabled { opacity: .5; cursor:
 .subcard { padding: 14px; border-radius: var(--r); background: var(--c-surface); border: 1px solid var(--c-border); display: grid; gap: 10px; margin: 8px 0 2px; }
 .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 .stack { display: grid; gap: 16px; }
+.notify-accounts { display: grid; gap: 4px; margin-top: 6px; }
+.notify-account { padding: 8px 0; border-top: 1px solid var(--c-border); } .notify-account:first-child { border-top: 0; }
+.notify-account-head { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.notify-account-name { flex: 1; min-width: 160px; }
+.notify-folders { display: grid; gap: 6px; margin: 10px 0 2px 14px; }
+.notify-quiet { display: grid; gap: 14px; margin-top: 14px; }
+.notify-quiet .seg { justify-self: start; }
 .divider { border: 0; border-top: 1px solid var(--c-border); width: 100%; margin: 4px 0; }
 
 /* notes */
