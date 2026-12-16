@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
 import { api, isEmail, parseRecipients } from "./api.ts";
 import { Avatar } from "./ThreadBits.tsx";
+import { ChipLock } from "./encryptionHints.tsx";
 import { Icon } from "./icons.tsx";
 import { useContextMenu } from "./ContextMenu.tsx";
 import { useToast } from "./ui.tsx";
@@ -124,6 +125,7 @@ export function RecipientInput({ value, onChange, accountId, label, autoFocus, o
             dragged = d; setTimeout(() => { if (dragged === d) setDragged(d); });
           }}
           onDragEnd={() => { if (dragged) setDragged(null); }}>
+          {c.valid && <ChipLock address={c.address} />}
           <span>{c.label}</span>
           <button type="button" aria-label={`Remove ${c.label}`} onClick={(e) => { e.stopPropagation(); remove(i); }}><Icon name="x" size={12} /></button>
         </span>

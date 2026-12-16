@@ -1901,3 +1901,96 @@ describe("the Screener (screener.ts)", async () => {
     expect(back.rules.map((r) => r.id)).toEqual(["r1", "r2"]);
   });
 });
+
+describe("plain text in the composer (apps/web/src/plainText.ts)", async () => {
+  const { findPlainSignature, fontKey, FONTS, hasFormatting, plainToHtml, quotePlain, replacePlainSignature, toHexColor, writtenPlain } = await import("../../web/src/plainText.ts");
+
+  it("quotes lines one level deeper", () => {
+    expect(quotePlain("Hi\n\n> earlier\nBo")).toBe("> Hi\n>\n>> earlier\n> Bo");
+  });
+
+  it("turns plain text into paragraphs, line breaks and quotes, escaped", () => {
+    expect(plainToHtml("Hi Bo,\nhow are you?\n\nAnna")).toBe("<p>Hi Bo,<br>how are you?</p><p>Anna</p>");
+    expect(plainToHtml("Reply\n\nOn Monday, Bo wrote:\n> Hi\n> >> older\n>\n> <b>x</b>")).toBe(
+      "<p>Reply</p><p>On Monday, Bo wrote:</p><blockquote><p>Hi</p><blockquote><blockquote><p>older</p></blockquote></blockquote><p>&lt;b&gt;x&lt;/b&gt;</p></blockquote>");
+    expect(plainToHtml("")).toBe("<p></p>");
+  });
+
+  it("finds the signature after its -- line: the sender's whole, else up to the next blank line", () => {
+    const text = "Hi\n\n-- \nAnna Berg\n\nExample Ltd\n\nOn Monday, Bo wrote:\n> Hi";
+    const known = findPlainSignature(text, "Anna Berg\n\nExample Ltd");
+    expect(known && text.slice(known.start, known.end)).toBe("-- \nAnna Berg\n\nExample Ltd");
+    expect(findPlainSignature(text)?.signature).toBe("Anna Berg");
+    expect(findPlainSignature("-- \nAnna")?.start).toBe(0);
+    expect(findPlainSignature("No signature --\nhere")).toBeNull();
+    expect(findPlainSignature("Hi\n> -- \n> Bo")).toBeNull();
+  });
+
+  it("swaps, removes or adds the plain signature when the sender changes", () => {
+    expect(replacePlainSignature("Hi\n\n-- \nAnna", "Anna", "Bo\nExample", false)).toBe("Hi\n\n-- \nBo\nExample");
+    expect(replacePlainSignature("Hi\n\n-- \nAnna\n\nOn Monday, Bo wrote:\n> x", "Anna", "", false)).toBe("Hi\n\nOn Monday, Bo wrote:\n> x");
+    expect(replacePlainSignature("\n\nOn Monday, Bo wrote:\n\n> x", "", "Anna", true)).toBe("\n\n-- \nAnna\n\nOn Monday, Bo wrote:\n\n> x");
+    expect(replacePlainSignature("Hi", "", "Anna", true)).toBe("Hi\n\n-- \nAnna");
+    expect(replacePlainSignature("Hi", "", "Anna", false)).toBe("Hi");
+  });
+
+  it("tells what was written apart from the quote, the signature and a forwarded message", () => {
+    expect(writtenPlain("See the attached file\n\n-- \nAnna\n\nOn Monday, Bo wrote:\n> the attachment").trim()).toBe("See the attached file");
+    expect(writtenPlain("Hi\n> attached\nthere").trim()).toBe("Hi\nthere");
+    expect(writtenPlain("FYI\n\n---------- Forwarded message ----------\nattached").trim()).toBe("FYI");
+  });
+
+  it("notices formatting that plain text would lose", () => {
+    expect(hasFormatting('<p>Hi</p><blockquote><p>x</p></blockquote><div data-signature="true"><p>Anna</p></div>')).toBe(false);
+    for (const h of ["<p><strong>Hi</strong></p>", "<ul><li>x</li></ul>", '<p style="text-align: center">x</p>', '<p><a href="https://x.test">x</a></p>', '<div data-signature="html"></div>']) {
+      expect(hasFormatting(h), h).toBe(true);
+    }
+  });
+
+  it("recognises the fonts however the browser writes them back, and colours as #rrggbb", () => {
+    const times = FONTS.find((f) => f.label === "Times")!.value;
+    expect(fontKey("\"Times New Roman\", Times, serif")).toBe(times);
+    expect(fontKey("Georgia,serif")).toBe("Georgia, serif");
+    expect(fontKey("Comic Sans MS")).toBe("");
+    expect(fontKey(null)).toBe("");
+    expect(toHexColor("rgb(192, 57, 43)")).toBe("#c0392b");
+    expect(toHexColor("#ABC")).toBe("#aabbcc");
+    expect(toHexColor("red")).toBeNull();
+  });
+
+  it("the toolbar's fonts, sizes, colours and alignment survive the HTML sanitiser", async () => {
+    const { sanitizeEmailHtml } = await import("../src/content.ts");
+    for (const f of FONTS.filter((x) => x.value)) {
+      const { html } = sanitizeEmailHtml(`<p><span style="font-family: ${f.value}">x</span></p>`);
+      expect(html, f.label).toContain("font-family");
+    }
+    const { html } = sanitizeEmailHtml('<p style="text-align: center"><span style="font-size: 24px">a</span><span style="color: #c0392b">b</span></p><p style="text-align: right">c</p>');
+    expect(html).toContain("text-align:center");
+    expect(html).toContain("text-align:right");
+    expect(html).toContain("font-size:24px");
+    expect(html).toContain("color:#c0392b");
+  });
+});
+
+describe("the composer's encryption hint (apps/web/src/encryptSuggest.ts)", async () => {
+  const { canEncryptTo, encryptSuggestion } = await import("../../web/src/encryptSuggest.ts");
+  const caps = (sign: { pgp: boolean; smime: boolean }, recipients: { email: string; pgp: boolean; smime: boolean }[]) => ({ from: "me@example.test", sign, recipients });
+
+  it("suggests a kind everyone has a key for, and you have a key of yourself", () => {
+    const both = { pgp: true, smime: true };
+    expect(encryptSuggestion(caps(both, [{ email: "a@example.test", pgp: true, smime: false }, { email: "b@example.test", pgp: true, smime: true }]))).toBe("pgp");
+    expect(encryptSuggestion(caps(both, [{ email: "a@example.test", pgp: true, smime: true }]), "smime")).toBe("smime");
+    expect(encryptSuggestion(caps(both, [{ email: "a@example.test", pgp: true, smime: false }, { email: "b@example.test", pgp: false, smime: true }]))).toBeNull();
+    // no key of your own: nothing to suggest
+    expect(encryptSuggestion(caps({ pgp: false, smime: false }, [{ email: "a@example.test", pgp: true, smime: true }]))).toBeNull();
+    expect(encryptSuggestion(caps(both, []))).toBeNull();
+    expect(encryptSuggestion(null)).toBeNull();
+  });
+
+  it("puts a lock on a recipient only when you could encrypt to them", () => {
+    const c = caps({ pgp: true, smime: false }, [{ email: "A@example.test", pgp: true, smime: false }, { email: "b@example.test", pgp: false, smime: true }]);
+    expect(canEncryptTo(c, "a@example.test")).toBe(true);
+    expect(canEncryptTo(c, "b@example.test")).toBe(false);
+    expect(canEncryptTo(c, "c@example.test")).toBe(false);
+  });
+});

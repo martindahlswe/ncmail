@@ -30,7 +30,7 @@ export type SettingsPage = { kind: PrefPage } | { kind: "nextcloud" } | { kind: 
 
 const PREFS: { id: PrefPage; label: string; blurb: string }[] = [
   { id: "reading", label: "Reading", blurb: "How messages are listed, the split inbox, and what happens when a sender asks for a read receipt." },
-  { id: "writing", label: "Writing", blurb: "Sending, read receipts you ask for, templates and signatures." },
+  { id: "writing", label: "Writing", blurb: "Sending, read receipts you ask for, rich or plain text, templates and signatures." },
   { id: "privacy", label: "Notifications and privacy", blurb: "New-mail notifications, your VIPs, what this browser keeps, and whose images load by themselves." },
   { id: "look", label: "Appearance and keyboard", blurb: "Theme, message list, dates and times, and keyboard shortcuts." },
 ];
@@ -270,6 +270,8 @@ function Reading() {
 function Writing({ accounts, onPage }: { accounts: AccountSummary[]; onPage: (p: SettingsPage) => void }) {
   const [undoSend, setUndoSend] = useSavedPref("undoSend");
   const [readReceipt, setReadReceipt] = useSavedPref("readReceipt");
+  const [format, setFormat] = useSavedPref("composeFormat");
+  const [replyFormat, setReplyFormat] = useSavedPref("replyInOriginalFormat");
   return (
     <div className="stack">
       <section className="card">
@@ -283,6 +285,19 @@ function Writing({ accounts, onPage }: { accounts: AccountSummary[]; onPage: (p:
         <label className="check-row">
           <input type="checkbox" checked={readReceipt} onChange={(e) => setReadReceipt(e.target.checked)} />
           <span><b>Ask for a read receipt by default</b><span className="field-hint">New messages ask the recipient's mail program to confirm when the message is opened. You can change it per message under Options in the composer. Many people and programs never send one.</span></span>
+        </label>
+      </section>
+      <section className="card">
+        <h3>Format</h3>
+        <Field label="Write new messages as" hint="Plain text has no fonts, colours or pictures in the text, and looks the same in every mail program. You can switch for each message under More in the composer.">
+          <select className="w-narrow" value={format} onChange={(e) => setFormat(e.target.value as "rich" | "plain")}>
+            <option value="rich">Rich text</option>
+            <option value="plain">Plain text</option>
+          </select>
+        </Field>
+        <label className="check-row">
+          <input type="checkbox" checked={replyFormat} onChange={(e) => setReplyFormat(e.target.checked)} />
+          <span><b>Reply in the format of the original</b><span className="field-hint">A reply to a plain-text message is written as plain text, and a reply to a rich one as rich text. When off, replies are written like new messages.</span></span>
         </label>
       </section>
       <Templates />
