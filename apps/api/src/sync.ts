@@ -6,6 +6,8 @@ import { describeImapError } from "./imapError.ts";
 import { publish } from "./events.ts";
 import { assignThreads } from "./threads.ts";
 import { muteNewMail } from "./mute.ts";
+import { backfillCategories, forgiveKnown, screenNewMail, settle } from "./screener.ts";
+import { classify, offersUnsubscribe, signalsOf, CATEGORY_HEADERS } from "./category.ts";
 import { followUpsAfterNewMail } from "./followups.ts";
 import { forgetIndexCounts, kickIndexer } from "./bodyindex.ts";
 import { prefetchRecentBodies } from "./bodies.ts";
@@ -141,8 +143,8 @@ function hasInvite(node: any): boolean {
   return (node.childNodes ?? []).some(hasInvite);
 }
 
-/** The header fields fetched with each message (besides the envelope): threading, and the receiving server's sender checks. */
-const ROW_HEADERS = ["references", "authentication-results"];
+/** The header fields fetched with each message (besides the envelope): threading, the receiving server's sender checks, and its kind (category.ts). */
+const ROW_HEADERS = ["references", "authentication-results", ...CATEGORY_HEADERS];
 /** The values of one header field in a fetched header block (unfolded), in the order they appear (topmost first). */
 export function headerValues(block: string, name: string): string[] {
   const prefix = `${name.toLowerCase()}:`;
@@ -157,6 +159,7 @@ export function toRow(m: any) {
   const refs: string[] = headerValues(block, "references").join(" ").match(/<[^>]+>/g) ?? [];
   const addr = (l?: any[]) => (l ?? []).map((a) => ({ name: clean(a.name), address: clean(a.address) }));
   const header = (s: unknown) => capBytes(clean(s), MAX_HEADER_BYTES);
+  const signals = signalsOf(block);
   return {
     uid: m.uid,
     message_id: msgId(env.messageId),
@@ -175,6 +178,11 @@ export function toRow(m: any) {
     // what the receiving server's checks say of the sender (insertRows turns it into `unverified`, with the account's facts)
     sender: senderVerdict(headerValues(block, "authentication-results").slice(0, 20), clean(from.address), (env.from ?? []).length),
     unverified: false,
+    // the split inbox's kind (screener.ts), and whether List-Unsubscribe offers a way out
+    category: classify(clean(from.address), signals),
+    can_unsubscribe: offersUnsubscribe(signals.listUnsubscribe),
+    /** when the server received it (not stored: screener.ts tells new mail from a refused sender by it) */
+    received: m.internalDate instanceof Date && !isNaN(+m.internalDate) ? m.internalDate.toISOString() : null,
     search_text: capBytes([header(env.subject), header(from.name), header(from.address), // subject and sender first: from: and subject: search filter on this column
       ...addr(env.to).flatMap((a) => [a.name, a.address]), ...addr(env.cc).flatMap((a) => [a.name, a.address])]
       .filter(Boolean).join(" ").toLowerCase(), 16_000),
@@ -238,6 +246,8 @@ async function insertRows(folderId: string, accountId: string, rows: Row[], inSe
   // threading problems must not stop the sync; unthreaded rows are picked up again at the next start (backfillThreads)
   await assignThreads(accountId, unthreaded).catch((e) => console.warn(`sync: threading failed for account ${accountId}: ${e?.message ?? e}`));
   const fresh = new Set(inserted.filter((r) => r.inserted).map((r) => Number(r.uid)));
+  // your own mail, and replies in your conversations, are from a person whatever their headers say (screener.ts)
+  await settle(accountId, inserted.filter((r) => r.inserted).map((r) => String(r.id))).catch((e) => console.warn(`sync: kinds of mail: ${e?.message ?? e}`));
   if (fresh.size) forgetIndexCounts(accountId); // the body index has more to do
   const invites = rows.filter((r) => r.invite && fresh.has(Number(r.uid))).map((r) => Number(r.uid));
   if (invites.length) queueInvites(accountId, folderId, invites, console);
@@ -250,13 +260,14 @@ async function insertRows(folderId: string, accountId: string, rows: Row[], inSe
 async function storeChunk(folderId: string, rows: Row[]) {
   const { rows: inserted } = await pool.query(
     `insert into messages (folder_id, uid, message_id, in_reply_to, refs, subject, from_name, from_addr,
-                           to_addrs, cc_addrs, date, flags, size, has_attachments, search_text, unverified)
+                           to_addrs, cc_addrs, date, flags, size, has_attachments, search_text, unverified, category, can_unsubscribe)
      select $1, t.uid, t.message_id, t.in_reply_to, array(select jsonb_array_elements_text(t.refs)),
             t.subject, t.from_name, t.from_addr, t.to_addrs, t.cc_addrs, t.date,
-            array(select jsonb_array_elements_text(t.flags)), t.size, t.has_attachments, t.search_text, coalesce(t.unverified, false)
+            array(select jsonb_array_elements_text(t.flags)), t.size, t.has_attachments, t.search_text, coalesce(t.unverified, false),
+            t.category, coalesce(t.can_unsubscribe, false)
      from jsonb_to_recordset($2::jsonb) as t(uid bigint, message_id text, in_reply_to text, refs jsonb,
             subject text, from_name text, from_addr text, to_addrs jsonb, cc_addrs jsonb, date timestamptz,
-            flags jsonb, size int, has_attachments boolean, search_text text, unverified boolean)
+            flags jsonb, size int, has_attachments boolean, search_text text, unverified boolean, category text, can_unsubscribe boolean)
      on conflict (folder_id, uid) do update set flags = excluded.flags
      returning id, thread_id, uid, (xmax = 0) as inserted`,
     [folderId, JSON.stringify(rows.map(({ sender: _s, ...r }) => r))],
@@ -335,6 +346,7 @@ async function syncFolderWith(client: ImapFlow, f: FolderRow) {
     const hadMessages = had > 0;
 
     let inserted = 0, analyzedEarly = false;
+    const received = new Map<number, string>(); // new mail: when the server received it (screener.ts)
     let windowStart: Date | null = f.window_start ?? null, older = f.unsynced_older ?? 0;
     // 1) New messages, newest first so the top of the list fills in immediately.
     //    The first sync of a big folder only takes the recent part (see monthsFor); older mail is loaded on demand.
@@ -361,6 +373,7 @@ async function syncFolderWith(client: ImapFlow, f: FolderRow) {
             { uid: true, flags: true, envelope: true, size: true, bodyStructure: true, internalDate: true, headers: ROW_HEADERS },
             { uid: true },
           )) rows.push(toRow(m));
+          if (f.special_use === "\\Inbox" && hadMessages) for (const r of rows) if (r.received) received.set(r.uid, r.received);
           inserted += await insertRows(f.id, f.account_id!, rows, f.special_use === "\\Sent");
           if (inserted >= EARLY_ANALYZE && !analyzedEarly) { analyzedEarly = true; await analyzeTables(); } // so the list is fast while a big first sync is still running
         }
@@ -387,6 +400,9 @@ async function syncFolderWith(client: ImapFlow, f: FolderRow) {
       });
     }
 
+    // 2b) The split inbox: older Inbox mail without a kind gets one, a batch per sync (screener.ts)
+    await backfillCategories(client, f).catch((e) => console.warn(`sync: kinds of older mail: ${e?.message ?? e}`));
+
     // 3) Deletions: cheap count check, UID diff only when it disagrees. Mail older than the sync window is not mirrored, so it is not counted.
     //    (Counted again only when this sync stored messages: otherwise the count from the start still holds.)
     const afterN = inserted ? await count() : had;
@@ -411,6 +427,12 @@ async function syncFolderWith(client: ImapFlow, f: FolderRow) {
       setImmediate(() => {
         followUpsAfterNewMail(accountId).catch((e) => console.warn(`sync: follow-up reminders: ${e?.message ?? e}`));
         if (inbox) muteNewMail(f.id, after).catch((e) => console.warn(`sync: muted conversations: ${e?.message ?? e}`));
+        // the Screener: a No forgotten for a sender you came to know (you wrote to them, say), and new mail from one you said No to goes to Junk
+        void (async () => {
+          const { rows: [a] } = await pool.query("select owner from accounts where id = $1", [accountId]);
+          if (a) await forgiveKnown(a.owner);
+          if (inbox) await screenNewMail(f.id, after, received);
+        })().catch((e) => console.warn(`sync: screener: ${e?.message ?? e}`));
       });
     }
     // The unread count is the mirror's. Counted again when this sync changed the mirror, and always while older mail is left

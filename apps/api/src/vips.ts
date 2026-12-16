@@ -2,6 +2,7 @@ import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { pool } from "./db.ts";
 import { VIP_FOLDERS, fromVip } from "./unified.ts";
+import { forgiveKnown } from "./screener.ts";
 
 /**
  * VIPs: the people whose mail matters most. Kept per person, by address, the same for every account. Their mail has a
@@ -46,6 +47,8 @@ export async function vipRoutes(app: FastifyInstance) {
       `insert into vips (owner, address, name) select $1, a, $3 from unnest($2::text[]) as a
        on conflict (owner, address) do update set name = case when excluded.name <> '' then excluded.name else vips.name end`,
       [req.owner, [...new Set(addresses)], b.name.trim()]);
+    // a VIP you once said No to in the Screener: that No goes
+    forgiveKnown(req.owner).catch(() => {});
     return view(req.owner);
   });
 

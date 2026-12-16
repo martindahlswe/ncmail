@@ -33,6 +33,7 @@ import { imagesTrustable } from "./imagesenders.ts";
 import { mayHoldInvite } from "./calendar/parts.ts";
 import { markMuted } from "./mute.ts";
 import { messageIdOf, rememberFollowUp } from "./followups.ts";
+import { parseTab, tabSql } from "./screener.ts";
 
 /** Opening a folder synced less than this long ago does not sync it again. */
 const FRESH_SECONDS = Number(process.env.NCMAIL_FOLDER_FRESH_SECONDS) || 20;
@@ -48,7 +49,7 @@ export async function loadMessage(id: string, owner: string) {
 }
 
 /** The columns listItem reads (and thread_id, for conversations): list queries select only these, not the whole row. */
-export const LIST_COLS = "m.id, m.uid, m.subject, m.from_name, m.from_addr, m.date, m.flags, m.has_attachments, m.size, m.thread_id, m.unverified";
+export const LIST_COLS = "m.id, m.uid, m.subject, m.from_name, m.from_addr, m.date, m.flags, m.has_attachments, m.size, m.thread_id, m.unverified, m.can_unsubscribe";
 export const listItem = (r: any) => ({
   labels: labelsOf(r.flags),
   id: r.id, uid: r.uid, subject: r.subject, fromName: r.from_name, fromAddr: r.from_addr,
@@ -58,6 +59,8 @@ export const listItem = (r: any) => ({
   ...(r.unverified ? { unverified: true } : {}),
   // its conversation is muted (mute.ts: markMuted); only sent when true
   ...(r.muted ? { muted: true } : {}),
+  // its List-Unsubscribe offers a way out (the split inbox's Newsletters tab offers Unsubscribe); only sent when true
+  ...(r.can_unsubscribe ? { canUnsubscribe: true } : {}),
 });
 
 export async function mailRoutes(app: FastifyInstance) {
@@ -147,7 +150,7 @@ export async function mailRoutes(app: FastifyInstance) {
   const filterSql = (filter: string, alias: string) =>
     filter === "unread" ? unseenOf(alias) : filter === "starred" ? `'\\Flagged' = any(${alias}.flags)` : filter === "attachments" ? `${alias}.has_attachments` : "";
 
-  app.get<{ Params: { id: string }; Querystring: { limit?: string; cursor?: string; beforeDate?: string; beforeId?: string; unread?: string; filter?: string; sort?: string; threads?: string; preview?: string } }>(
+  app.get<{ Params: { id: string }; Querystring: { limit?: string; cursor?: string; beforeDate?: string; beforeId?: string; unread?: string; filter?: string; sort?: string; threads?: string; preview?: string; category?: string } }>(
     "/api/folders/:id/messages", async (req) => {
       const q = req.query;
       const limit = Math.min(Number(q.limit ?? 50), 300);
@@ -173,6 +176,9 @@ export async function mailRoutes(app: FastifyInstance) {
         where += " and not exists (select 1 from messages n where n.folder_id = $1 and n.thread_id = m.thread_id and (n.date, n.id) > (m.date, m.id))";
         if (cond) where += ` and (${cond} or exists (select 1 from messages u where u.folder_id = $1 and u.thread_id = m.thread_id and ${filterSql(filter, "u")}))`;
       } else if (cond) where += ` and ${cond}`;
+      // one tab of the split inbox (screener.ts)
+      const tab = parseTab(q.category);
+      if (tab) { args.push(req.owner); where += ` and ${tabSql("m", tab, `$${args.length}`)}`; }
 
       args.push(limit + 1);
       const dir = sort.dir;

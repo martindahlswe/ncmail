@@ -42,6 +42,8 @@ export interface MessageItem {
   unverified?: boolean;
   /** Its conversation is muted: new mail in it skips the Inbox (only sent when true) */
   muted?: boolean;
+  /** Its List-Unsubscribe offers a way out: the split inbox's Newsletters tab offers Unsubscribe (only sent when true) */
+  canUnsubscribe?: boolean;
   /** Conversation mode only */
   threadId?: string | null; count?: number; unseenCount?: number; names?: string[];
   /** Search results only */

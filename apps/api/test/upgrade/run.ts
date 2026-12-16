@@ -97,6 +97,9 @@ async function snapshot() {
   // VIPs and follow-up reminders came in 0.13: an older version has neither (a 404 reads as none)
   out.vips = await api<any>("/vips").then((v) => v.vips.map((x: any) => `${x.name} <${x.address}>`).sort(), () => []);
   out.followUps = await api<any[]>("/follow-ups").then((l) => l.map((f) => `${f.subject}|${f.due}`).sort(), () => []);
+  // the split inbox and the Screener's decisions came in 0.13 too
+  out.splitInbox = await api<any>("/screener").then((v) => v.splitInbox, () => false);
+  out.screener = await api<any[]>("/screener/decisions").then((l) => l.map((d) => `${d.address}: ${d.decision}`).sort(), () => []);
   const servers = (await signed<any>("GET", "/api/internal/mail-servers")).admin;
   out.mailServers = { allowCustom: servers.allowCustom, servers: servers.servers.map((x: any) => `${x.name}: ${x.imap.host}:${x.imap.port} ${x.smtp.host}:${x.smtp.port} ${x.domains.join(",")}`).sort() };
   const prefs = await api<any>("/prefs");
@@ -144,6 +147,9 @@ async function main() {
   ] } });
   // a VIP, a muted conversation (muting archives it) and a follow-up reminder
   await api("/vips", { body: { addresses: ["s0@example.org"], name: "Sender 0" } }).catch(() => log("(VIPs are not available in the old version)"));
+  // the split inbox on, and a Screener decision (a Yes: it changes no filters and moves nothing)
+  await api("/screener", { method: "PATCH", body: { splitInbox: true } }).catch(() => log("(the split inbox is not available in the old version)"));
+  await api("/screener", { body: { address: "s3@example.org", decision: "yes" } }).catch(() => log("(the Screener is not available in the old version)"));
   const muteMe = (await api<{ items: any[] }>(`/folders/${inbox.id}/messages?threads=0`)).items.find((m) => m.subject === "Before the upgrade 5");
   await api("/threads/mute", { body: { messageIds: [muteMe.id], muted: true } }).catch(() => log("(muting is not available in the old version)"));
   const sentBox = (await api<any[]>(`/accounts/${acct.id}/folders`)).find((f) => f.specialUse === "\\Sent");

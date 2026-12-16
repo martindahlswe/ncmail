@@ -3,7 +3,8 @@ import { z } from "zod";
 /** Filter rules and the vacation reply as data, and the Sieve script made from them. The data travels inside the script as a comment, so the server holds the only copy. */
 
 const field = z.enum(["from", "to", "cc", "subject", "list-id", "size"]);
-const op = z.enum(["contains", "is", "not-contains", "starts-with", "ends-with", "over"]);
+/** "address-is": the address in an address field is exactly this one (any case), not a header that merely contains it. */
+const op = z.enum(["contains", "is", "not-contains", "starts-with", "ends-with", "over", "address-is"]);
 /** The longest value an action may hold (a folder path for "move", an address for "forward"). */
 export const MAX_ACTION_VALUE = 200;
 export const ruleSchema = z.object({
@@ -53,6 +54,7 @@ export function buildScript(cfg: SieveConfig, ownAddresses: string[]): string {
     const tests = r.conditions.map((c) => {
       if (c.field === "size") { const mb = Math.max(1, parseInt(c.value) || 1); return `size :over ${mb}M`; }
       const h = q(HEADER[c.field]!);
+      if (c.op === "address-is" && ["from", "to", "cc"].includes(c.field)) return `address :is :all ${h} ${q(c.value)}`;
       const t = c.op === "is" ? `header :is ${h} ${q(c.value)}` : c.op === "starts-with" ? (need.add("x"), `header :matches ${h} ${q(lit(c.value) + "*")}`)
         : c.op === "ends-with" ? `header :matches ${h} ${q("*" + lit(c.value))}` : `header :contains ${h} ${q(c.value)}`;
       return c.op === "not-contains" ? `not header :contains ${h} ${q(c.value)}` : t;

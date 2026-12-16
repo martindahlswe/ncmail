@@ -31,8 +31,9 @@ export const listBase = (folderId: string) =>
   : folderId === "unified" ? "/unified/messages?" : `/folders/${folderId}/messages?`;
 
 /** First page of a folder's list; the key shared by every screen that shows or prefetches it. */
-export const listPath = (folderId: string, o: { filter?: string; sort?: string; threads?: boolean; preview?: boolean } = {}) =>
-  `${listBase(folderId)}limit=50${o.filter && o.filter !== "all" ? `&filter=${o.filter}` : ""}${o.sort && o.sort !== "date_desc" ? `&sort=${o.sort}` : ""}${o.threads && (!o.sort || o.sort.startsWith("date")) ? "&threads=1" : ""}${o.preview && !across(folderId) ? "&preview=1" : ""}`;
+/** `category`: one tab of the split inbox (screener.ts). */
+export const listPath = (folderId: string, o: { filter?: string; sort?: string; threads?: boolean; preview?: boolean; category?: string } = {}) =>
+  `${listBase(folderId)}limit=50${o.filter && o.filter !== "all" ? `&filter=${o.filter}` : ""}${o.sort && o.sort !== "date_desc" ? `&sort=${o.sort}` : ""}${o.threads && (!o.sort || o.sort.startsWith("date")) ? "&threads=1" : ""}${o.preview && !across(folderId) ? "&preview=1" : ""}${o.category ? `&category=${o.category}` : ""}`;
 
 /** The first page a folder opens on, with the saved order and conversation setting (MailView starts with no filter), so a prefetch matches it. */
 export const openingListPath = (folderId: string) =>

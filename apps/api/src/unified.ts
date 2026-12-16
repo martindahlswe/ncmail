@@ -3,6 +3,7 @@ import { READABLE_SQL } from "./acl.ts";
 import { pool } from "./db.ts";
 import { LIST_COLS, listItem } from "./routes.ts";
 import { markMuted } from "./mute.ts";
+import { parseTab, tabSql } from "./screener.ts";
 
 /**
  * Lists across every account the user has, newest first:
@@ -38,7 +39,7 @@ export const fromVip = (n: number) => `lower(m.from_addr) in (select address fro
 
 export const parseScope = (s: unknown): SmartScope | null => (s === "starred" || s === "unread" ? s : s == null || s === "" || s === "inbox" ? "inbox" : null);
 
-type ListQuery = { limit?: string; cursor?: string; filter?: string; sort?: string };
+type ListQuery = { limit?: string; cursor?: string; filter?: string; sort?: string; category?: string };
 const filterOf = (f?: string) => (f === "unread" ? "and not ('\\Seen' = any(m.flags))" : f === "starred" ? "and '\\Flagged' = any(m.flags)" : f === "attachments" ? "and m.has_attachments" : "");
 function cursorOf(q: ListQuery): { v: string; id: string } | null {
   if (!q.cursor) return null;
@@ -70,8 +71,11 @@ export async function unifiedRoutes(app: FastifyInstance) {
     if (cur) args.push(cur.v, cur.id);
     const dir = asc ? "asc" : "desc";
     const cursor = cur ? `and (m.date, m.id) ${asc ? ">" : "<"} ($2::timestamptz, $3::bigint)` : "";
+    // All inboxes: one tab of the split inbox (screener.ts)
+    const tab = scope === "inbox" ? parseTab(q.category) : null;
+    const inTab = tab ? `and ${tabSql("m", tab, `$${args.push(req.owner)}`)}` : "";
     // each folder answers from its own (folder, date, id) index; the few results are then merged
-    const parts = boxes.map((b) => `(select ${LIST_COLS}, ${Number(b.id)}::bigint as fid from messages m where m.folder_id = ${Number(b.id)} ${SCOPE_MESSAGES[scope]} ${filterOf(q.filter)} ${cursor} order by m.date ${dir}, m.id ${dir} limit $1)`);
+    const parts = boxes.map((b) => `(select ${LIST_COLS}, ${Number(b.id)}::bigint as fid from messages m where m.folder_id = ${Number(b.id)} ${SCOPE_MESSAGES[scope]} ${filterOf(q.filter)} ${cursor} ${inTab} order by m.date ${dir}, m.id ${dir} limit $1)`);
     const { rows } = await pool.query(`select * from (${parts.join(" union all ")}) u order by date ${dir}, id ${dir} limit $1`, args);
     const by = new Map(boxes.map((b) => [String(b.id), b]));
     return page(rows, limit, (r) => { const b = by.get(String(r.fid))!; return { folderId: String(r.fid), folderName: b.name, accountId: b.account_id, accountName: b.account_name }; });

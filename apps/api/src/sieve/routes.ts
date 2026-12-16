@@ -5,7 +5,7 @@ import { loadAccount } from "../accounts.ts";
 import { decrypt, encrypt } from "../crypto.ts";
 import { safePresets } from "../presets.ts";
 import { withSieve, type SieveConn } from "./managesieve.ts";
-import { MAX_ACTION_VALUE, SCRIPT_NAME, buildScript, configSchema, emptyConfig, readConfig } from "./script.ts";
+import { MAX_ACTION_VALUE, SCRIPT_NAME, buildScript, configSchema, emptyConfig, readConfig, type SieveConfig } from "./script.ts";
 
 /** Filters and the out-of-office reply, kept as a Sieve script on the mail server (so they work while this app is closed). */
 
@@ -35,6 +35,30 @@ function oneAtATime<T>(accountId: string, fn: () => Promise<T>): Promise<T> {
   sieveQueue.set(accountId, tail);
   void tail.then(() => { if (sieveQueue.get(accountId) === tail) sieveQueue.delete(accountId); });
   return run;
+}
+
+/**
+ * Changes one account's filters by `change` (which says whether it changed anything), for rules the app adds itself (the
+ * Screener's, screener.ts). Only this app's own script: when another script is active,
+ * or this app's was switched off, the filters are left alone (false); with no script at all, this app's is made and switched on. Throws when the Sieve service can't be reached.
+ */
+export async function changeFilters(accountId: string, owner: string, change: (cfg: SieveConfig) => boolean): Promise<boolean> {
+  const c = await conn(accountId, owner);
+  return oneAtATime(accountId, () => withSieve(c, async (s) => {
+    const scripts = await s.list();
+    const ours = scripts.some((x) => x.name === SCRIPT_NAME);
+    const active = scripts.find((x) => x.active)?.name ?? "";
+    let cfg: SieveConfig | null;
+    if (ours && active === SCRIPT_NAME) cfg = readConfig(await s.get(SCRIPT_NAME));
+    else if (!ours && !active) cfg = emptyConfig();
+    else return false; // another script is in charge, or the filters were switched off
+    if (!cfg || !change(cfg)) return false;
+    const script = buildScript(cfg, await ownAddresses(accountId));
+    await s.check(script);
+    await s.put(SCRIPT_NAME, script);
+    if (!active) await s.setActive(SCRIPT_NAME);
+    return true;
+  }));
 }
 
 export async function sieveRoutes(app: FastifyInstance) {

@@ -5,7 +5,7 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import type { AccountSummary } from "@ncmail/shared";
 import { load as cload, peek, prefetch, listBase, listPath } from "./cache.ts";
 import {
-  api, bulk, liveEvents, can, muteThreads, undoMove, undoMute, fmtDate, fmtSize, folderPath, sortFolders, stripSubject, FILTER_LABELS, SORT_LABELS,
+  api, bulk, liveEvents, can, isShared, muteThreads, undoMove, undoMute, fmtDate, fmtSize, folderPath, sortFolders, stripSubject, FILTER_LABELS, SORT_LABELS,
   type BulkAction, type FilterKey, type Folder, type ListPage, type MessageFull, type MessageItem, type Muted, type SearchState, type SortKey,
 } from "./api.ts";
 import { acrossAccounts } from "./SmartFolders.tsx";
@@ -15,7 +15,8 @@ import { Reader } from "./Reader.tsx";
 import { Icon, folderIcon, type IconName } from "./icons.tsx";
 import { EmptyState, IconButton, isTyping, Menu, useDialog, useToast, type MenuItem } from "./ui.tsx";
 import { clearLastUndo, setLastUndo } from "./undoStack.ts";
-import { setPref, usePref, type ListLayout } from "./prefs.ts";
+import { getPref, setPref, usePref, type ListLayout } from "./prefs.ts";
+import { INBOX_TABS, decide, decidedText, listWaitsForSplit, loadScreener, undecide, useSplitInbox, type Decision, type InboxTab, type ScreenerView, type Waiting } from "./screener.ts";
 import { LIST_LAYOUTS, LayoutIcon, PaneIcon, READING_PANES } from "./listLayout.tsx";
 import { COLS, DEFAULT_SHOW, SHOW_FIELDS, parseCols, parseShow, shownCols, stringifyCols, tableTemplate, type ColId, type ShowField, type TableCols } from "./listColumns.ts";
 import { ColumnsMenu, TableHead } from "./TableColumns.tsx";
@@ -31,6 +32,8 @@ import type { ComposeInit } from "./Compose.tsx";
 import { fmtDateGroup, fmtShortDate, fmtTime } from "./format.ts";
 
 const PAGE = 50;
+/** The split inbox's tab last shown, kept for coming back to the Inbox in this session. */
+let lastTab: InboxTab = "important";
 const LATER_PAGE = 150;
 /** Run `fn` when the browser has nothing else to do (soon at the latest); returns a cancel function. */
 const whenIdle = (fn: () => void) => {
@@ -98,9 +101,11 @@ const mergeHead = (cur: MessageItem[], p: ListPage, keyOf: (i: MessageItem) => s
 interface RowFns {
   open: (e: React.MouseEvent, index: number) => void; toggle: (index: number, shift: boolean) => void; context: (e: React.MouseEvent, m: MessageItem, key: string) => void;
   hover: (m: MessageItem) => void; leave: () => void; drag: (e: React.DragEvent, m: MessageItem, key: string) => void;
+  /** the Newsletters tab's Unsubscribe */ unsubscribe: (m: MessageItem) => void;
 }
 /** How the rows look: MailView's layout settings, one object per combination (so rows stay memoized). */
 interface RowLook { layout: ListLayout; pictures: boolean; previewLines: 1 | 2;
+  /** rows that allow it offer Unsubscribe (the split inbox's Newsletters tab) */ unsub: boolean;
   /** the Table layout: its columns shown, in order */ cols: ColId[];
   /** the other layouts: what a row shows besides sender, subject and date */ show: Record<ShowField, boolean>;
   /** the folder's own account's name, for rows whose list does not say (a folder of one account) */ account: string }
@@ -166,6 +171,7 @@ const MessageRow = memo(function MessageRow({ m, index, rowKey, start, height, m
         {look.layout === "preview" && <span className="msg-preview" style={{ WebkitLineClamp: look.previewLines }}>{m.preview}</span>}
         </>}
       </button>
+      {look.unsub && m.canUnsubscribe && <button className="btn sm row-unsub" title={`Stop getting mail from ${m.fromName || m.fromAddr}`} onClick={(e) => { e.stopPropagation(); fns.unsubscribe(m); }}>Unsubscribe</button>}
     </div>
   );
 });
@@ -216,6 +222,43 @@ const MessageList = memo(function MessageList({ items, keyOf, rowHeight, scrolle
   );
 });
 
+/** The Screener: one row per person writing to you for the first time, with their newest message, and the decision. */
+function ScreenerList({ senders, activeId, onOpen, onDecide }: {
+  senders: Waiting[] | null; activeId?: string; onOpen: (w: Waiting) => void; onDecide: (w: Waiting, d: Decision) => void;
+}) {
+  usePref("dateStyle"); // the dates follow the setting
+  if (!senders) return <div role="status" aria-label="Loading the Screener">{Array.from({ length: 4 }, (_, i) => <div key={i} className="skeleton-row" />)}</div>;
+  if (!senders.length) {
+    return (
+      <div className="list-empty">
+        <EmptyState icon="inbox" title="Nobody waiting" text="People who write to you for the first time wait here until you let them into your inbox." />
+      </div>
+    );
+  }
+  return (
+    <ul className="screener-list" aria-label="Senders waiting in the Screener">
+      {senders.map((w) => (
+        <li key={w.address} className={`screener-row${activeId === w.messageId ? " active" : ""}`}>
+          <Avatar className="msg-av" name={w.name} address={w.address} />
+          <button className={`screener-main${w.unread ? " unseen" : ""}`} onClick={() => onOpen(w)} title="Read their newest message">
+            <span className="screener-who"><b>{w.name || w.address}</b>{w.name && <span className="hint">{w.address}</span>}</span>
+            <span className="screener-subject">{w.subject || "(no subject)"}{w.count > 1 && <span className="hint"> · {plural(w.count, "message")}</span>}</span>
+            <span className="screener-date">{fmtDate(w.date)}</span>
+          </button>
+          <div className="screener-ask">
+            <span className="hint">First time writing to you. Let them into your inbox?</span>
+            <span className="row">
+              <button className="btn sm primary" onClick={() => onDecide(w, "yes")} title="Their mail goes to Important from now on">Yes</button>
+              <button className="btn sm" onClick={() => onDecide(w, "newsletter")} title="Their mail goes to Newsletters from now on">Newsletter</button>
+              <button className="btn sm danger" onClick={() => onDecide(w, "no")} title="Their mail goes to Junk, now and from now on">No</button>
+            </span>
+          </div>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 /** Memo: App passes stable props (callbacks, the search object), so its other state changes do not redraw the list and reader. */
 export const MailView = memo(MailViewImpl);
 function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUnseen, onCompose, focus, onFocused, rechecking = false, tools }: {
@@ -233,6 +276,25 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
   const [ctxKey, setCtxKey] = useState<string | null>(null);
   const [sourceId, setSourceId] = useState<string | null>(null);
   const isUnified = acrossAccounts(folder.id); // every account's inbox (or a smart folder, or VIPs' mail) in one list
+  // the split inbox: an Inbox (or All inboxes) shown as tabs by the kind of mail, with the Screener (screener.ts)
+  const [split, , splitKnown] = useSplitInbox();
+  const isInbox = folder.specialUse === "\\Inbox" && !isShared(folder);
+  const tabbed = split && isInbox && !search;
+  const [tab, setTabState] = useState<InboxTab>(lastTab);
+  const setTab = (next: InboxTab) => { lastTab = next; setTabState(next); };
+  const category = tabbed ? tab : undefined;
+  // not known yet whether the Inbox is split, and it was last time: wait for the tabs instead of showing all mail for a moment
+  const waitSplit = listWaitsForSplit(splitKnown, getPref("splitInbox"), isInbox, !!search);
+  // no message list to load: waiting for the tabs, or the Screener (its own list of senders)
+  const noList = waitSplit || category === "screener";
+  const [screener, setScreener] = useState<ScreenerView | null>(null);
+  const screenerGen = useRef(0);
+  const reloadScreener = useStableFn(() => {
+    if (!tabbed) return;
+    const g = ++screenerGen.current;
+    loadScreener(isUnified ? undefined : folder.accountId).then((v) => { if (g === screenerGen.current) setScreener(v); }).catch(() => {});
+  });
+  useEffect(() => { setScreener(null); reloadScreener(); }, [folder.id, tabbed]);
   const vips = useVips();
   const vipAddrs = useMemo(() => vipSet(vips), [vips]);
   const { labels: allLabels } = useLabels(folder.accountId);
@@ -255,7 +317,8 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
   const showKey = SHOW_FIELDS.map((f) => (show[f.id] ? 1 : 0)).join("");
   const ownAccount = accounts.find((a) => a.id === folder.accountId)?.name ?? "";
   // (keyed by strings, so a new parse of the same prefs keeps the rows memoized)
-  const look = useMemo<RowLook>(() => ({ layout, pictures, previewLines, cols: shownKey.split(",") as ColId[], show, account: ownAccount }), [layout, pictures, previewLines, shownKey, showKey, ownAccount]);
+  const unsub = category === "newsletters";
+  const look = useMemo<RowLook>(() => ({ layout, pictures, previewLines, unsub, cols: shownKey.split(",") as ColId[], show, account: ownAccount }), [layout, pictures, previewLines, unsub, shownKey, showKey, ownAccount]);
   const [colsMenu, setColsMenu] = useState<{ x: number; y: number } | null>(null);
   const ROW = layout === "compact" ? 34 : layout === "table" ? 32 : layout === "preview" ? (previewLines === 1 ? 84 : 102) : pictures ? 68 : 52;
   const [items, setItems] = useState<MessageItem[]>([]);
@@ -299,11 +362,11 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
       return `/accounts/${folder.accountId}/search?q=${encodeURIComponent(search.q)}&scope=${search.scope}&folderId=${folder.id}${search.text ? "&text=1" : ""}&limit=${limit}` +
         (cursor ? `&beforeDate=${encodeURIComponent(cursor.date)}&beforeId=${cursor.id}` : "");
     }
-    return `${listBase(folder.id)}limit=${limit}${filter !== "all" ? `&filter=${filter}` : ""}${sort !== "date_desc" ? `&sort=${sort}` : ""}${threadMode ? "&threads=1" : ""}${wantPreview ? "&preview=1" : ""}` +
+    return `${listBase(folder.id)}limit=${limit}${filter !== "all" ? `&filter=${filter}` : ""}${sort !== "date_desc" ? `&sort=${sort}` : ""}${threadMode ? "&threads=1" : ""}${wantPreview ? "&preview=1" : ""}${category ? `&category=${category}` : ""}` +
       (cursor ? `&cursor=${encodeURIComponent(JSON.stringify({ v: cursor.v ?? cursor.date, id: cursor.id }))}` : "");
   };
 
-  const firstPath = listPath(folder.id, { filter, sort, threads: threadMode, preview: wantPreview });
+  const firstPath = listPath(folder.id, { filter, sort, threads: threadMode, preview: wantPreview, category });
   const hoverTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   // Warm what a click would open, once the pointer rests on a row for a moment.
   const prefetchSoon = (m: MessageItem) => {
@@ -349,6 +412,11 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
     if (keep) setNext(null); // (no "load more" of the old query meanwhile)
     else { setItems(cached?.items ?? []); setNext(cached?.next ?? null); setMeta(null); setReady(!!cached); }
     setSelection(null); setChecked(new Set()); setWholeFolder(false); anchor.current = null;
+    if (noList) {
+      setItems([]); setNext(null); setReady(!waitSplit); setSyncing(false);
+      if (!waitSplit && !isUnified) api(`/folders/${folder.id}/sync?ifStale=1`, { method: "POST" }).catch(() => {});
+      return;
+    }
     if (search) {
       setSyncing(false);
       runSearch.current();
@@ -363,13 +431,15 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
       if (kept && p.next) setItems((cur) => mergeHead(cur, p, keyOf, true)); else { setItems((cur) => reconcile(cur, p.items)); setNext(p.next); }
       setReady(true);
     }).catch(() => g === gen.current && setReady(true));
-  }, [folder.id, filter, sort, threadMode, searchKey, reloadTick, wantPreview]);
+  }, [folder.id, filter, sort, threadMode, searchKey, reloadTick, wantPreview, category, noList]);
 
   // Refresh the head of the list. Also reconciles server-side removals (moved/deleted/replaced drafts):
   // everything newer than the oldest refreshed item must be in the refreshed page, otherwise it is gone.
   const refreshRef = useRef<() => Promise<void>>(async () => {});
   refreshRef.current = async () => {
     if (search) return; // results are a snapshot of the query
+    reloadScreener();
+    if (noList) return;
     const g = gen.current;
     const [f, p] = await Promise.all([isUnified ? Promise.resolve({ syncing: false } as Folder) : api<Folder>(`/folders/${folder.id}`), cload<ListPage>(firstPath)]).catch(() => [null, null] as const);
     if (!f || !p || g !== gen.current) return;
@@ -393,7 +463,7 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
     const onVisible = () => { if (!document.hidden && !liveEvents.open) refreshRef.current(); }; // (missed polls while hidden)
     document.addEventListener("visibilitychange", onVisible);
     return () => { clearInterval(t); document.removeEventListener("visibilitychange", onVisible); };
-  }, [folder.id, filter, sort, threadMode, syncing, searchKey, wantPreview]);
+  }, [folder.id, filter, sort, threadMode, syncing, searchKey, wantPreview, category, noList]);
   // the list as loaded so far is kept for coming back to this folder
   useEffect(() => { if (!search && sort === "date_desc" && ready) keepList(firstPath, items, next); }, [items, next]);
   useEffect(() => {
@@ -466,7 +536,7 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
     const p = await api<ListPage>(query(next, LATER_PAGE)).catch(() => null);
     if (p && g === gen.current) { setItems((cur) => [...cur, ...p.items]); setNext(p.next); }
     setLoading(false);
-  }, [next, loading, folder.id, filter, sort, threadMode, searchKey, wantPreview]);
+  }, [next, loading, folder.id, filter, sort, threadMode, searchKey, wantPreview, category]);
 
   const scrollToRow = useRef<((index: number) => void) | null>(null); // (MessageList's, for scrolling to a row)
   // opened from a link (a Nextcloud search result): select that message once its folder is showing
@@ -844,6 +914,12 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
       case "a": cmd("replyAll"); break;
       case "l": cmd("replyList"); break;
       case "f": cmd("forward"); break;
+      // the split inbox's tabs: previous, next
+      case "[": case "]": if (tabbed) {
+        e.preventDefault();
+        const i = INBOX_TABS.findIndex((x) => x.id === tab);
+        setTab(INBOX_TABS[(i + (e.key === "]" ? 1 : -1) + INBOX_TABS.length) % INBOX_TABS.length]!.id);
+      } break;
     }
   };
   useEffect(() => { const h = (e: KeyboardEvent) => kb.current(e); window.addEventListener("keydown", h); return () => window.removeEventListener("keydown", h); }, []);
@@ -865,11 +941,55 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
     },
     toggle: toggleRow, context: onRowContext, hover: prefetchSoon, leave: () => clearTimeout(hoverTimer.current),
     drag: (e, m, key) => { const d = dragPayload(m, key); e.dataTransfer.setData(d.type, d.data); e.dataTransfer.effectAllowed = "move"; },
+    unsubscribe: (m) => { unsubscribeRow(m); },
   };
   const rowFns = useMemo<RowFns>(() => ({
     open: (e, i) => rowLive.current.open(e, i), toggle: (i, s) => rowLive.current.toggle(i, s), context: (e, m, k) => rowLive.current.context(e, m, k),
     hover: (m) => rowLive.current.hover(m), leave: () => rowLive.current.leave(), drag: (e, m, k) => rowLive.current.drag(e, m, k),
+    unsubscribe: (m) => rowLive.current.unsubscribe(m),
   }), []);
+
+  /** Leaving a mailing list from its row (the Newsletters tab), as its List-Unsubscribe offers it; asks first. */
+  const unsubscribeRow = async (row: MessageItem) => {
+    try {
+      const m = await api<MessageFull>(`/messages/${row.id}`);
+      const u = m.unsubscribe;
+      const who = row.fromName || row.fromAddr;
+      if (!u) { toast({ kind: "error", message: `The mail from ${who} offers no way to unsubscribe.` }); return; }
+      const question = u.method === "one-click" ? `${u.target} will be asked to stop sending to you.`
+        : u.method === "mail" ? `A message asking to be removed is sent from your address to ${u.target}.`
+        : `The list's own page opens in a new tab (${new URL(u.target).hostname}), where you confirm it.`;
+      if (!(await dialog.confirm({ title: `Unsubscribe from ${who}?`, message: question, confirmLabel: "Unsubscribe" }))) return;
+      if (u.method === "link") { window.open(u.target, "_blank", "noopener,noreferrer"); return; }
+      await api(`/messages/${row.id}/unsubscribe`, { method: "POST" });
+      toast({ kind: "success", message: `Unsubscribed from ${who}. It can take a few days before the mail stops.` });
+    } catch (e: any) { toast({ kind: "error", message: e.message }); }
+  };
+
+  // the Screener: open a sender's newest message, or decide about them (with Undo, also on "z")
+  const openWaiting = (w: Waiting) => {
+    const item: MessageItem = { id: w.messageId, uid: "", subject: w.subject, fromName: w.name, fromAddr: w.address, date: w.date, seen: w.unread === 0,
+      flagged: false, answered: false, hasAttachments: false, folderId: w.folderId };
+    setSelection({ key: `m${w.messageId}`, messageId: w.messageId, threadId: null, item });
+  };
+  const decideSender = async (w: Waiting, d: Decision) => {
+    const who = w.name || w.address;
+    setScreener((cur) => cur && { ...cur, senders: cur.senders.filter((x) => x.address !== w.address), counts: { ...cur.counts, screener: Math.max(0, cur.counts.screener - 1) } });
+    setSelection((sel) => (sel && sel.item.fromAddr.toLowerCase() === w.address ? null : sel));
+    try {
+      const r = await decide(w.address, d);
+      const undo = async () => {
+        clearLastUndo();
+        try { await undecide(w.address); for (const u of r.undo) await undoMove(u); }
+        catch (e: any) { toast({ kind: "error", message: e.message }); }
+        reloadScreener(); onFolderUpdate(); setReloadTick((t) => t + 1);
+      };
+      toast({ message: decidedText(r, who), action: { label: "Undo", run: () => { undo(); } } });
+      setLastUndo(() => { undo(); });
+      if (r.moved) onFolderUpdate();
+    } catch (e: any) { toast({ kind: "error", message: e.message }); }
+    reloadScreener();
+  };
 
   const reading = !!selection;
   // the head's Filter menu: just its icon while it shows everything, highlighted with the filter's name while it filters
@@ -989,6 +1109,18 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
               {layout !== "table" && <Menu icon="sort" label="Sort" iconOnly items={sortItems} align="right" title={`Sort: ${SORT_LABELS[sort]}`} />}
               <IconButton icon="thread" label={isUnified ? `Conversations are not shown in ${folder.name}` : !dated ? "Conversations need sorting by date" : threadPref ? "Conversations are on" : "Group into conversations"} active={threadPref && dated} disabled={!dated || isUnified} onClick={() => setThreadPref(!threadPref)} />
             </div>
+            {tabbed && (
+              <div className="inbox-tabs" role="tablist" aria-label="Inbox">
+                {INBOX_TABS.map((it) => {
+                  const n = screener?.counts[it.id] ?? 0;
+                  return (
+                    <button key={it.id} role="tab" aria-selected={tab === it.id} className={tab === it.id ? "on" : ""} title={`${it.hint} ([ and ] switch tabs)`} onClick={() => setTab(it.id)}>
+                      {it.label}{n > 0 && <span className="tab-count" title={it.id === "screener" ? `${n.toLocaleString()} waiting` : `${n.toLocaleString()} unread`}>{n.toLocaleString()}</span>}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </>
         )}
         {canWhole && allLoaded && !wholeFolder && next && wholeCount > items.length && (
@@ -1016,6 +1148,11 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
             head={(id) => { const c = COLS[id]; return c.sort ? sortHead(c.label, c.sort === "date" ? "date" : c.sort) : id === "attach" ? <span className="th" title={c.label} aria-label={c.label}><Icon name="paperclip" size={12} /></span> : <span className="th">{c.label}</span>; }} />
         )}
         {layout === "table" && colsMenu && <ColumnsMenu x={colsMenu.x} y={colsMenu.y} cols={cols} onCols={setCols} onClose={() => setColsMenu(null)} />}
+        {category === "screener" ? (
+          <div className="list-scroll">
+            <ScreenerList senders={screener?.senders ?? null} activeId={selection?.messageId} onOpen={openWaiting} onDecide={decideSender} />
+          </div>
+        ) : (
         <div className={`list-scroll${search && searchBusy && items.length ? " stale" : ""}`} aria-busy={search ? searchBusy : undefined} ref={scroller} onContextMenu={onListContext}>
           {items.length === 0 && (!ready || (!!search && searchBusy)) && <div role="status" aria-label={search ? "Searching" : "Loading messages"}>{Array.from({ length: 8 }, (_, i) => <div key={i} className="skeleton-row" />)}</div>}
           {items.length === 0 && ready && !(search && searchBusy) && (
@@ -1038,6 +1175,7 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
             </div>
           )}
         </div>
+        )}
       </section>
       {sourceId && <SourceModal messageId={sourceId} onClose={() => setSourceId(null)} />}
       {pickRows && <PickTime title="Snooze until" onPick={(d) => { runBulk("snooze", undefined, pickRows, { until: d.toISOString() }); setPickRows(null); }} onClose={() => setPickRows(null)} />}

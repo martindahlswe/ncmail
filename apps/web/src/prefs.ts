@@ -19,6 +19,8 @@ const DEFAULTS = {
   readingPane: "right" as ReadingPane,
   /** The smart folders Starred and Unread in the sidebar (every account's starred or unread mail). */
   smartStarred: true, smartUnread: true,
+  /** The split inbox was on when last heard (the server keeps the switch, screener.ts): the Inbox waits for its tabs then. */
+  splitInbox: false,
   undoSend: 10, threads: true, persist: true, confirmDelete: false, readReceipt: false, theme: "auto" as ThemeId, dateStyle: "auto" as "auto" | "24h" | "12h" };
 export type Prefs = typeof DEFAULTS;
 
