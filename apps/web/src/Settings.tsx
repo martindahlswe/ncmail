@@ -1,3 +1,4 @@
+import { ShortcutSettings } from "./ShortcutSettings.tsx";
 import { useEffect, useRef, useState } from "react";
 import type { AccountSummary } from "@ncmail/shared";
 import { api } from "./api.ts";
@@ -430,15 +431,9 @@ function Look() {
       </section>
       <MessageListSettings />
       <section className="card">
-        <h3>Keyboard</h3>
-        <p className="hint">Press <kbd>?</kbd> anywhere to see every shortcut. The essentials:</p>
-        <dl className="shortcuts">
-          <dt><kbd>c</kbd></dt><dd>Write a message</dd>
-          <dt><kbd>j</kbd> <kbd>k</kbd></dt><dd>Next / previous message</dd>
-          <dt><kbd>e</kbd> <kbd>#</kbd> <kbd>!</kbd></dt><dd>Archive, delete, report spam</dd>
-          <dt><kbd>z</kbd></dt><dd>Undo</dd>
-          <dt><kbd>/</kbd></dt><dd>Search</dd>
-        </dl>
+        <h3>Keyboard shortcuts</h3>
+        <p className="hint">Change replaces a command's shortcuts with the keys you press next; Add gives it one more. A shortcut can be two keys pressed one after the other, like <kbd>g</kbd> then <kbd>i</kbd>.</p>
+        <ShortcutSettings />
       </section>
     </div>
   );

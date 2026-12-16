@@ -26,6 +26,12 @@ import { AttachmentPreview, NcFilePicker, PickTime, SourceModal, ToNextcloud } f
 import type { ComposeInit } from "./Compose.tsx";
 import { fmtDateTime } from "./format.ts";
 import { usePref } from "./prefs.ts";
+import { useHints } from "./commands.ts";
+import { withHint } from "./shortcuts.ts";
+import { openMessageWindow } from "./popout.ts";
+
+/** This page is one message in a window of its own (MessageWindow.tsx): no "Open in new window" there. */
+const soloMessage = new URLSearchParams(location.search).has("message");
 
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]!));
 
@@ -84,8 +90,14 @@ function AutoFrame({ doc, recolorWith, sheet, onCannotRecolor }: { doc: string; 
           const ok = await dialog.confirm({ title: "Open this link?", message: a.getAttribute("data-ncmail-warn"), confirmLabel: "Open anyway", danger: true });
           if (ok) window.open(a.href, "_blank", "noopener,noreferrer");
         });
-        // the app's single-key shortcuts work from inside the message too; ⌘/Ctrl/Alt keys stay the browser's (⌘C copies, it does not write a message)
-        d?.addEventListener("keydown", (e) => { if (!e.metaKey && !e.ctrlKey && !e.altKey) window.dispatchEvent(new KeyboardEvent("keydown", { key: e.key, shiftKey: e.shiftKey, bubbles: true })); });
+        // the app's shortcuts work from inside the message too. ⌘/Ctrl/Alt keys only when they are a shortcut (⌘K, ⌘O): the
+        // others stay the browser's (⌘C copies, ⌘A selects the text), as Mail does not take them
+        d?.addEventListener("keydown", (e) => {
+          const mod = e.metaKey || e.ctrlKey || e.altKey;
+          const ev = new KeyboardEvent("keydown", { key: e.key, shiftKey: e.shiftKey, metaKey: e.metaKey, ctrlKey: e.ctrlKey, altKey: e.altKey, bubbles: true, cancelable: mod });
+          window.dispatchEvent(ev);
+          if (mod && ev.defaultPrevented) e.preventDefault();
+        });
       }} />
   );
 }
@@ -114,6 +126,7 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
 }) {
   const toast = useToast();
   const dialog = useDialog();
+  const hint = useHints();
   const [unsubscribed, setUnsubscribed] = useState(false);
   const [toNc, setToNc] = useState<ToKind | null>(null);
   const [m, setM] = useState<MessageFull | null>(null);
@@ -233,7 +246,7 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
     const find = (q: string) => window.dispatchEvent(new CustomEvent("ncmail:search", { detail: q }));
     return [
       { label: `Write to ${who}`, icon: "compose", onClick: () => c.onCompose({ accountId: folder.accountId, to: fmtAddr(p) }) },
-      ...(sender && !isDraft ? [{ label: "Reply", icon: "reply" as const, hint: "r", onClick: () => reply(false) }] : []),
+      ...(sender && !isDraft ? [{ label: "Reply", icon: "reply" as const, hint: hint("reply"), onClick: () => reply(false) }] : []),
       { divider: true, label: "" },
       { label: "Copy email address", icon: "copy", onClick: () => copy(p.address) },
       ...(p.name ? [{ label: "Copy name and address", icon: "copy" as const, onClick: () => copy(fmtAddr(p)) }] : []),
@@ -261,7 +274,7 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
   /** Snooze from the phone's More menu: the same choices as the toolbar's, opened under the toolbar. */
   const snoozeMenu = () => { const r = toolbar.current?.getBoundingClientRect(); ctxMenu({ clientX: (r?.right ?? 0) - 220, clientY: r?.bottom ?? 0, preventDefault() {} }, snoozeItems); };
   const toggleSeen = () => patch({ seen: !seen });
-  const readItem = seen ? { label: "Mark as unread", icon: "mail" as const, hint: "u" } : { label: "Mark as read", icon: "mailOpen" as const, hint: "Shift I" };
+  const readItem = seen ? { label: "Mark as unread", icon: "mail" as const, hint: hint("unread") } : { label: "Mark as read", icon: "mailOpen" as const, hint: hint("read") };
   const snooze = async (d: Date) => { try { await c.act("snooze", [m.id], undefined, { until: d.toISOString() }); c.onRemoved(m.id); } catch { /* toast already shown */ } };
   const toggleLabel = async (slug: string) => {
     const has = (m.labels ?? []).includes(slug);
@@ -333,44 +346,44 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
           <IconButton icon="chevronLeft" label="Back to the list" className="back" onClick={c.onBack} />
           {isDraft ? <button className="btn sm primary" data-compose onClick={editDraft}><Icon name="edit" size={14} /> Edit draft</button> : (
             <>
-              {narrow ? <IconButton icon="reply" label="Reply" hint="r" onClick={() => reply(false)} />
-                : <button className="btn sm ghost" title="Reply (r)" onClick={() => reply(false)}><Icon name="reply" size={15} /> Reply</button>}
-              <IconButton icon="replyAll" label="Reply all" hint="a" onClick={() => reply(true)} />
-              {m.listPost && <IconButton icon="thread" label={`Reply to list (${m.listPost})`} hint="l" onClick={replyList} />}
-              <IconButton icon="forward" label="Forward" hint="f" onClick={forward} />
+              {narrow ? <IconButton icon="reply" label="Reply" hint={hint("reply")} onClick={() => reply(false)} />
+                : <button className="btn sm ghost" title={withHint("Reply", hint("reply"))} onClick={() => reply(false)}><Icon name="reply" size={15} /> Reply</button>}
+              <IconButton icon="replyAll" label="Reply all" hint={hint("replyAll")} onClick={() => reply(true)} />
+              {m.listPost && <IconButton icon="thread" label={`Reply to list (${m.listPost})`} hint={hint("replyList")} onClick={replyList} />}
+              <IconButton icon="forward" label="Forward" hint={hint("forward")} onClick={forward} />
             </>
           )}
           {/* the same order as the selection toolbar and the right-click menu: remove | mark | file */}
           <span className="sep" />
-          {mayRemove && archive && archive.id !== folder.id && <IconButton icon="archive" label="Archive" hint="e" onClick={() => run("move", archive)} />}
-          {mayRemove && <IconButton icon="trash" label={inTrash ? "Delete forever…" : "Delete"} hint="#" danger onClick={del} />}
-          {!narrow && junk && mayRemove && <IconButton icon="spam" label={inJunk ? "Not spam" : "Report spam"} hint="!" onClick={() => run(inJunk ? "notspam" : "spam")} />}
+          {mayRemove && archive && archive.id !== folder.id && <IconButton icon="archive" label="Archive" hint={hint("archive")} onClick={() => run("move", archive)} />}
+          {mayRemove && <IconButton icon="trash" label={inTrash ? "Delete forever…" : "Delete"} hint={hint("delete")} danger onClick={del} />}
+          {!narrow && junk && mayRemove && <IconButton icon="spam" label={inJunk ? "Not spam" : "Report spam"} hint={hint("spam")} onClick={() => run(inJunk ? "notspam" : "spam")} />}
           {!narrow && <>
             <span className="sep" />
             {maySeen && <IconButton icon={readItem.icon} label={readItem.label} hint={readItem.hint} onClick={toggleSeen} />}
-            {mayFlag && <IconButton icon="star" label={m.flagged ? "Remove star" : "Star"} hint="s" active={m.flagged} onClick={() => patch({ flagged: !m.flagged })} />}
-            {mayRemove && <Menu icon="clock" iconOnly label="Snooze" title="Snooze (b)" items={snoozeItems} />}
+            {mayFlag && <IconButton icon="star" label={m.flagged ? "Remove star" : "Star"} hint={hint("star")} active={m.flagged} onClick={() => patch({ flagged: !m.flagged })} />}
+            {mayRemove && <Menu icon="clock" iconOnly label="Snooze" title={withHint("Snooze", hint("snooze"))} items={snoozeItems} />}
           </>}
           <span className="sep" />
-          {mayRemove && <Menu icon="move" label="Move to" title="Move to (v)" iconOnly={narrow} filterable items={sameAcct.filter((f) => f.id !== folder.id && can(f, "i")).map((f) => ({ label: folderPath(f), onClick: () => run("move", f) }))} />}
+          {mayRemove && <Menu icon="move" label="Move to" title={withHint("Move to", hint("move"))} iconOnly={narrow} filterable items={sameAcct.filter((f) => f.id !== folder.id && can(f, "i")).map((f) => ({ label: folderPath(f), onClick: () => run("move", f) }))} />}
           {!narrow && <Menu icon="copy" iconOnly label="Copy to" filterable items={sameAcct.filter((f) => can(f, "i")).map((f) => ({ label: folderPath(f), onClick: () => copyTo(f) }))} />}
           {mayFlag && <Menu icon="tag" iconOnly label="Labels" items={allLabels.length ? allLabels.map((l) => ({ label: l.name, checked: (m.labels ?? []).includes(l.slug), onClick: () => toggleLabel(l.slug) })) : [{ label: noLabelsYet(c.accounts.find((a) => a.id === folder.accountId)), disabled: true, onClick: () => {} }]} />}
           <span style={{ flex: 1 }} />
           <Menu icon="more" iconOnly label="More" align="right" items={[
             // phones: what the toolbar has no room for, in the same order (spam | read, star, snooze)
             ...(narrow ? [
-              ...(junk && mayRemove ? [{ label: inJunk ? "Not spam" : "Report spam", icon: "spam" as const, hint: "!", onClick: () => run(inJunk ? "notspam" : "spam") }, { label: "", divider: true }] : []),
+              ...(junk && mayRemove ? [{ label: inJunk ? "Not spam" : "Report spam", icon: "spam" as const, hint: hint("spam"), onClick: () => run(inJunk ? "notspam" : "spam") }, { label: "", divider: true }] : []),
               ...(maySeen ? [{ ...readItem, onClick: toggleSeen }] : []),
-              ...(mayFlag ? [{ label: m.flagged ? "Remove star" : "Star", icon: "star" as const, hint: "s", onClick: () => patch({ flagged: !m.flagged }) }] : []),
-              ...(mayRemove ? [{ label: "Snooze", icon: "clock" as const, hint: "b", onClick: snoozeMenu }] : []),
+              ...(mayFlag ? [{ label: m.flagged ? "Remove star" : "Star", icon: "star" as const, hint: hint("star"), onClick: () => patch({ flagged: !m.flagged }) }] : []),
+              ...(mayRemove ? [{ label: "Snooze", icon: "clock" as const, hint: hint("snooze"), onClick: snoozeMenu }] : []),
               { label: "", divider: true },
             ] : []),
             ...(!isDraft ? [
-              ...(m.listPost && narrow ? [{ label: "Reply to list", icon: "thread" as const, hint: "l", onClick: replyList }] : []),
+              ...(m.listPost && narrow ? [{ label: "Reply to list", icon: "thread" as const, hint: hint("replyList"), onClick: replyList }] : []),
               { label: "Forward as attachment", icon: "forward" as const, onClick: forwardAsAttachment },
               { label: "", divider: true },
             ] : []),
-            ...(mutable ? [{ label: c.muted ? "Unmute conversation" : "Mute conversation", icon: (c.muted ? "bell" : "bellOff") as IconName, hint: "m", onClick: () => { c.onMute!(!c.muted); } }] : []),
+            ...(mutable ? [{ label: c.muted ? "Unmute conversation" : "Mute conversation", icon: (c.muted ? "bell" : "bellOff") as IconName, hint: hint("mute"), onClick: () => { c.onMute!(!c.muted); } }] : []),
             ...(folder.specialUse === "\\Sent" ? [reminder
               ? { label: "Cancel reminder", icon: "bell" as const, detail: whenLabel(new Date(reminder.due)), onClick: unremind }
               : { label: "Remind me if no reply…", icon: "bell" as const, onClick: remindMenu }] : []),
@@ -379,6 +392,9 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
             ...(integrations?.calendar ? [{ label: "Create an event…", icon: "calendar" as const, onClick: () => setToNc("event") }] : []),
             ...(integrations?.talk ? [{ label: "Share to Talk…", icon: "send" as const, onClick: () => setToNc("talk") }] : []),
             ...(integrations && (integrations.tasks || integrations.calendar || integrations.talk) ? [{ label: "", divider: true }] : []),
+            ...(!soloMessage ? [{ label: "Open in new window", icon: "popOut" as const, hint: hint("openWindow"), onClick: () => {
+              openMessageWindow(m.id).then((ok) => { if (!ok) toast({ kind: "error", message: "A new window could not be opened." }); });
+            } }] : []),
             { label: "Print", icon: "file", onClick: () => printMessage(m, showImages) },
             { label: "View source and headers", icon: "info", onClick: () => setShowSource(true) },
             { label: "Download as .eml", icon: "download", onClick: () => { window.location.href = `/api/messages/${m.id}/source?download=1`; } },

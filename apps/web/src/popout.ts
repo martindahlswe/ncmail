@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 import { api } from "./api.ts";
-import { inFrame } from "./embed.ts";
+import { askParentToOpenMessage, inFrame } from "./embed.ts";
 import type { ComposeInit, SentInfo } from "./Compose.tsx";
 import type { useToast } from "./ui.tsx";
 
@@ -18,7 +18,9 @@ const CHANNEL = "ncmail.compose";
 /** The window's name: one window per message, and a second press does not open another (the composer closes). */
 const name = (token: string) => `ncmail-compose-${token}`;
 
-export type Note = { type: "sent"; id: string; info: SentInfo } | { type: "ack"; id: string } | { type: "changed" } | { type: "handoff"; token: string };
+export type Note = { type: "sent"; id: string; info: SentInfo } | { type: "ack"; id: string } | { type: "changed" } | { type: "handoff"; token: string }
+  // a message window archived, moved or deleted its message and closed: the app says so, with Undo
+  | { type: "done"; message: string; undo: string | null };
 
 /**
  * The window first, at once (a browser opens a window only right after a click), on its final address; the message
@@ -76,22 +78,40 @@ export function tellSent(info: SentInfo): Promise<boolean> {
     ch.postMessage({ type: "sent", id, info } satisfies Note);
   });
 }
-export function tellChanged() { const ch = channel(); ch.postMessage({ type: "changed" } satisfies Note); ch.close(); }
+export function tellChanged() { if (typeof BroadcastChannel === "undefined") return; const ch = channel(); ch.postMessage({ type: "changed" } satisfies Note); ch.close(); }
+/** In a message window: what it did to its message before it closed, for the app to say (with Undo). */
+export function tellDone(message: string, undo: string | null) { if (typeof BroadcastChannel === "undefined") return; const ch = channel(); ch.postMessage({ type: "done", message, undo } satisfies Note); ch.close(); }
 
-/** In the app: listens to the composer windows. */
-export function useComposeWindows(onSent: (s: SentInfo) => void, onChanged: () => void) {
-  const live = useRef({ onSent, onChanged });
-  live.current = { onSent, onChanged };
+/** In the app: listens to the composer windows and the message windows. */
+export function useComposeWindows(onSent: (s: SentInfo) => void, onChanged: () => void, onDone?: (message: string, undo: string | null) => void) {
+  const live = useRef({ onSent, onChanged, onDone });
+  live.current = { onSent, onChanged, onDone };
   useEffect(() => {
-    if (!canPopOut) return;
+    // (message windows open inside Nextcloud too, on Nextcloud's own page: see openMessageWindow)
+    if (typeof BroadcastChannel === "undefined") return;
     const ch = channel();
     ch.onmessage = (e: MessageEvent<Note>) => {
       const m = e.data;
-      if (m.type === "sent") { ch.postMessage({ type: "ack", id: m.id } satisfies Note); live.current.onSent(m.info); live.current.onChanged(); }
+      if (m.type === "sent") { if (!canPopOut) return; ch.postMessage({ type: "ack", id: m.id } satisfies Note); live.current.onSent(m.info); live.current.onChanged(); }
       else if (m.type === "changed") live.current.onChanged();
+      else if (m.type === "done") { live.current.onChanged(); live.current.onDone?.(m.message, m.undo); }
     };
     return () => ch.close();
   }, []);
+}
+
+/**
+ * A message in a browser window of its own: a page that shows only that message (MessageWindow.tsx), `?message=<id>`.
+ * One window per message: opening it again brings the open one back. Inside Nextcloud the window is Nextcloud's own page
+ * for Mail (`…/apps/ncmail/?message=<id>&window=1`), opened by that page: Mail's session lives in Nextcloud's frame, so a
+ * window on Mail's own address would have none, while Nextcloud's page signs its frame in as always. Resolves false when
+ * the browser blocked the window.
+ */
+export function openMessageWindow(id: string): Promise<boolean> {
+  if (inFrame) return askParentToOpenMessage(id);
+  const url = new URL(location.href);
+  url.search = `?message=${encodeURIComponent(id)}`; url.hash = "";
+  return Promise.resolve(!!window.open(url.toString(), `ncmail-message-${id}`, "popup,width=900,height=760"));
 }
 
 /** "Sending…" with Undo (or "Message sent"), the same in the app and in a composer window. Undo opens the message again. */

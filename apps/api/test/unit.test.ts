@@ -1994,3 +1994,217 @@ describe("the composer's encryption hint (apps/web/src/encryptSuggest.ts)", asyn
     expect(canEncryptTo(c, "c@example.test")).toBe(false);
   });
 });
+
+describe("the command palette's matching and order (apps/web/src/fuzzy.ts)", async () => {
+  const { fuzzyMatch, rank, remember } = await import("../../web/src/fuzzy.ts");
+  const titles = (r: { item: { title: string } }[]) => r.map((x) => x.item.title);
+  const item = (title: string, words?: string) => ({ key: title, title, words });
+
+  it("finds the letters typed, in order, anywhere in the name; case and accents do not matter", () => {
+    expect(fuzzyMatch("arc", "Archive")).toBeTruthy();
+    expect(fuzzyMatch("ARC", "archive")).toBeTruthy();
+    expect(fuzzyMatch("mvt", "Move to…")).toBeTruthy();
+    expect(fuzzyMatch("ko", "Kö")).toBeTruthy();
+    expect(fuzzyMatch("kö", "Ko")).toBeTruthy();
+    expect(fuzzyMatch("xyz", "Archive")).toBeNull();
+    expect(fuzzyMatch("evihcra", "Archive")).toBeNull(); // order matters
+    expect(fuzzyMatch("archives", "Archive")).toBeNull();
+  });
+
+  it("needs every word to match, in any order", () => {
+    expect(fuzzyMatch("to move", "Move to…")).toBeTruthy();
+    expect(fuzzyMatch("move zz", "Move to…")).toBeNull();
+    expect(fuzzyMatch("   ", "Archive")).toEqual({ score: 0, indices: [] });
+  });
+
+  it("gives the matched letters for highlighting, preferring the starts of words", () => {
+    expect(fuzzyMatch("arc", "Archive")!.indices).toEqual([0, 1, 2]);
+    expect(fuzzyMatch("ra", "Reply all")!.indices).toEqual([0, 6]);
+    expect(fuzzyMatch("gti", "Go to Inbox")!.indices).toEqual([0, 3, 6]);
+  });
+
+  it("counts starts of words and letters together more than scattered ones", () => {
+    expect(fuzzyMatch("inb", "Inbox")!.score).toBeGreaterThan(fuzzyMatch("inb", "Find in Bin")!.score);
+    expect(fuzzyMatch("ma", "Mark as read")!.score).toBeGreaterThan(fuzzyMatch("ma", "Format")!.score);
+    expect(fuzzyMatch("sent", "Sent")!.score).toBeGreaterThan(fuzzyMatch("sent", "Sent items of last year")!.score);
+  });
+
+  it("ranks the best first, ties in the given order, other words below the title", () => {
+    const items = [item("Mark as unread"), item("Mark as read"), item("Archive"), item("Delete", "trash remove"), item("Trash")];
+    expect(titles(rank(items, "read"))).toEqual(["Mark as read", "Mark as unread"]);
+    expect(titles(rank(items, "trash"))).toEqual(["Trash", "Delete"]);
+    expect(titles(rank(items, "zzz"))).toEqual([]);
+    expect(titles(rank(items, ""))).toEqual(items.map((i) => i.title));
+  });
+
+  it("puts recent choices first, the latest first, but only among what matches", () => {
+    const items = [item("Archive"), item("Reply"), item("Forward"), item("Reply all")];
+    expect(titles(rank(items, "", ["Forward", "Reply"]))).toEqual(["Forward", "Reply", "Archive", "Reply all"]);
+    expect(titles(rank(items, "rep", []))).toEqual(["Reply", "Reply all"]);
+    expect(titles(rank(items, "rep", ["Reply all"]))).toEqual(["Reply all", "Reply"]);
+    expect(titles(rank(items, "arch", ["Reply all"]))).toEqual(["Archive"]);
+    expect(remember(["a", "b", "c"], "b")).toEqual(["b", "a", "c"]);
+    expect(remember(["a", "b"], "z", 2)).toEqual(["z", "a"]);
+  });
+
+  it("finds a thing by its other words only by the starts of words", () => {
+    const items = [item("Write a new message", "new message compose"), item("Delete", "trash remove")];
+    expect(titles(rank(items, "acme"))).toEqual([]);
+    expect(titles(rank(items, "tras"))).toEqual(["Delete"]);
+    expect(titles(rank(items, "comp"))).toEqual(["Write a new message"]);
+  });
+});
+
+describe("keyboard shortcuts (apps/web/src/shortcuts.ts)", async () => {
+  const {
+    COMMAND, COMMANDS, CUSTOMIZABLE, RESERVED, allConflicts, comboFromEvent, combosFromEvent, conflictsOf, defaultKeys, effectiveMap, formatShortcut, hintOf, lookup, lookupEvent,
+    normalizeCombo, parseCustom, parseShortcut, withHint, worksInFields,
+  } = await import("../../web/src/shortcuts.ts");
+  const ids = CUSTOMIZABLE.map((d) => d.id);
+
+  it("writes keys one way: modifiers in order, letters lower case, Shift only where it says something", () => {
+    expect(normalizeCombo("e")).toBe("e");
+    expect(normalizeCombo("I")).toBe("Shift+i");
+    expect(normalizeCombo("shift+I")).toBe("Shift+i");
+    expect(normalizeCombo("Shift+Ctrl+K")).toBe("Mod+Shift+k");
+    expect(normalizeCombo("cmd+k")).toBe("Mod+k");
+    expect(normalizeCombo("Shift+#")).toBe("#");
+    expect(normalizeCombo("esc")).toBe("Escape");
+    expect(normalizeCombo("shift+down")).toBe("Shift+ArrowDown");
+    expect(normalizeCombo("Mod++")).toBe("Mod+Plus");
+    expect(normalizeCombo("f5")).toBe("F5");
+    expect(normalizeCombo("Ctrl+Cmd+a")).toBe("Mod+Ctrl+a");
+    expect(normalizeCombo("Ctrl+a")).toBe("Mod+a");
+    expect(normalizeCombo("Hyper+k")).toBeNull();
+    expect(normalizeCombo("Mod+")).toBeNull();
+    expect(normalizeCombo("Banana")).toBeNull();
+  });
+
+  it("takes sequences of up to three keys and refuses what is not a key", () => {
+    expect(parseShortcut("g  i")).toBe("g i");
+    expect(parseShortcut("g Shift+I")).toBe("g Shift+i");
+    expect(parseShortcut("g nope")).toBeNull();
+    expect(parseShortcut("")).toBeNull();
+    expect(parseShortcut("a b c d")).toBeNull();
+  });
+
+  it("reads a key press as the key it is written as, on a Mac and elsewhere", () => {
+    expect(comboFromEvent({ key: "e" })).toBe("e");
+    expect(comboFromEvent({ key: "I", shiftKey: true })).toBe("Shift+i");
+    expect(comboFromEvent({ key: "#", shiftKey: true })).toBe("#");
+    expect(comboFromEvent({ key: "?", shiftKey: true })).toBe("?");
+    expect(comboFromEvent({ key: "k", metaKey: true }, true)).toBe("Mod+k");
+    expect(comboFromEvent({ key: "k", ctrlKey: true }, false)).toBe("Mod+k");
+    expect(comboFromEvent({ key: "K", ctrlKey: true, shiftKey: true }, false)).toBe("Mod+Shift+k");
+    expect(comboFromEvent({ key: "k", ctrlKey: true }, true)).toBeNull(); // a Mac's Ctrl K is the text field's
+    expect(comboFromEvent({ key: "a", metaKey: true, ctrlKey: true }, true)).toBe("Mod+Ctrl+a");
+    expect(comboFromEvent({ key: "ArrowDown", shiftKey: true })).toBe("Shift+ArrowDown");
+    expect(comboFromEvent({ key: " " })).toBe("Space");
+    expect(comboFromEvent({ key: "Shift", shiftKey: true })).toBeNull();
+    expect(comboFromEvent({ key: "Dead" })).toBeNull();
+    // every default is something a key press can give
+    for (const d of COMMANDS) for (const k of [...d.keys, ...(d.mac ?? [])]) expect(parseShortcut(k), `${d.id}: ${k}`).toBe(k);
+  });
+
+  it("reads [ and ] typed with Option (Mac) or AltGr (Windows), as on Nordic and German keyboards", () => {
+    expect(combosFromEvent({ key: "[", altKey: true }, true)).toEqual(["Alt+[", "["]);
+    expect(combosFromEvent({ key: "]", altKey: true, ctrlKey: true }, false)).toEqual(["Mod+Alt+]", "]"]);
+    expect(combosFromEvent({ key: "[" }, true)).toEqual(["["]);
+    expect(combosFromEvent({ key: "p", altKey: true }, true)).toEqual(["Alt+p"]);
+    const map = effectiveMap();
+    expect(lookupEvent(map, ids, [], ["Alt+[", "["])).toEqual({ combo: "[", exact: ["prevTab"], prefix: false });
+    expect(lookupEvent(effectiveMap({ archive: ["Alt+["] }), ids, [], ["Alt+[", "["])!.combo).toBe("Alt+[");
+  });
+
+  it("shows shortcuts as the list of shortcuts writes them", () => {
+    expect(formatShortcut("Mod+k", true)).toBe("⌘ K");
+    expect(formatShortcut("Mod+k", false)).toBe("Ctrl K");
+    expect(formatShortcut("Shift+i", false)).toBe("Shift I");
+    expect(formatShortcut("g i", false)).toBe("g then i");
+    expect(formatShortcut("Escape", false)).toBe("Esc");
+    expect(formatShortcut("Mod+Ctrl+a", true)).toBe("⌃ ⌘ A");
+  });
+
+  it("lets only Mod or Alt keys (and function keys) work while typing in a field", () => {
+    expect(worksInFields("Mod+k")).toBe(true);
+    expect(worksInFields("Alt+p")).toBe(true);
+    expect(worksInFields("F2")).toBe(true);
+    expect(worksInFields("p")).toBe(false);
+    expect(worksInFields("Shift+p")).toBe(false);
+    expect(worksInFields("Escape")).toBe(false);
+  });
+
+  it("keeps the shortcuts Mail always had, and adds no default the browser keeps for itself", () => {
+    const map = effectiveMap({}, false);
+    const is = (keys: string, id: string) => expect(lookup(map, ids, keys.split(" ")), keys).toEqual({ exact: [id], prefix: false });
+    for (const [k, id] of [["j", "next"], ["k", "prev"], ["Enter", "open"], ["Escape", "close"], ["/", "search"], ["g i", "goInbox"], ["g s", "goSent"], ["g d", "goDrafts"],
+      ["g a", "goArchive"], ["g t", "goTrash"], ["g j", "goJunk"], ["[", "prevTab"], ["]", "nextTab"], ["?", "help"], ["c", "compose"], ["r", "reply"], ["a", "replyAll"],
+      ["l", "replyList"], ["f", "forward"], ["e", "archive"], ["#", "delete"], ["Delete", "delete"], ["Backspace", "delete"], ["!", "spam"], ["Shift+i", "read"], ["u", "unread"],
+      ["s", "star"], ["b", "snooze"], ["m", "mute"], ["v", "move"], ["x", "select"], ["Shift+ArrowDown", "extendDown"], ["Mod+a", "selectAll"], ["z", "undo"]]) is(k!, id!);
+    // and the new ones
+    for (const [k, id] of [["Mod+k", "palette"], ["Mod+o", "openWindow"], ["Mod+/", "help"], ["Mod+Shift+f", "forward"], ["Mod+Backspace", "delete"], ["Shift+u", "unread"],
+      ["Mod+Shift+u", "toggleRead"], ["Mod+Shift+l", "star"], ["Shift+l", "replyList"], ["Mod+z", "undo"]]) is(k!, id!);
+    expect(lookup(effectiveMap({}, true), ids, ["Mod+Ctrl+a"]).exact).toEqual(["archive"]);
+    expect(lookup(map, ids, ["Mod+Ctrl+a"]).exact).toEqual([]);
+    for (const mac of [true, false]) for (const d of COMMANDS) for (const k of defaultKeys(d, mac)) expect(RESERVED[k], `${d.id}: ${k}`).toBeUndefined();
+  });
+
+  it("has defaults that do not clash, on a Mac or elsewhere", () => {
+    expect(allConflicts(effectiveMap({}, true))).toEqual([]);
+    expect(allConflicts(effectiveMap({}, false))).toEqual([]);
+    // the composer's ⌘K (a link) is not the palette's: the composer keeps it
+    expect(conflictsOf("palette", effectiveMap())).toEqual([]);
+    expect(new Set(COMMANDS.map((d) => d.id)).size).toBe(COMMANDS.length);
+  });
+
+  it("reads what Settings kept safely: unknown commands, fixed ones and keys that are not keys are dropped", () => {
+    expect(parseCustom(JSON.stringify({ archive: ["y", "nope nope nope nope"], send: ["Mod+j"], gone: ["x"], delete: [], star: "s" }))).toEqual({ archive: ["y"], delete: [] });
+    expect(parseCustom("not json")).toEqual({});
+    expect(parseCustom("[1]")).toEqual({});
+    expect(parseCustom("")).toEqual({});
+    const map = effectiveMap({ archive: ["y"], delete: [] }, false);
+    expect(map.archive).toEqual(["y"]);
+    expect(map.delete).toEqual([]);
+    expect(map.reply).toEqual(["r"]);
+    expect(effectiveMap({ send: ["Mod+j"] }).send).toEqual(["Mod+Enter"]); // the composer's keys stay
+    expect(effectiveMap({}, true).archive).toEqual(["e", "Mod+Ctrl+a"]);
+    expect(defaultKeys(COMMAND.get("archive")!, false)).toEqual(["e"]);
+  });
+
+  it("finds clashes: the same keys, one sequence starting another, keys the browser keeps", () => {
+    const same = conflictsOf("archive", effectiveMap({ archive: ["r"] }));
+    expect(same.map((c) => [c.other, c.reason])).toEqual([["reply", "same"]]);
+    const prefix = conflictsOf("archive", effectiveMap({ archive: ["g"] }));
+    expect(prefix.length).toBeGreaterThanOrEqual(6);
+    expect(prefix.every((c) => c.reason === "prefix" && c.other.startsWith("go"))).toBe(true);
+    expect(conflictsOf("archive", effectiveMap({ archive: ["Mod+r"] })).map((c) => c.reason)).toEqual(["reserved"]);
+    expect(conflictsOf("archive", effectiveMap({ archive: ["Mod+c"] })).map((c) => c.reason)).toEqual(["reserved"]);
+    // a list key does not clash with the composer's own (never pressed in the same place)
+    expect(conflictsOf("archive", effectiveMap({ archive: ["Mod+s"] }))).toEqual([]);
+    // a pair is reported once
+    expect(allConflicts(effectiveMap({ archive: ["r"] })).length).toBe(1);
+  });
+
+  it("knows what a key pressed means: a command, or the start of a sequence", () => {
+    const map = effectiveMap();
+    expect(lookup(map, ids, ["e"])).toEqual({ exact: ["archive"], prefix: false });
+    expect(lookup(map, ids, ["g"])).toEqual({ exact: [], prefix: true });
+    expect(lookup(map, ids, ["g", "a"])).toEqual({ exact: ["goArchive"], prefix: false });
+    expect(lookup(map, ["reply"], ["e"])).toEqual({ exact: [], prefix: false }); // only among what can run here
+    const custom = effectiveMap({ archive: ["y"] });
+    expect(lookup(custom, ids, ["y"]).exact).toEqual(["archive"]);
+    expect(lookup(custom, ids, ["e"]).exact).toEqual([]);
+  });
+
+  it("shows the keys as they are now in tooltips", () => {
+    expect(hintOf("archive", effectiveMap(), false)).toBe("e");
+    expect(hintOf("read", effectiveMap(), false)).toBe("Shift I");
+    expect(hintOf("goInbox", effectiveMap(), false)).toBe("g then i");
+    const changed = effectiveMap(parseCustom(JSON.stringify({ archive: ["Mod+Shift+a"], reply: [], delete: ["d", "Delete"] })), false);
+    expect(hintOf("archive", changed, true)).toBe("⌘ Shift A");
+    expect(hintOf("reply", changed, false)).toBe("");
+    expect(hintOf("delete", changed, false)).toBe("d");
+    expect(withHint("Archive", hintOf("archive", changed, false))).toBe("Archive (Ctrl Shift A)");
+    expect(withHint("Reply", "")).toBe("Reply");
+  });
+});

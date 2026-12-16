@@ -70,3 +70,36 @@ test("disabling a user in Nextcloud ends their Mail session", async ({ page }) =
     await expect.poll(async () => (await (await page.request.get(`${SERVICE_URL}/api/auth/me`)).json()).user, { timeout: 15_000 }).toBeNull();
   } finally { occ("user:delete", dora.user); }
 });
+
+test("Open in new window: Nextcloud's page opens the message alone, and its frame signs in there too", async ({ page, context }) => {
+  await signIn(page);
+  await page.goto("/apps/ncmail/");
+  await expect(addAccount(page)).toBeVisible({ timeout: 30_000 });
+  // what the frame asks when a message is opened in a new window (its id: none of this new user's, so the window says so)
+  const frame = page.frames().find((f) => f.url().startsWith(SERVICE_URL))!;
+  const opened = context.waitForEvent("page");
+  await frame.evaluate(() => window.parent.postMessage({ type: "ncmail:open-window", message: "424242" }, "*"));
+  const win = await opened;
+  await win.waitForLoadState();
+  const url = new URL(win.url());
+  expect(url.origin).toBe("http://127.0.0.1:8099");
+  expect(url.pathname).toMatch(/\/apps\/ncmail\/?$/);
+  expect(Object.fromEntries(url.searchParams)).toEqual({ message: "424242", window: "1" });
+  // without Nextcloud's header, the frame on the message alone, signed in: the service answers for this user (no message there)
+  await expect(win.locator("#header")).toHaveCount(0);
+  await expect(win.locator(`iframe[src="${SERVICE_URL}/?message=424242"]`)).toHaveCount(1);
+  const solo = win.frameLocator(`iframe[src^="${SERVICE_URL}"]`);
+  await expect(solo.getByRole("button", { name: "Close" })).toBeVisible({ timeout: 30_000 });
+  await expect(solo.getByText(/Open Mail from Nextcloud|Your session has ended/)).toHaveCount(0);
+  // Close in the frame closes the window (Nextcloud's page does it: a frame cannot)
+  const closed = win.waitForEvent("close");
+  await solo.getByRole("button", { name: "Close" }).click();
+  await closed;
+  // a window the browser blocks is said to the frame
+  const reply = frame.evaluate(() => new Promise<string>((resolve) => {
+    window.addEventListener("message", (e) => { if (typeof e.data?.type === "string" && e.data.type.startsWith("ncmail:window-")) resolve(e.data.type); });
+  }));
+  await page.evaluate(() => { window.open = () => null; });
+  await frame.evaluate(() => window.parent.postMessage({ type: "ncmail:open-window", message: "424242" }, "*"));
+  expect(await reply).toBe("ncmail:window-blocked");
+});

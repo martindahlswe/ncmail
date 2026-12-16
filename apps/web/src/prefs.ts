@@ -25,6 +25,8 @@ const DEFAULTS = {
   composeFormat: "rich" as "rich" | "plain",
   /** A reply to a plain-text message starts as plain text, one to a rich message as rich text. */
   replyInOriginalFormat: false,
+  /** The keyboard shortcuts changed in Settings, as JSON (shortcuts.ts: parseCustom); "" is every command's defaults. */
+  shortcuts: "",
   undoSend: 10, threads: true, persist: true, confirmDelete: false, readReceipt: false, theme: "auto" as ThemeId, dateStyle: "auto" as "auto" | "24h" | "12h" };
 export type Prefs = typeof DEFAULTS;
 
