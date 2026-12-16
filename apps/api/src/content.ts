@@ -88,6 +88,10 @@ export const HEADERS_VERSION = 6;
 export interface AttachmentMeta { idx: number; filename: string; contentType: string; size: number; inline: boolean; part?: string; approx?: boolean }
 
 /** Parse a raw RFC822 source into what we cache: html (cid images inlined as data URIs), text, attachment list. */
+/** The values of the Autocrypt headers (unfolded), at most 3 and 64 KB each: more is never a valid header. */
+const autocryptLines = (lines: { key: string; line: string }[] | undefined): string[] =>
+  (lines ?? []).filter((l) => l.key === "autocrypt").slice(0, 3).map((l) => l.line.replace(/^[^:]*:/, "").replace(/\r?\n[ \t]/g, " ").trim()).filter((v) => v.length <= 65_536);
+
 export async function parseSource(source: NodeJS.ReadableStream | Buffer) {
   const p: ParsedMail = await simpleParser(source as any);
   let html = typeof p.html === "string" ? p.html : "";
@@ -135,6 +139,9 @@ export async function parseSource(source: NodeJS.ReadableStream | Buffer) {
         unsubscribe: parseUnsubscribe(p.headerLines as any),
         listPost: parseListPost(p.headerLines as any),
         receipt: parseReceiptRequest(p.headerLines as any),
+        // the sender's key, when it came along (secure/encryption.ts: noteAutocrypt), and the date Autocrypt's rules go by
+        autocrypt: autocryptLines(p.headerLines as any),
+        date: p.date && !Number.isNaN(p.date.getTime()) ? p.date.toISOString() : null,
         v: HEADERS_VERSION,
         auth: parseAuth(p.headers.get("authentication-results"), p.headers.get("received-spf")),
         ...(secure ? { secure } : {}),

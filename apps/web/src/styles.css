@@ -937,3 +937,7 @@ html.message-solo-page, html.message-solo-page body { height: 100%; overflow: hi
 .sc-actions { display: flex; gap: 6px; justify-content: flex-end; min-width: 150px; }
 .sc-clash { grid-column: 1 / -1; color: var(--c-warning); font-size: 12.5px; }
 @media (max-width: 640px) { .sc-row { grid-template-columns: 1fr auto; } .sc-actions { grid-column: 1 / -1; justify-content: flex-start; min-width: 0; } }
+/* Settings > (account) > Encryption: making a key, and the choices for finding and sharing keys (EncryptionSetup.tsx) */
+.key-setup form { display: grid; gap: 10px; max-width: 420px; }
+.key-setup .row { flex-wrap: wrap; }
+.encryption-options { display: grid; gap: 12px; }

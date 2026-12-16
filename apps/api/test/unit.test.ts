@@ -2408,3 +2408,133 @@ describe("new-mail notification rules", async () => {
     expect(announces({ ...base, quiet: true, important: true })).toBe(false);
   });
 });
+
+describe("Autocrypt headers (secure/autocrypt.ts)", async () => {
+  const { parseAutocrypt, pickAutocrypt, autocryptValue, autocryptUpdate, autocryptCurrent, STALE_MS } = await import("../src/secure/autocrypt.ts");
+  const KEY = Buffer.from("\x98\x33not-really-a-key-but-bytes", "latin1");
+
+  it("builds a folded header and reads it back", () => {
+    const v = autocryptValue("Alice@Example.org", true, KEY);
+    expect(v.startsWith("addr=alice@example.org; prefer-encrypt=mutual; keydata=")).toBe(true);
+    expect(`Autocrypt: ${v}`.split("\r\n").every((l) => l.length <= 78)).toBe(true);
+    expect(parseAutocrypt(v.replace(/\r\n/g, ""))).toEqual({ addr: "alice@example.org", preferEncrypt: true, keydata: KEY });
+    const long = autocryptValue("a@b.se", false, Buffer.alloc(600, 7));
+    expect(long.split("\r\n").length).toBeGreaterThan(5);
+    expect(long).not.toContain("prefer-encrypt");
+    expect(parseAutocrypt(long)!.keydata).toEqual(Buffer.alloc(600, 7));
+  });
+
+  it("refuses invalid headers", () => {
+    expect(parseAutocrypt("addr=a@b.se")).toBeNull(); // no keydata
+    expect(parseAutocrypt("keydata=AAAA")).toBeNull(); // no addr
+    expect(parseAutocrypt("addr=a@b.se; keydata=!!!")).toBeNull(); // not base64
+    expect(parseAutocrypt("addr=a@b.se; type=1; keydata=AAAA")).toBeNull(); // an unknown critical attribute
+    expect(parseAutocrypt("addr=a@b.se; _venue=x; keydata=AAAA")).not.toBeNull(); // non-critical ones are skipped
+    expect(parseAutocrypt("addr=a@b.se; prefer-encrypt=nopreference; keydata=AAAA")!.preferEncrypt).toBe(false);
+  });
+
+  it("takes only one header, and only for the sender", () => {
+    const a = "addr=a@b.se; keydata=AAAA", b = "addr=a@b.se; keydata=BBBB";
+    expect(pickAutocrypt([a], "A@B.se")).not.toBeNull();
+    expect(pickAutocrypt([a], "c@b.se")).toBeNull();
+    expect(pickAutocrypt([a, b], "a@b.se")).toBeNull();
+    expect(pickAutocrypt([a, "garbage"], "a@b.se")).not.toBeNull();
+  });
+
+  it("follows Autocrypt's rules for keeping a key", () => {
+    const h = { addr: "a@b.se", preferEncrypt: true, keydata: KEY };
+    const first = { lastSeen: 100, autocryptTimestamp: 100, preferEncrypt: true };
+    expect(autocryptUpdate(null, h, 100)).toEqual({ kind: "key", state: first });
+    expect(autocryptUpdate(null, null, 100)).toEqual({ kind: "nothing" });
+    expect(autocryptUpdate(first, h, 50)).toEqual({ kind: "nothing" }); // older mail changes nothing
+    expect(autocryptUpdate(first, null, 50)).toEqual({ kind: "nothing" });
+    expect(autocryptUpdate(first, null, 200)).toEqual({ kind: "seen", at: 200 });
+    const seen = { ...first, lastSeen: 200 };
+    expect(autocryptUpdate(seen, { ...h, preferEncrypt: false }, 300)).toEqual({ kind: "key", state: { lastSeen: 300, autocryptTimestamp: 300, preferEncrypt: false } });
+    expect(autocryptUpdate(seen, h, 150)).toEqual({ kind: "nothing" });
+    expect(autocryptCurrent(first)).toBe(true);
+    expect(autocryptCurrent({ ...first, lastSeen: 100 + STALE_MS })).toBe(true);
+    expect(autocryptCurrent({ ...first, lastSeen: 101 + STALE_MS })).toBe(false);
+  });
+});
+
+describe("Web Key Directory addresses (secure/wkd.ts)", async () => {
+  const { wkdHash, zbase32, wkdUrls, submissionAddressUrls, readSubmissionAddress, reservedDomain, parseWks, confirmationResponse } = await import("../src/secure/wkd.ts");
+
+  it("hashes local parts as the draft's example does", () => {
+    // draft-koch-openpgp-webkey-service, section 3.1
+    expect(wkdHash("Joe.Doe")).toBe("iy9q119eutrkn8s1mk4r39qejnbu3n5q");
+    expect(wkdHash("joe.doe")).toBe("iy9q119eutrkn8s1mk4r39qejnbu3n5q");
+    expect(zbase32(new Uint8Array())).toBe("");
+    expect(wkdHash("a")).toHaveLength(32);
+  });
+
+  it("builds both URLs, and refuses what is not an address", () => {
+    const u = wkdUrls("Joe.Doe@Example.ORG")!;
+    expect(u.advanced).toBe("https://openpgpkey.example.org/.well-known/openpgpkey/example.org/hu/iy9q119eutrkn8s1mk4r39qejnbu3n5q?l=Joe.Doe");
+    expect(u.direct).toBe("https://example.org/.well-known/openpgpkey/hu/iy9q119eutrkn8s1mk4r39qejnbu3n5q?l=Joe.Doe");
+    expect(wkdUrls("a+b c@x.se")).toBeNull();
+    expect(wkdUrls("a+b@x.se")!.direct.endsWith("?l=a%2Bb")).toBe(true);
+    expect(wkdUrls("nobody")).toBeNull();
+    expect(wkdUrls("a@localhost")).toBeNull();
+    expect(wkdUrls("a@exa_mple.com")).toBeNull();
+    expect(wkdUrls("a@evil.com/x?y")).toBeNull();
+  });
+
+  it("finds submission addresses", () => {
+    expect(submissionAddressUrls("Example.org")[0]).toBe("https://openpgpkey.example.org/.well-known/openpgpkey/example.org/submission-address");
+    expect(submissionAddressUrls("example.org")[1]).toBe("https://example.org/.well-known/openpgpkey/submission-address");
+    expect(readSubmissionAddress("\n key-submission@Example.org\n")).toBe("key-submission@example.org");
+    expect(readSubmissionAddress("<html>")).toBeNull();
+    expect(reservedDomain("example.com") && reservedDomain("mail.test") && reservedDomain("sub.example.org")).toBe(true);
+    expect(reservedDomain("posteo.de")).toBe(false);
+  });
+
+  it("reads a confirmation request and answers it", () => {
+    const req = parseWks("type: confirmation-request\nsender: key-submission@example.org\naddress: joe@example.org\nfingerprint: abcd\nnonce: 123\n")!;
+    expect(req.type).toBe("confirmation-request");
+    expect(req.fingerprint).toBe("ABCD");
+    const back = confirmationResponse(req);
+    expect(back.startsWith("type: confirmation-response\n")).toBe(true);
+    expect(back).toContain("nonce: 123\n");
+    expect(back).toContain("address: joe@example.org\n");
+    expect(parseWks("hello")).toBeNull();
+  });
+});
+
+describe("when encrypting is suggested or switched on (apps/web/src/encryptSuggest.ts)", async () => {
+  const { encryptSuggestion, autoEncryptNow, lockOf, lockText, unverifiedOf, canEncryptTo } = await import("../../web/src/encryptSuggest.ts");
+  const caps = (recipients: any[], extra: any = {}) => ({ from: "me@x.se", sign: { pgp: true, smime: false }, recipients, ...extra });
+  const good = { email: "a@x.se", pgp: true, smime: false };
+  const fromMail = { email: "b@x.se", pgp: true, smime: false, pgpFrom: "autocrypt", pgpUnverified: true };
+  const fromProvider = { email: "c@x.se", pgp: true, smime: false, pgpFrom: "wkd" };
+
+  it("suggests only when everyone has a key nobody needs to vouch for", () => {
+    expect(encryptSuggestion(caps([good, fromProvider]))).toBe("pgp");
+    expect(encryptSuggestion(caps([good, fromMail]))).toBeNull();
+    expect(encryptSuggestion(caps([fromMail]))).toBeNull();
+    expect(encryptSuggestion(caps([]))).toBeNull();
+    expect(encryptSuggestion(caps([good], { sign: { pgp: false, smime: false } }))).toBeNull();
+    // an unverified key can still be used by hand
+    expect(canEncryptTo(caps([fromMail]), "B@x.se")).toBe(true);
+    expect(unverifiedOf([good, fromMail])).toEqual(["b@x.se"]);
+  });
+
+  it("switches encryption on by itself only when asked to, and once", () => {
+    expect(autoEncryptNow(caps([good], { autoEncrypt: true }), false, false)).toBe("pgp");
+    expect(autoEncryptNow(caps([good], { autoEncrypt: false }), false, false)).toBeNull();
+    expect(autoEncryptNow(caps([good], { autoEncrypt: true }), true, false)).toBeNull(); // already encrypting
+    expect(autoEncryptNow(caps([good], { autoEncrypt: true }), false, true)).toBeNull(); // switched off again: it sticks
+    expect(autoEncryptNow(caps([fromMail], { autoEncrypt: true }), false, false)).toBeNull(); // never for an unverified key
+  });
+
+  it("says why a chip's lock looks as it does", () => {
+    expect(lockOf(good)).toBe("verified");
+    expect(lockOf(fromMail)).toBe("unverified");
+    expect(lockOf({ ...fromMail, smime: true })).toBe("verified");
+    expect(lockOf({ email: "d@x.se", pgp: false, smime: false, looking: true })).toBe("looking");
+    expect(lockOf({ email: "d@x.se", pgp: false, smime: false })).toBe("none");
+    expect(lockText(fromProvider)).toContain("key found at their mail provider");
+    expect(lockText({ ...fromMail, pgpStale: true })).toContain("may be out of date");
+  });
+});

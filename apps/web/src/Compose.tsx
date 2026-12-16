@@ -21,6 +21,7 @@ import { openWindow } from "./popout.ts";
 import { signaturePlain } from "./htmlSignature.ts";
 import { findPlainSignature, hasFormatting, htmlToPlainText, plainToHtml, replacePlainSignature, writtenPlain } from "./plainText.ts";
 import { EncryptSuggestion, useChipLocks, type Caps } from "./encryptionHints.tsx";
+import { unverifiedOf } from "./encryptSuggest.ts";
 
 export interface ComposeInit {
   accountId?: string; identityId?: string; to?: string; cc?: string; bcc?: string; subject?: string; body?: string;
@@ -368,11 +369,17 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
 
   const recipients = parseRecipients(`${to}, ${cc}, ${bcc}`);
   const allTo = recipients.filter((r) => r.valid).map((r) => r.address).join(",");
+  // asked again a moment after the sender or recipients change, and a few more times while a recipient's provider is being
+  // asked for a key (that never holds up typing: the answer comes with the next check)
+  const [capsRound, setCapsRound] = useState(0);
+  const capsTries = useRef(0);
+  useEffect(() => { capsTries.current = 0; }, [identityId, allTo, sender?.account.id]);
   useEffect(() => {
     if (!sender) return;
-    const t = setTimeout(() => api<Caps>(`/accounts/${sender.account.id}/security?identityId=${identityId}&to=${encodeURIComponent(allTo)}`).then(setCaps).catch(() => {}), 250);
+    const t = setTimeout(() => api<Caps>(`/accounts/${sender.account.id}/security?identityId=${identityId}&to=${encodeURIComponent(allTo)}`).then(setCaps).catch(() => {}), capsRound ? 1500 : 250);
     return () => clearTimeout(t);
-  }, [identityId, allTo, sender?.account.id]);
+  }, [identityId, allTo, sender?.account.id, capsRound]);
+  useEffect(() => { if (caps?.looking && capsTries.current < 8) { capsTries.current++; setCapsRound((n) => n + 1); } }, [caps]);
   const wants = sec.sign || sec.encrypt;
   const signOk = (p: "pgp" | "smime") => !!caps?.sign[p];
   const missing = (p: "pgp" | "smime") => (caps?.recipients ?? []).filter((r) => !r[p]).map((r) => r.email);
@@ -612,6 +619,9 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
                 </div>
               </div>
               {secProblem && <div className="note warning">{secProblem}</div>}
+              {sec.encrypt && !secProblem && caps && sec.protocol === "pgp" && unverifiedOf(caps.recipients).length > 0 && (
+                <div className="note warning">Unverified keys for {unverifiedOf(caps.recipients).join(", ")}: they came with their mail, and nobody has confirmed they are theirs.</div>
+              )}
               {wants && !secProblem && caps && (
                 <div className="hint compose-note">
                   {sec.sign && <>Signed as {caps.from} ({PNAME[sec.protocol]}). </>}{sec.encrypt && <>Encrypted for {caps.recipients.map((r) => r.email).join(", ")} and you. {caps.drafts?.[sec.protocol] ? "Drafts are saved encrypted to your own key." : "Drafts are saved on your mail server without encryption."}</>}

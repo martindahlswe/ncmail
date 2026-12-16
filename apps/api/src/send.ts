@@ -9,6 +9,7 @@ import type { Identity } from "@ncmail/shared";
 import { ownerOf } from "./auth.ts";
 import { extractInlineImages } from "./inlineImages.ts";
 import { protectMessage, recipientKeys, type SecurityRequest } from "./secure/protect.ts";
+import { autocryptHeaderFor } from "./secure/encryption.ts";
 
 export interface OutgoingMail {
   to: string[]; cc: string[]; bcc: string[];
@@ -29,7 +30,7 @@ type Sender =Pick<Identity, "name" | "email"> & Partial<Pick<Identity, "signatur
 const AUTO_SAVES_SENT = /(gmail\.com|googlemail\.com|office365\.com|outlook\.com)$/i;
 
 /** Builds the RFC 5322 message. Drafts keep Bcc; sent mail must not leak it. */
-export async function buildRaw(cfg: AccountConfig, from: Sender, m: OutgoingMail, opts: { keepBcc?: boolean; messageId?: string } = {}): Promise<Buffer> {
+export async function buildRaw(cfg: AccountConfig, from: Sender, m: OutgoingMail, opts: { keepBcc?: boolean; messageId?: string; /** the Autocrypt header's value (secure/encryption.ts) */ autocrypt?: string | null } = {}): Promise<Buffer> {
   const inline = m.html ? extractInlineImages(m.html, from.email.split("@")[1] || undefined) : { html: undefined, images: [] };
   const inlineBytes = inline.images.reduce((n, i) => n + i.content.length, 0);
   // uploads and forwarded messages belong to someone: look up the account's owner only when one is referenced
@@ -45,7 +46,11 @@ export async function buildRaw(cfg: AccountConfig, from: Sender, m: OutgoingMail
       : { text: m.text }),
     messageId: opts.messageId,
     inReplyTo: m.inReplyTo, references: m.references,
-    ...(m.readReceipt ? { headers: { "Disposition-Notification-To": from.email } } : {}),
+    headers: {
+      ...(m.readReceipt ? { "Disposition-Notification-To": from.email } : {}),
+      // already folded, and plain ASCII: nodemailer must not encode it
+      ...(opts.autocrypt ? { Autocrypt: { prepared: true, value: opts.autocrypt } } : {}),
+    },
     attachments: [...files, ...inline.images],
   }).compile();
   mail.keepBcc = !!opts.keepBcc;
@@ -59,11 +64,12 @@ export async function buildRaw(cfg: AccountConfig, from: Sender, m: OutgoingMail
 export interface Prepared { raw: Buffer; envelopeFrom: string; envelopeTo: string[]; copies?: { to: string; raw: Buffer }[] }
 
 export async function prepareMail(cfg: AccountConfig, from: Sender, m: OutgoingMail): Promise<Prepared> {
-  const raw = await buildRaw(cfg, from, m);
+  const owner = await ownerOf(cfg.id);
+  // your key goes along (Autocrypt), so people can write back encrypted
+  const raw = await buildRaw(cfg, from, m, { autocrypt: await autocryptHeaderFor(cfg.id, owner, from.email) });
   const all = [...m.to, ...m.cc, ...m.bcc];
   const sec = m.security;
   if (!sec || (!sec.sign && !sec.encrypt)) return { raw, envelopeFrom: from.email, envelopeTo: all };
-  const owner = await ownerOf(cfg.id);
   const protect = (recipients: string[]) => protectMessage(owner, raw, from.email, recipients, sec);
   if (!sec.encrypt || !m.bcc.length) return { raw: await protect(all), envelopeFrom: from.email, envelopeTo: all };
   // Encrypted mail names each recipient's key, so the To/Cc copy is encrypted for To and Cc only (and you), and every

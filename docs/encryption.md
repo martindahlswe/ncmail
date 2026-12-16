@@ -6,7 +6,7 @@ What NCMail encrypts, with what, and what it leaves to the system it runs on.
 
 | Data | Where | How |
 | --- | --- | --- |
-| Mail, Sieve, calendar and Nextcloud passwords, OpenPGP and S/MIME private keys | PostgreSQL | AES-256-GCM with `SECRET_KEY` (`v1:` values) |
+| Mail, Sieve, calendar and Nextcloud passwords, OpenPGP and S/MIME private keys, and the passphrase-locked backup of a key made in NCMail | PostgreSQL | AES-256-GCM with `SECRET_KEY` (`v1:` values) |
 | Cached message bodies (the newest inbox mail and messages you opened) | PostgreSQL `message_bodies.sealed` | AES-256-GCM with a key derived from `SECRET_KEY` for bodies, bound to the message |
 | Messages waiting to be sent (undo send, send later, failed sends) | PostgreSQL `outbox.raw`, `outbox.copies` | AES-256-GCM with a key derived from `SECRET_KEY` for queued mail, bound to the account |
 | Copies of calendars and address books | PostgreSQL `dav_objects.sealed`, `dav_contacts.sealed` | AES-256-GCM with a key derived from `SECRET_KEY`. For searching and recipient suggestions, a contact's name, organisation, email addresses and phone numbers are also kept unencrypted in `dav_contacts` |
@@ -35,6 +35,7 @@ secrets and queued mail, and empties the body cache, which fills again as mail i
 | Reverse proxy or Nextcloud to NCMail | Plain HTTP on the same machine. When it crosses a network, set `NCMAIL_TLS_CERT` and `NCMAIL_TLS_KEY` so the service answers HTTPS itself, and use `https://` for the app's service address in Nextcloud. Signed requests from Nextcloud are also signed over their content. |
 | NCMail to IMAP, SMTP and ManageSieve | SSL/TLS, or STARTTLS that must succeed (no fallback to plain text). `NCMAIL_REQUIRE_TLS=1` refuses servers set to *None*. Certificates are always verified. |
 | NCMail to Nextcloud and CalDAV | HTTPS with verified certificates; `NCMAIL_REQUIRE_TLS=1` refuses `http://` addresses. |
+| NCMail to mail providers' key directories (WKD) | HTTPS only, with verified certificates, through the same private-network checks as mail servers. Only when "Look up keys at mail providers" is on, or when you publish your key. |
 | NCMail to PostgreSQL | TLS when `DATABASE_URL` asks for it: `?sslmode=verify-full&sslrootcert=/path/to/ca.pem`. The service logs at start whether the connection is encrypted, warns when a database on another machine is reached without TLS, and with `NCMAIL_REQUIRE_TLS=1` refuses to start. |
 | Metrics (`NCMAIL_METRICS_PORT`) | Plain HTTP, meant for the same machine; keep the port off the network. |
 

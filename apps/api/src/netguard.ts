@@ -158,7 +158,7 @@ function isConfiguredNextcloud(u: URL) {
   try { return new URL(nc).origin === u.origin; } catch { return false; }
 }
 
-export interface PlainResponse { status: number; ok: boolean; headers: { get(name: string): string | null }; text(): Promise<string> }
+export interface PlainResponse { status: number; ok: boolean; headers: { get(name: string): string | null }; text(): Promise<string>; bytes(): Promise<Buffer> }
 /**
  * One HTTP(S) request that connects only where `lookup` allows (fetch has no lookup hook) and does not follow redirects.
  * No connection pooling: a kept-alive socket would skip the lookup of the next request.
@@ -171,21 +171,21 @@ export function httpRequest(url: URL, init: { method: string; headers?: Record<s
   return new Promise((resolve, reject) => {
     const req = (url.protocol === "https:" ? https : http).request(url, { method: init.method, headers, lookup: init.lookup, agent: false, signal }, (res) => {
       const chunks: Buffer[] = [];
-      const body = new Promise<string>((ok, fail) => {
+      const body = new Promise<Buffer>((ok, fail) => {
         let size = 0;
         res.on("data", (c: Buffer) => {
           size += c.length;
           if (init.maxBytes !== undefined && size > init.maxBytes) { req.destroy(); fail(Object.assign(new Error("The response was too large"), { code: "TOO_LARGE" })); return; }
           chunks.push(c);
         });
-        res.on("end", () => ok(Buffer.concat(chunks).toString("utf8")));
+        res.on("end", () => ok(Buffer.concat(chunks)));
         res.on("error", (e) => fail(signal.aborted ? timedOut() : e));
         res.on("aborted", () => fail(signal.aborted ? timedOut() : new Error("The connection closed")));
       });
       body.catch(() => {});
       const status = res.statusCode ?? 0;
       const headers = { get: (name: string) => { const v = res.headers[name.toLowerCase()]; return v === undefined ? null : Array.isArray(v) ? v.join(", ") : String(v); } };
-      resolve({ status, ok: status >= 200 && status < 300, headers, text: () => body });
+      resolve({ status, ok: status >= 200 && status < 300, headers, text: () => body.then((b) => b.toString("utf8")), bytes: () => body });
     });
     req.on("error", (e) => reject(signal.aborted ? timedOut() : e));
     req.end(init.body);

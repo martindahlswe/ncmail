@@ -20,6 +20,7 @@ import { downloadAttachments, LARGE_MESSAGE_BYTES, lightBody } from "./parts.ts"
 import { resolveIdentity } from "./identities.ts";
 import { deleteDraft } from "./drafts.ts";
 import { inspectSecure } from "./secure/protect.ts";
+import { awaitsConfirmation, noteAutocrypt, wksConfirm } from "./secure/encryption.ts";
 import { parseSmime } from "./secure/smime.ts";
 import { saveKey } from "./secure/store.ts";
 import { putFile } from "./nextcloud/files.ts";
@@ -269,17 +270,27 @@ export async function mailRoutes(app: FastifyInstance) {
     const m = await loadMessage(req.params.id, req.owner);
     let { body, raw } = await bodyOf(m);
     let security: SecurityInfo | undefined;
+    let opened: Buffer | undefined; // the decrypted message, for a key directory's confirmation request
     if (body.headers?.secure) {
       // Signed or encrypted: never cached (what you see is the decrypted text, which must not be kept in the database)
       raw ??= await fetchRaw(m);
       const r = await inspectSecure(req.owner, raw, 0, m.from_addr ?? "");
       security = r.security;
+      if (r.security.encryption?.status === "decrypted") opened = r.inner;
       const { cache } = await parseSource(r.inner);
       body = { html: cache.html, text: cache.text, attachments: cache.attachments, headers: { ...body.headers, ...cache.headers, secure: body.headers.secure,
         // the outer message's headers say who it came through (Return-Path) and which list
         // ...and the list's posting address only comes from the inner part when the sender's signature vouches for it
         listPost: (r.security?.encryption?.status === "decrypted" && r.security.encryption.authenticated === false ? undefined : cache.headers.listPost) ?? body.headers.listPost,
         receipt: body.headers.receipt } };
+    }
+    // the sender's key that came along (Autocrypt), kept by the account's choice; in the background, never in the way
+    noteAutocrypt({ accountId: m.account_id, owner: req.owner, folderSpecial: m.folder_special, from: m.from_addr ?? "",
+      date: body.headers?.date ? new Date(body.headers.date) : m.date, values: body.headers?.autocrypt ?? [] }).catch(() => {});
+    // your provider asking to confirm a key you sent for publishing: answered by itself (only from its submission address)
+    if (await awaitsConfirmation(m.account_id)) {
+      const wks = opened ?? ((body.attachments as any[]).some((a) => /vnd\.gnupg\.wks/i.test(a.contentType ?? "")) ? (raw ??= await fetchRaw(m)) : undefined);
+      if (wks) wksConfirm(m.account_id, m.from_addr ?? "", wks).catch(() => {});
     }
     // the list's preview, for a message the text index has without one yet (never from signed or encrypted mail)
     if (!security && body.text) notePreview(String(m.id), body.text).catch(() => {});

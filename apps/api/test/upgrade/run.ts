@@ -10,6 +10,7 @@
  */
 import { execFileSync } from "node:child_process";
 import pg from "pg";
+import * as openpgp from "openpgp";
 
 const PORT = Number(process.env.UPGRADE_PORT ?? 4300);
 const API = `http://127.0.0.1:${PORT}`;
@@ -89,6 +90,10 @@ async function snapshot() {
       savedSearches: (await api<any[]>(`/accounts/${a.id}/saved-searches`)).map((s) => `${s.name}: ${s.query}`).sort(),
       muted: archived.filter((m) => m.muted).map((m) => m.subject).sort(),
       syncWindow: (await api<any>(`/accounts/${a.id}/sync-window`)).months,
+      // other people's keys, and (from 0.13) where each came from: an older version knows only imported ones
+      keys: (await api<any>(`/accounts/${a.id}/keys`)).contacts.map((k: any) => `${k.kind} ${k.fingerprint} ${k.emails.join(",")} ${k.origin ?? "imported"}`).sort(),
+      // the account's encryption choices came in 0.13: an older version has the defaults
+      encryption: await api<any>(`/accounts/${a.id}/encryption`).then((e) => e.settings, () => ({ lookUpKeys: false, keepAutocryptKeys: true, sendAutocrypt: true, autoEncrypt: false })),
     };
   }
   out.templates = (await api<any[]>("/templates")).map((t) => t.name).sort();
@@ -152,6 +157,11 @@ async function main() {
   await api("/templates", { body: { name: "Thanks", subject: "Thank you", html: "<p>Thanks for your message.</p>" } });
   await api("/image-senders", { body: { sender: "news@example.org" } });
   await api("/prefs", { method: "PATCH", body: { readReceipts: "never" } });
+  // someone's public key, and the account's encryption choices
+  const friendKey = (await openpgp.generateKey({ type: "ecc", curve: "curve25519Legacy", userIDs: [{ email: "friend@example.org" }], format: "armored" })).publicKey;
+  await api(`/accounts/${acct.id}/keys/import`, { body: { files: [{ name: "friend.asc", contentBase64: Buffer.from(friendKey).toString("base64") }] } });
+  await api(`/accounts/${acct.id}/encryption`, { method: "PATCH", body: { lookUpKeys: true, sendAutocrypt: false, autoEncrypt: true } })
+    .catch(() => log("(encryption choices are not available in the old version)"));
   // mail servers an administrator set up in Nextcloud's admin settings
   await signed("POST", "/api/internal/mail-servers", { uid: "admin", config: { allowCustom: false, servers: [
     { id: "srv-corp", name: "Company mail", domains: ["example.com"], username: "email", imap: { host: "imap.example.com", port: 993, security: "tls" }, smtp: { host: "smtp.example.com", port: 465, security: "tls" } },
