@@ -154,7 +154,6 @@ function MailApp() {
   const toast = useToast();
   const dialog = useDialog();
   const ctxMenu = useContextMenu();
-  const [density] = usePref("density");
   const [undoSend] = usePref("undoSend");
   usePref("dateStyle"); // re-render the views when the date format changes
   const [accounts, setAccounts] = useState<AccountSummary[]>(boot.accs);
@@ -363,6 +362,8 @@ function MailApp() {
 
   // "Find messages from this sender" and similar ask the search box to run a query
   useEffect(() => { const h = (e: Event) => { runSearch(String((e as CustomEvent).detail ?? "")); setView("mail"); }; window.addEventListener("ncmail:search", h); return () => window.removeEventListener("ncmail:search", h); }, [runSearch]);
+  // a settings page asked for from elsewhere (the list's View menu: "More in Settings…")
+  useEffect(() => { const h = (e: Event) => { setSettingsPage((e as CustomEvent<SettingsPage>).detail); setView("settings"); }; window.addEventListener("ncmail:open-settings", h); return () => window.removeEventListener("ncmail:open-settings", h); }, []);
   const openFolder = useCallback((id: string) => { setFolderId(id); setView("mail"); runSearch(""); setNavOpen(false); }, [runSearch]);
   const openCompose = useCallback((i: ComposeInit) => setCompose(i), []);
   const openAccountSettings = useCallback(() => { const id = live.current.accountId; if (id) setSettingsPage({ kind: "account", id, tab: "account" }); setView("settings"); }, []);
@@ -433,7 +434,7 @@ function MailApp() {
   const folderBySpecial = (su: string) => foldersRef.current.find((f) => f.specialUse === su);
 
   return (
-    <div className={`app${density === "compact" ? " compact-rows" : ""}${window.self !== window.top ? " embedded" : ""}`}>
+    <div className={`app${window.self !== window.top ? " embedded" : ""}`}>
       {/* first in the tab order, shown when focused: past the search tips and the folders, straight to the list */}
       <button type="button" className="skip-link" onClick={() => {
         const list = document.querySelector<HTMLElement>('[aria-label="Messages"]');

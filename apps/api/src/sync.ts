@@ -9,6 +9,7 @@ import { forgetIndexCounts, kickIndexer } from "./bodyindex.ts";
 import { prefetchRecentBodies } from "./bodies.ts";
 import { recordContacts } from "./contacts.ts";
 import { queueInvites } from "./calendar/auto.ts";
+import { domainOf, isUnverified, senderVerdict } from "./phishing.ts";
 import { mayHoldInvite } from "./calendar/parts.ts";
 import { QUARANTINE_RIGHTS, QUARANTINE_SQL, droppedOn, isNoPerm, isQuarantined, lacksRead, myRights, namespaceOf, noteDrop, supportsAcl } from "./acl.ts";
 
@@ -138,11 +139,20 @@ function hasInvite(node: any): boolean {
   return (node.childNodes ?? []).some(hasInvite);
 }
 
+/** The header fields fetched with each message (besides the envelope): threading, and the receiving server's sender checks. */
+const ROW_HEADERS = ["references", "authentication-results"];
+/** The values of one header field in a fetched header block (unfolded), in the order they appear (topmost first). */
+export function headerValues(block: string, name: string): string[] {
+  const prefix = `${name.toLowerCase()}:`;
+  return block.replace(/\r?\n[ \t]+/g, " ").split(/\r?\n/).filter((l) => l.toLowerCase().startsWith(prefix)).map((l) => l.slice(prefix.length).trim());
+}
+
 export function toRow(m: any) {
   const env = m.envelope ?? {};
   const from = env.from?.[0] ?? {};
   const date = env.date instanceof Date && !isNaN(+env.date) ? env.date : m.internalDate;
-  const refs: string[] = m.headers ? (m.headers.toString().match(/<[^>]+>/g) ?? []) : [];
+  const block = m.headers ? m.headers.toString() : "";
+  const refs: string[] = headerValues(block, "references").join(" ").match(/<[^>]+>/g) ?? [];
   const addr = (l?: any[]) => (l ?? []).map((a) => ({ name: clean(a.name), address: clean(a.address) }));
   const header = (s: unknown) => capBytes(clean(s), MAX_HEADER_BYTES);
   return {
@@ -160,6 +170,9 @@ export function toRow(m: any) {
     size: m.size ?? 0,
     has_attachments: hasAttachment(m.bodyStructure),
     invite: hasInvite(m.bodyStructure),
+    // what the receiving server's checks say of the sender (insertRows turns it into `unverified`, with the account's facts)
+    sender: senderVerdict(headerValues(block, "authentication-results").slice(0, 20), clean(from.address), (env.from ?? []).length),
+    unverified: false,
     search_text: capBytes([header(env.subject), header(from.name), header(from.address), // subject and sender first: from: and subject: search filter on this column
       ...addr(env.to).flatMap((a) => [a.name, a.address]), ...addr(env.cc).flatMap((a) => [a.name, a.address])]
       .filter(Boolean).join(" ").toLowerCase(), 16_000),
@@ -195,8 +208,29 @@ async function storeRows(folderId: string, rows: Row[]): Promise<{ id: string; t
   return out;
 }
 
+/**
+ * Sets each row's `unverified` (phishing.ts: isUnverified) from the account's facts: its own domains, whether its server
+ * has confirmed a sender before (noted here the first time one of these rows is confirmed), and whether the folder is your own
+ * Sent or Drafts.
+ */
+async function judgeSenders(folderId: string, accountId: string, rows: Row[]) {
+  const { rows: [a] } = await pool.query(
+    `select a.senders_checked, f.special_use, array(select lower(i.email) from identities i where i.account_id = a.id) || lower(a.email) as emails
+     from accounts a join folders f on f.account_id = a.id where a.id = $1 and f.id = $2`, [accountId, folderId]);
+  if (!a) return;
+  const ownFolder = a.special_use === "\\Sent" || a.special_use === "\\Drafts";
+  let checked: boolean = a.senders_checked;
+  if (!checked && !ownFolder && rows.some((r) => r.sender.confirmed)) {
+    checked = true;
+    await pool.query("update accounts set senders_checked = true where id = $1 and not senders_checked", [accountId]);
+  }
+  const ownDomains = new Set<string>((a.emails as string[]).map(domainOf));
+  for (const r of rows) r.unverified = isUnverified(r.sender, r.from_addr, { ownFolder, checked, ownDomains });
+}
+
 async function insertRows(folderId: string, accountId: string, rows: Row[], inSent = false): Promise<number> {
   if (!rows.length) return 0;
+  await judgeSenders(folderId, accountId, rows).catch((e) => console.warn(`sync: sender checks failed for folder ${folderId}: ${e?.message ?? e}`));
   const inserted = await storeRows(folderId, rows);
   const unthreaded = inserted.filter((r) => r.thread_id == null).map((r) => String(r.id));
   // threading problems must not stop the sync; unthreaded rows are picked up again at the next start (backfillThreads)
@@ -214,16 +248,16 @@ async function insertRows(folderId: string, accountId: string, rows: Row[], inSe
 async function storeChunk(folderId: string, rows: Row[]) {
   const { rows: inserted } = await pool.query(
     `insert into messages (folder_id, uid, message_id, in_reply_to, refs, subject, from_name, from_addr,
-                           to_addrs, cc_addrs, date, flags, size, has_attachments, search_text)
+                           to_addrs, cc_addrs, date, flags, size, has_attachments, search_text, unverified)
      select $1, t.uid, t.message_id, t.in_reply_to, array(select jsonb_array_elements_text(t.refs)),
             t.subject, t.from_name, t.from_addr, t.to_addrs, t.cc_addrs, t.date,
-            array(select jsonb_array_elements_text(t.flags)), t.size, t.has_attachments, t.search_text
+            array(select jsonb_array_elements_text(t.flags)), t.size, t.has_attachments, t.search_text, coalesce(t.unverified, false)
      from jsonb_to_recordset($2::jsonb) as t(uid bigint, message_id text, in_reply_to text, refs jsonb,
             subject text, from_name text, from_addr text, to_addrs jsonb, cc_addrs jsonb, date timestamptz,
-            flags jsonb, size int, has_attachments boolean, search_text text)
+            flags jsonb, size int, has_attachments boolean, search_text text, unverified boolean)
      on conflict (folder_id, uid) do update set flags = excluded.flags
      returning id, thread_id, uid, (xmax = 0) as inserted`,
-    [folderId, JSON.stringify(rows)],
+    [folderId, JSON.stringify(rows.map(({ sender: _s, ...r }) => r))],
   );
   return inserted;
 }
@@ -322,7 +356,7 @@ async function syncFolderWith(client: ImapFlow, f: FolderRow) {
           const rows: ReturnType<typeof toRow>[] = [];
           for await (const m of client.fetch(
             range,
-            { uid: true, flags: true, envelope: true, size: true, bodyStructure: true, internalDate: true, headers: ["references"] },
+            { uid: true, flags: true, envelope: true, size: true, bodyStructure: true, internalDate: true, headers: ROW_HEADERS },
             { uid: true },
           )) rows.push(toRow(m));
           inserted += await insertRows(f.id, f.account_id!, rows, f.special_use === "\\Sent");
@@ -776,7 +810,7 @@ export async function importUids(client: ImapFlow, f: { id: string; account_id: 
   for (let i = 0; i < uids.length; i += CHUNK) {
     const chunk = uids.slice(i, i + CHUNK);
     const rows: ReturnType<typeof toRow>[] = [];
-    for await (const m of client.fetch(chunk.join(","), { uid: true, flags: true, envelope: true, size: true, bodyStructure: true, internalDate: true, headers: ["references"] }, { uid: true })) rows.push(toRow(m));
+    for await (const m of client.fetch(chunk.join(","), { uid: true, flags: true, envelope: true, size: true, bodyStructure: true, internalDate: true, headers: ROW_HEADERS }, { uid: true })) rows.push(toRow(m));
     added += await insertRows(f.id, f.account_id, rows, f.special_use === "\\Sent");
   }
   return added;

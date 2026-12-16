@@ -137,7 +137,11 @@ export function DialogProvider({ children }: { children: React.ReactNode }) {
 }
 
 // ------------------------------------------------------------------ menus
-export interface MenuItem { label: string; icon?: IconName; onClick?: () => void; checked?: boolean; danger?: boolean; hint?: string; /** secondary text such as a time ("Tue 08:00"), shown plain, not as a key */ detail?: string; disabled?: boolean; divider?: boolean; /** a submenu (right-click menus) */ children?: MenuItem[]; /** with `children`: a type-to-filter box */ filterable?: boolean }
+export interface MenuItem { label: string; icon?: IconName; onClick?: () => void; checked?: boolean; danger?: boolean; hint?: string; /** secondary text such as a time ("Tue 08:00"), shown plain, not as a key */ detail?: string; disabled?: boolean; divider?: boolean; /** a submenu (right-click menus) */ children?: MenuItem[]; /** with `children`: a type-to-filter box */ filterable?: boolean;
+  /** a section's heading inside a menu (not chosen; `label` is its text) */
+  heading?: boolean;
+  /** a small drawing shown in place of an icon (the View menu's layouts and reading panes) */
+  pict?: React.ReactNode }
 
 /** A button that opens a small list of actions. Closes on outside click or Escape. */
 export function Menu({ label, icon, items, align = "left", variant = "ghost", iconOnly, title, filterable, disabled }: {
@@ -151,8 +155,8 @@ export function Menu({ label, icon, items, align = "left", variant = "ghost", ic
   useEffect(() => { if (!open) { setQ(""); setHi(0); } }, [open]);
   const showFilter = !!filterable && items.length > 7;
   const needle = q.trim().toLowerCase();
-  const visible = needle ? items.filter((it) => !it.divider && it.label.toLowerCase().includes(needle)) : items;
-  const pickable = visible.filter((it) => !it.divider && !it.disabled);
+  const visible = needle ? items.filter((it) => !it.divider && !it.heading && it.label.toLowerCase().includes(needle)) : items;
+  const pickable = visible.filter((it) => !it.divider && !it.disabled && !it.heading);
   const root = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const pop = useRef<HTMLDivElement>(null);
@@ -195,10 +199,10 @@ export function Menu({ label, icon, items, align = "left", variant = "ghost", ic
               }} />
           )}
           {needle && visible.length === 0 && <div className="hint" style={{ padding: "8px 10px" }}>Nothing matches “{q}”</div>}
-          {visible.map((it, i) => it.divider ? <div key={i} className="menu-sep" role="separator" /> : (
+          {visible.map((it, i) => it.divider ? <div key={i} className="menu-sep" role="separator" /> : it.heading ? <div key={i} className="menu-heading" role="presentation">{it.label}</div> : (
             <button key={i} {...itemRole(it)} tabIndex={-1} className={`menu-item${it.danger ? " danger" : ""}${showFilter && needle && pickable[hi] === it ? " hi" : ""}`} disabled={it.disabled} onClick={() => choose(it)}>
               <span className="menu-check">{it.checked && <Icon name="check" size={14} />}</span>
-              {it.icon && <Icon name={it.icon} size={15} />}
+              {it.pict ? <span className="menu-pict">{it.pict}</span> : it.icon && <Icon name={it.icon} size={15} />}
               <span className="menu-label">{it.label}</span>
               {it.detail && <span className="menu-detail">{it.detail}</span>}
               {it.hint && <kbd>{it.hint}</kbd>}

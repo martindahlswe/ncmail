@@ -1,4 +1,5 @@
 import { getPref, onPrefChange } from "./prefs.ts";
+import { dateGroup } from "./listColumns.ts";
 
 /**
  * Every date and time the app shows goes through here, so one screen never mixes 12- and 24-hour times or
@@ -45,3 +46,21 @@ export const fmtFullDate = (d: Date) => dtf({ dateStyle: "full" }).format(d);
 export const fmtDateTime = (d: Date) => dtf({ day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit" }).format(d);
 /** Any other shape, through the same convention. */
 export const fmtWith = (d: Date, opts: Intl.DateTimeFormatOptions) => dtf(opts).format(d);
+
+/** A list's date heading ("Today", "Last week", "November", "November 2025"): listColumns.ts dateGroup, in words. */
+export function fmtDateGroup(iso: string, now = new Date()): string {
+  const g = dateGroup(iso, now);
+  switch (g.kind) {
+    case "today": return "Today";
+    case "yesterday": return "Yesterday";
+    case "week": return "Earlier this week";
+    case "lastWeek": return "Last week";
+    case "month": return "Earlier this month";
+    case "none": return "";
+    case "older": {
+      const d = new Date(g.year, g.month, 1);
+      const s = fmtWith(d, g.year === now.getFullYear() ? { month: "long" } : { month: "long", year: "numeric" });
+      return s.charAt(0).toLocaleUpperCase() + s.slice(1);
+    }
+  }
+}

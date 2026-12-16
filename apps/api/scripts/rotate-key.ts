@@ -53,6 +53,15 @@ export async function rotateSecrets(db: Db, log: (line: string) => void = consol
   }
   // cached message bodies are only a cache: drop the ones under an old key, they are fetched again when opened
   await db.query("delete from message_bodies");
+  // list previews (the body index's, bound to their message): sealed again under the current key; one that cannot be read
+  // is dropped (it comes back when the message is opened)
+  const { rows: previews } = await db.query("select message_id::text as pk, preview_sealed as v from message_text where preview_sealed is not null");
+  for (const r of previews) {
+    try {
+      const { plain, current } = unsealWith("preview", r.v, r.pk);
+      if (!current) await db.query("update message_text set preview_sealed = $1 where message_id = $2", [seal("preview", plain, r.pk), r.pk]);
+    } catch { await db.query("update message_text set preview_sealed = null where message_id = $1", [r.pk]); }
+  }
   return { changed, kept, failed };
 }
 
