@@ -23,9 +23,11 @@ if (composeToken) {
   // Start the requests the first screen needs right away (who is signed in, accounts, folders and the list of the view you left),
   // in parallel with loading the app, instead of discovering them one after another after rendering.
   authCheck();
-  primeLastView();
+  if (!new URLSearchParams(location.search).has("message")) primeLastView();
   installTheme(); // the theme chosen in Settings, before the first paint
   loadNextcloudTheme(); // applies when it arrives; nothing waits for it
 
-  createRoot(document.getElementById("root")!).render(<ToastProvider><DialogProvider><ContextMenuProvider><App /></ContextMenuProvider></DialogProvider></ToastProvider>);
+  // "Open in new window" (popout.ts): this page is that one message
+  const solo = new URLSearchParams(location.search).get("message") ?? undefined;
+  createRoot(document.getElementById("root")!).render(<ToastProvider><DialogProvider><ContextMenuProvider><App solo={solo} /></ContextMenuProvider></DialogProvider></ToastProvider>);
 }

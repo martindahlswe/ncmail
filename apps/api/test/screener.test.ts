@@ -110,11 +110,13 @@ describe("the Screener's decisions", () => {
 
   it("No sends their mail to Junk, now by a move and later by a filter on the server or the sync; Undo brings it all back", async () => {
     const d = await api("/screener", { body: { address: SPAM, decision: "no" } });
-    expect(d).toMatchObject({ address: SPAM, decision: "no", moved: 2, filter: "added" });
+    expect(d).toMatchObject({ address: SPAM, decision: "no", moved: 2 });
+    // a slow mail server leaves the filter change "pending" after the answer's wait; it is added all the same
+    expect(["added", "pending"]).toContain(d.filter);
     expect(d.undo).toHaveLength(1);
     expect(await tab("screener")).toEqual(["Hello again", "Hello there"]);
     // the mail server's filters now file their new mail into Junk: a rule that tests exactly that sender
-    const text = await script();
+    const text = await waitFor(async () => { const t = await script(); return t?.includes(`"${SPAM}"`) ? t : null; });
     expect(text).toContain(`if address :is :all "from" "${SPAM}" {`);
     expect(readConfig(text)!.rules[0]).toMatchObject({ name: `Screener: ${SPAM}`, actions: [{ type: "move", value: junk.path }, { type: "stop" }] });
     await syncFolder(junk.id);
@@ -128,7 +130,7 @@ describe("the Screener's decisions", () => {
 
     // Undo: the decision is forgotten, the rule goes, and the move goes back
     expect((await api(`/screener/${encodeURIComponent(SPAM)}`, { method: "DELETE" })).removed).toBe(true);
-    expect(await script()).not.toContain(SPAM);
+    await waitFor(async () => !(await script())?.includes(SPAM), { what: "the rule to go" });
     expect((await api(`/undo/${d.undo[0]}`, { method: "POST" })).restored).toBe(2);
     await waitFor(async () => { await syncFolder(inbox.id); return (await tab("screener")).includes("Buy now"); }, { what: "the moved mail to come back" });
     expect((await screener()).senders.map((s: any) => s.address)).toContain(SPAM);

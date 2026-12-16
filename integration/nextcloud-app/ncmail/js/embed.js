@@ -30,13 +30,26 @@
 	}
 	function sendTheme() {
 		const themes = (document.body.dataset.themes || '').split(',')
+		// (a page without Nextcloud's header, as a message window, names no theme: it follows the system then)
+		const auto = themes.includes('default') || !themes.some(Boolean)
 		const dark = themes.includes('dark') || themes.includes('dark-highcontrast')
-			|| (themes.includes('default') && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches)
+			|| (auto && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches)
 		send({ type: 'ncmail:theme', dark, themes })
 	}
 	async function link() {
 		try { await fetch(wrap.dataset.linkUrl, { method: 'POST', headers: { requesttoken: csrf(), 'OCS-APIRequest': 'true' }, credentials: 'same-origin' }) } catch (e) { /* the manual Connect button remains */ }
 		send({ type: 'ncmail:link-done' })
+	}
+
+	// "Open in new window" in Mail: this page, for that message alone. Opened from here (not by the frame) so that it is
+	// Nextcloud's page, whose frame signs in as this one does; the click in the frame lets this page open a window too.
+	function openWindow(id) {
+		if (typeof id !== 'string' || !/^[0-9]+$/.test(id)) return
+		const url = new URL(window.location.href)
+		url.search = '?message=' + id + '&window=1'
+		url.hash = ''
+		const w = window.open(url.toString(), 'ncmail-message-' + id, 'popup,width=900,height=760')
+		send({ type: w ? 'ncmail:window-opened' : 'ncmail:window-blocked' })
 	}
 
 	window.addEventListener('message', (e) => {
@@ -46,6 +59,9 @@
 		case 'ncmail:token-request': sendToken(); break
 		case 'ncmail:ready': sendTheme(); if (Object.keys(open).length) send({ type: 'ncmail:navigate', open }); break
 		case 'ncmail:need-link': link(); break
+		case 'ncmail:open-window': openWindow(e.data.message); break
+		// (only the page that is a message's window, never Mail's own page)
+		case 'ncmail:close-window': if (new URL(window.location.href).searchParams.get('window') === '1') window.close(); break
 		}
 	})
 	// follow Nextcloud's light/dark switch

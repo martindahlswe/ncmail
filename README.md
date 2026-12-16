@@ -104,7 +104,8 @@ Nothing needs to be changed in Nextcloud's own configuration. The details for th
 
 ## Keyboard shortcuts
 
-Press `?` in the app for the full list.
+Press `?` in the app for the full list, and `⌘K` / `Ctrl+K` for the command palette. Every shortcut can be changed in
+Settings > Appearance and keyboard.
 
 | Shortcut | Action |
 | --- | --- |
@@ -123,6 +124,8 @@ Press `?` in the app for the full list.
 | `Shift`+`F10` or the menu key | The right-click menu of what has the focus |
 | `/` | Search |
 | `g` then `i`, `s`, `d`, `a`, `t`, `j` | Go to Inbox, Sent, Drafts, Archive, Trash, Junk |
+| `⌘/Ctrl`+`K` | Command palette |
+| `⌘/Ctrl`+`O` | Open the message in a new window |
 | `⌘/Ctrl`+`Enter` / `⌘/Ctrl`+`S` | Send / save the draft |
 
 With messages selected, the message keys act on all of them.

@@ -1,20 +1,23 @@
-import { inFloat } from "./FloatWindow.tsx";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AccountSummary } from "@ncmail/shared";
-import { api, liveEvents, refreshSoon, type Folder } from "./api.ts";
+import { api, fmtAddr, folderPath, liveEvents, refreshSoon, sortFolders, undoMove, type Folder } from "./api.ts";
 import { load as cload, peek, lastView, rememberView } from "./cache.ts";
 import { setDark } from "./theme.ts";
 import type { SettingsPage } from "./Settings.tsx";
 import { MailView } from "./MailView.tsx";
 import type { ComposeInit, SentInfo } from "./Compose.tsx";
 import { canPopOut, sentToast, useComposeWindows } from "./popout.ts";
+import { installKeys, useActions } from "./commands.ts";
+// (not loaded on demand: keys typed right after ⌘K must reach its box, not the app)
+import { Palette, type PaletteFolder } from "./Palette.tsx";
 import { FolderTree } from "./FolderTree.tsx";
 import { SearchBox, type SearchHandle } from "./SearchBox.tsx";
-import { Icon } from "./icons.tsx";
+import { Icon, folderIcon } from "./icons.tsx";
 import { IconButton, isTyping, Skeleton, useDialog, useToast } from "./ui.tsx";
+import { useHints } from "./commands.ts";
 import { confirmDiscard } from "./settingsKit.tsx";
-import { runLastUndo } from "./undoStack.ts";
-import { usePref } from "./prefs.ts";
+import { runLastUndo, setLastUndo, clearLastUndo } from "./undoStack.ts";
+import { getPref, setPref, usePref } from "./prefs.ts";
 import { Resizer } from "./Resizer.tsx";
 import { askParentToLink, authCheck, handshake, inFrame, keepSession, onParent, setParentOrigin, tellParentReady } from "./embed.ts";
 import { loadNc, needsRelink, refreshNc } from "./nc.ts";
@@ -34,6 +37,7 @@ const loadCompose = () => import("./Compose.tsx");
 const loadSettings = () => import("./Settings.tsx");
 const Compose = lazy(() => loadCompose().then((m) => ({ default: m.Compose })));
 const Settings = lazy(() => loadSettings().then((m) => ({ default: m.Settings })));
+const MessageWindow = lazy(() => import("./MessageWindow.tsx").then((m) => ({ default: m.MessageWindow })));
 const COMPOSE_INTENT = "[data-compose], .reader-toolbar [aria-label^='Reply'], .reader-toolbar [aria-label='Forward']";
 function usePreload() {
   useEffect(() => {
@@ -56,14 +60,13 @@ const sameFolders = (a: Folder[], b: Folder[]) =>
   a.length === b.length && a.every((x, i) => { const y = b[i]!; return x.id === y.id && x.path === y.path && x.name === y.name && x.rights === y.rights && x.total === y.total && x.unseen === y.unseen && x.syncing === y.syncing && x.syncError === y.syncError && x.selectable === y.selectable; });
 
 const typing = isTyping;
-const GO: Record<string, string> = { i: "\\Inbox", s: "\\Sent", d: "\\Drafts", a: "\\Archive", t: "\\Trash", j: "\\Junk" };
 
 /**
  * Mail only runs inside Nextcloud. Nextcloud (the page around this frame) vouches for the user with a signed token, which the server turns
  * into a session; the session is renewed the same way, so it lasts as long as the Nextcloud session. Opened any other way there is nothing to sign in with.
  */
 type Gate = "checking" | "ok" | "blocked" | "ended";
-export function App() {
+export function App({ solo }: { solo?: string }) {
   const [gate, setGate] = useState<Gate>("checking");
   const stop = useRef<(() => void) | null>(null);
   const started = useRef(false);
@@ -107,6 +110,8 @@ export function App() {
   if (gate === "checking") return <Shell />;
   if (gate === "blocked") return <Notice title="Open Mail from Nextcloud" text="This mail app runs inside Nextcloud. Sign in to Nextcloud and choose Mail in its menu." />;
   if (gate === "ended") return <Notice title="Your session has ended" text="Mail follows your Nextcloud session. Reload the page, or sign in to Nextcloud again." action={inFrame ? { label: "Reload", run: () => location.reload() } : undefined} />;
+  // "Open in new window" (popout.ts): this page is that one message
+  if (solo) return <Suspense fallback={null}><MessageWindow id={solo} /></Suspense>;
   return <MailApp />;
 }
 
@@ -157,6 +162,7 @@ function MailApp() {
   const toast = useToast();
   const dialog = useDialog();
   const ctxMenu = useContextMenu();
+  const hint = useHints();
   const [undoSend] = usePref("undoSend");
   usePref("dateStyle"); // re-render the views when the date format changes
   const [accounts, setAccounts] = useState<AccountSummary[]>(boot.accs);
@@ -423,7 +429,16 @@ function MailApp() {
     sentToast(toast, s, setCompose);
   };
   // the composer in a window of its own: sent from there, Undo is here (and opens the message here again)
-  useComposeWindows(onSent, () => { loadFolders(); refreshSoon(); });
+  // a message window archived, moved or deleted its message (and closed): said here, with Undo
+  const onWindowDone = (message: string, token: string | null) => {
+    const undo = token ? async () => {
+      try { await undoMove(token); clearLastUndo(); loadFolders(); refreshSoon(); }
+      catch (e: any) { toast({ kind: "error", message: e.message }); }
+    } : undefined;
+    toast({ message, action: undo && { label: "Undo", run: () => { undo(); } } });
+    if (undo) setLastUndo(() => { undo(); });
+  };
+  useComposeWindows(onSent, () => { loadFolders(); refreshSoon(); }, onWindowDone);
 
   // ---- keyboard shortcuts that work everywhere (list and message ones live in MailView / Reader) ----
   // leaving Settings with unsaved edits asks first (Esc, the backdrop, the close button)
@@ -434,30 +449,39 @@ function MailApp() {
     window.addEventListener("keydown", h);
     return () => window.removeEventListener("keydown", h);
   }, [view, closeSettings]);
-  const goPending = useRef(false);
-  const goTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  useEffect(() => {
-    const h = (e: KeyboardEvent) => {
-      if (e.metaKey || e.ctrlKey || e.altKey || typing(e.target) || inFloat(e.target) || document.querySelector(".modal-backdrop, .ctx, .menu-pop")) return;
-      if (goPending.current) {
-        if (e.key === "Shift") return;
-        goPending.current = false; clearTimeout(goTimer.current);
-        // the key after "g" belongs to it alone: "g a" goes to Archive, it does not also reply to all (this runs first, in the capture phase)
-        e.preventDefault(); e.stopImmediatePropagation();
-        const su = GO[e.key.toLowerCase()];
-        const f = su && live.current.accountId ? folderBySpecial(su) : undefined;
-        if (f) openFolder(f.id);
-        return;
-      }
-      if (e.key === "g") { goPending.current = true; goTimer.current = setTimeout(() => { goPending.current = false; }, 1200); }
-      // "c": a new message (not without a mail account: "New message" is disabled then too)
-      else if (e.key === "c") { if (accountsRef.current.length) { e.preventDefault(); setCompose({ accountId: live.current.accountId ?? undefined }); } }
-      else if (e.key === "?") { e.preventDefault(); setHelp(true); }
-      else if (e.key === "z") { if (runLastUndo()) e.preventDefault(); }
-    };
-    window.addEventListener("keydown", h, true);
-    return () => window.removeEventListener("keydown", h, true);
-  }, [openFolder]);
+  // the one key handler (commands.ts), and what can be asked for anywhere: by a key or in the command palette
+  useEffect(() => installKeys(), []);
+  const [palette, setPalette] = useState(false);
+  const goSpecial = (su: string) => { const f = live.current.accountId ? folderBySpecial(su) : undefined; return { ok: !!f, run: () => { if (f) openFolder(f.id); } }; };
+  useActions("app", () => ({
+    palette: { ok: true, run: () => setPalette((p) => !p) },
+    help: { ok: true, run: () => setHelp(true) },
+    // (a key does what it does without Mail when there is nothing to undo)
+    undo: { ok: true, run: () => runLastUndo() },
+    // (not without a mail account: "New message" is disabled then too)
+    compose: { ok: accountsRef.current.length > 0, run: () => setCompose({ accountId: live.current.accountId ?? undefined }) },
+    search: { ok: accountsRef.current.length > 0, run: () => { setView("mail"); document.querySelector<HTMLInputElement>(".header .search input")?.focus(); } },
+    goInbox: goSpecial("\\Inbox"), goSent: goSpecial("\\Sent"), goDrafts: goSpecial("\\Drafts"), goArchive: goSpecial("\\Archive"), goTrash: goSpecial("\\Trash"), goJunk: goSpecial("\\Junk"),
+    goSettings: { ok: true, run: () => setView("settings") },
+    readingPane: { ok: true, label: getPref("readingPane") === "off" ? "Show the reading pane" : "Hide the reading pane",
+      run: () => setPref("readingPane", getPref("readingPane") === "off" ? "right" : "off") },
+  }));
+  // the command palette's folders (every account's), and what picking one of its places does
+  const paletteFolders = useMemo<PaletteFolder[]>(() => {
+    const list = accounts.length > 1 && allFolders.length ? allFolders : folders;
+    const name = (id: string) => { const a = accounts.find((x) => x.id === id); return accounts.length > 1 ? a?.name || a?.email : undefined; };
+    return sortFolders(list.filter((f) => f.selectable)).map((f) => ({ id: f.id, accountId: f.accountId, path: folderPath(f), account: name(f.accountId), icon: folderIcon(f.specialUse) }));
+  }, [accounts, allFolders, folders]);
+  const closePalette = useCallback(() => setPalette(false), []);
+  const paletteFolder = useCallback((f: PaletteFolder) => {
+    if (f.accountId === live.current.accountId) openFolder(f.id);
+    else { wantFolder.current = f.id; setAccountId(f.accountId); setView("mail"); runSearch(""); }
+  }, [openFolder, runSearch]);
+  const paletteSearch = useCallback((query: string) => { setScope("all"); runSearch(query); setView("mail"); }, [runSearch]);
+  const paletteWrite = useCallback((name: string, email: string) => {
+    if (!accountsRef.current.length) { toast({ kind: "error", message: "Add a mail account first." }); return; }
+    setCompose({ to: fmtAddr({ name, address: email }), accountId: live.current.accountId ?? undefined });
+  }, [toast]);
   const foldersRef = useRef(folders); foldersRef.current = folders;
   const accountsRef = useRef(accounts); accountsRef.current = accounts;
   const folderBySpecial = (su: string) => foldersRef.current.find((f) => f.specialUse === su);
@@ -476,7 +500,7 @@ function MailApp() {
         {/* the list puts its Refresh here, after the search */}
         <div className="view-tools" ref={setViewTools} style={{ display: "contents" }} />
         <div className="header-actions">
-          <IconButton icon="help" label="Keyboard shortcuts" hint="?" onClick={() => setHelp(true)} size={17} />
+          <IconButton icon="help" label="Keyboard shortcuts" hint={hint("help")} onClick={() => setHelp(true)} size={17} />
         </div>
       </header>
       <div className={`layout${navOpen ? " nav-open" : ""}`}>
@@ -542,6 +566,8 @@ function MailApp() {
       {schedOpen && <Scheduled items={scheduled} onChange={checkOutbox} onClose={() => setSchedOpen(false)} />}
       {waitingOpen && <WaitingReply items={followUps} onOpen={(f: FollowUp) => f.messageId && openMessage(f.messageId)} onClose={() => setWaitingOpen(false)} />}
       {help && <Help onClose={() => setHelp(false)} />}
+      {palette && <Palette onClose={closePalette} folders={paletteFolders} labels={labels} saved={saved} accountId={accountId}
+        onFolder={paletteFolder} onSearch={paletteSearch} onWrite={paletteWrite} />}
     </div>
   );
 }

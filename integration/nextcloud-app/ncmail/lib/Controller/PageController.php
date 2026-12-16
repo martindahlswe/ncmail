@@ -48,19 +48,23 @@ class PageController extends Controller {
 
 	#[NoAdminRequired]
 	#[NoCSRFRequired]
-	public function index(?string $message = null, ?string $compose = null, ?string $subject = null, ?string $body = null, ?string $attach = null): TemplateResponse {
+	public function index(?string $message = null, ?string $compose = null, ?string $subject = null, ?string $body = null, ?string $attach = null, ?string $window = null): TemplateResponse {
 		$url = $this->mail->publicUrl();
 		$this->clearSummary();
 		Util::addStyle('ncmail', 'main');
 		Util::addScript('ncmail', 'embed');
-		$open = array_filter([
-			// opening a message only from Nextcloud itself (or a link opened outside the browser): another site could otherwise
-			// tell from the page whether a message id is in this user's mailbox
-			'message' => $message !== null && ctype_digit($message) && $this->sameOrigin() ? $message : null,
+		// opening a message only from Nextcloud itself (or a link opened outside the browser): another site could otherwise
+		// tell from the page whether a message id is in this user's mailbox
+		$message = $message !== null && ctype_digit($message) && $this->sameOrigin() ? $message : null;
+		// a message in a window of its own (Mail's "Open in new window"): the page is that message alone, without Nextcloud's header
+		$solo = $window === '1' && $message !== null;
+		$open = $solo ? [] : array_filter([
+			'message' => $message,
 			'compose' => $compose, 'subject' => $subject, 'body' => $body,
 			'attach' => $this->sameOrigin() ? $this->paths($attach) : [],
 		], fn ($v) => $v !== null && $v !== '' && $v !== []);
-		$response = new TemplateResponse('ncmail', 'main', ['url' => $url, 'origin' => $this->origin($url), 'tokenUrl' => $this->urls->linkToRoute('ncmail.page.token'), 'linkUrl' => $this->urls->linkToRoute('ncmail.page.link'), 'open' => json_encode($open, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT)]);
+		$frame = $solo ? rtrim($url, '/') . '/?message=' . $message : $url;
+		$response = new TemplateResponse('ncmail', 'main', ['url' => $frame, 'origin' => $this->origin($url), 'tokenUrl' => $this->urls->linkToRoute('ncmail.page.token'), 'linkUrl' => $this->urls->linkToRoute('ncmail.page.link'), 'open' => json_encode($open, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT)], $solo ? TemplateResponse::RENDER_AS_BASE : TemplateResponse::RENDER_AS_USER);
 		$csp = new ContentSecurityPolicy();
 		$csp->addAllowedFrameDomain($url);
 		$response->setContentSecurityPolicy($csp);

@@ -65,6 +65,18 @@ export function keepSession(seconds: number, user: string, onLost: () => void, o
 }
 
 export const tellParentReady = () => { post("ncmail:ready"); };
+/**
+ * Asks Nextcloud's page to open a message in a window of its own (on its own address, where its frame gets a session as
+ * this one did). Resolves false when the window was blocked, or when Nextcloud's app is too old to know the request.
+ */
+/** A message window inside Nextcloud: the window is Nextcloud's page, so that page closes it (a frame cannot). */
+export const askParentToClose = () => { post("ncmail:close-window"); };
+export const askParentToOpenMessage = async (id: string): Promise<boolean> => {
+  if (!inFrame || !parentOrigin) return false;
+  const reply = once(["ncmail:window-opened", "ncmail:window-blocked"], 3000);
+  post("ncmail:open-window", { message: id });
+  return (await reply)?.type === "ncmail:window-opened";
+};
 // One request at a time: each one replaces Nextcloud's app password, so two at once could leave the service with a revoked one.
 let linking: Promise<void> | null = null;
 export const askParentToLink = (): Promise<void> => linking ??= (async () => {
