@@ -475,14 +475,18 @@ function ThreadView({ threadId, folder, onEmpty, ...c }: Common & { threadId: st
   const seenIds = useRef(new Set<string>());
   const dialog = useDialog();
 
-  const apply = (list: ThreadItem[], initial: boolean) => {
+  // "initial": opening the conversation. "revalidate": the server's answer after it was shown from the cache, which may be
+  // stale (moved mail comes back with new ids, e.g. after an Undo), so messages it did not know open as if just opened.
+  // "refresh": a reply arriving while it is open, which only opens when unread.
+  const apply = (list: ThreadItem[], mode: "initial" | "revalidate" | "refresh") => {
     if (!list.length) { onEmpty(); return; }
     setItems(list);
     setOpen((cur) => {
-      const next = new Set(initial ? [] : cur);
+      const ids = new Set(list.map((m) => m.id));
+      const next = new Set(mode === "initial" ? [] : [...cur].filter((id) => ids.has(id)));
       list.forEach((m, i) => {
         const isNew = !seenIds.current.has(m.id);
-        if (isNew && (!m.seen || i === list.length - 1) && (initial || !m.seen)) next.add(m.id);
+        if (isNew && (!m.seen || (i === list.length - 1 && mode !== "refresh"))) next.add(m.id);
         seenIds.current.add(m.id);
       });
       return next;
@@ -492,8 +496,8 @@ function ThreadView({ threadId, folder, onEmpty, ...c }: Common & { threadId: st
   const load = (initial: boolean) => {
     const path = `/threads/${threadId}?folderId=${folder.id}`;
     const cached = initial ? peek<ThreadItem[]>(path) : undefined;
-    if (cached) apply(cached, true);
-    return cload<ThreadItem[]>(path).then((list) => apply(list, initial && !cached)).catch((e) => setErr(e.message));
+    if (cached) apply(cached, "initial");
+    return cload<ThreadItem[]>(path).then((list) => apply(list, !initial ? "refresh" : cached ? "revalidate" : "initial")).catch((e) => setErr(e.message));
   };
 
   useEffect(() => { seenIds.current = new Set(); setItems(null); setErr(""); load(true); }, [threadId]);
