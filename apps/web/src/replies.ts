@@ -4,7 +4,12 @@ import type { ComposeInit } from "./Compose.tsx";
 import { fmtDateTime } from "./format.ts";
 
 /** What the composer starts with when replying to or forwarding a message (used by the reader and the list's right-click menu). */
-const original = (m: MessageFull) => m.html ?? textToHtml(m.text);
+/** Someone else's HTML with its signature marks renamed: the composer takes a block marked data-signature as your own
+ * signature (swapped or removed with the sender, and written as "-- " in plain text), so quoted or forwarded mail must
+ * never carry one in. The attribute is found as an HTML parser finds an attribute name. */
+export const withoutSignatureMarks = (html: string) => html.replace(/([\s/"'])data-signature(?=[\s/=>]|$)/gi, "$1data-quoted-signature");
+
+const original = (m: MessageFull) => (m.html != null ? withoutSignatureMarks(m.html) : textToHtml(m.text));
 
 /**
  * Which of your addresses to answer from: the one that sent it (your own sent mail), else the one it was sent to,
@@ -33,6 +38,7 @@ export function replyInit(m: MessageFull, accounts: AccountSummary[], accountId:
     accountId, identityId: identity?.id, to: targets.join(", "), cc: [...new Set(others)].join(", "),
     subject: /^re:/i.test(m.subject) ? m.subject : `Re: ${m.subject}`,
     html: `<p></p><p>On ${escapeHtml(fmtDateTime(new Date(m.date)))}, ${escapeHtml(m.fromName || m.fromAddr)} wrote:</p><blockquote>${original(m)}</blockquote>`,
+    originalPlain: !m.html,
     inReplyTo: m.messageId ?? undefined, references: [...m.references, ...(m.messageId ? [m.messageId] : [])],
     // an encrypted conversation stays encrypted
     security: m.security?.encryption?.status === "decrypted" ? { sign: false, encrypt: true, protocol: m.security.encryption.protocol } : undefined,
