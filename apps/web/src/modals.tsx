@@ -11,6 +11,7 @@ function later<C extends ComponentType<any>>(load: () => Promise<C>) {
 
 export const SourceModal = later(() => import("./Viewer.tsx").then((m) => m.SourceModal));
 export const AttachmentPreview = later(() => import("./Viewer.tsx").then((m) => m.AttachmentPreview));
+export const MakeFilter = later(() => import("./MakeFilter.tsx").then((m) => m.MakeFilter));
 export const PickTime = later(() => import("./PickTime.tsx").then((m) => m.PickTime));
 export const NcFilePicker = later(() => import("./NcFilePicker.tsx").then((m) => m.NcFilePicker));
 export const ToNextcloud = later(() => import("./ToNextcloud.tsx").then((m) => m.ToNextcloud));

@@ -2208,3 +2208,116 @@ describe("keyboard shortcuts (apps/web/src/shortcuts.ts)", async () => {
     expect(withHint("Reply", "")).toBe("Reply");
   });
 });
+
+describe("filter conditions in the Sieve script (src/sieve/script.ts)", async () => {
+  const { buildScript, configSchema, readConfig, sizeOf, usesBody } = await import("../src/sieve/script.ts");
+  const rule = (conditions: object[], o: object = {}) => configSchema.parse({ rules: [{ id: "r1", name: "Rule", conditions, actions: [{ type: "read" }], ...o }] });
+
+  it("tests any header, the message text, wildcards, presence and sizes both ways", () => {
+    const cfg = rule([
+      { field: "header", header: "X-Spam-Flag", op: "is", value: "YES" },
+      { field: "header", header: "X-Mailer", op: "exists" },
+      { field: "subject", op: "matches", value: "[*] ?eport" },
+      { field: "body", op: "contains", value: "unsubscribe" },
+      { field: "body", op: "not-contains", value: "invoice" },
+      { field: "size", op: "under", value: "500K" },
+      { field: "size", op: "over", value: "2" },
+    ]);
+    expect(usesBody(cfg)).toBe(true);
+    const s = buildScript(cfg, []);
+    expect(s).toContain('require ["body", "imap4flags"];');
+    for (const t of ['header :is "X-Spam-Flag" "YES"', 'exists "X-Mailer"', 'header :matches "subject" "[*] ?eport"',
+      'body :text :contains "unsubscribe"', 'not body :text :contains "invoice"', "size :under 500K", "size :over 2M"]) expect(s).toContain(t);
+  });
+
+  it("tests To and Cc together, as headers or as the address exactly", () => {
+    const s = buildScript(rule([{ field: "to-cc", op: "address-is", value: "me@example.org" }, { field: "to-cc", op: "contains", value: "team" }], { match: "any" }), []);
+    expect(s).toContain('anyof(address :is :all ["to", "cc"] "me@example.org", header :contains ["to", "cc"] "team")');
+  });
+
+  it("starts-with and ends-with take the text literally; the body needs no extension to merely be present", () => {
+    const s = buildScript(rule([{ field: "body", op: "starts-with", value: "Hi *" }, { field: "body", op: "exists" }]), []);
+    expect(s).toContain('body :text :matches "Hi \\\\**"');
+    expect(s).toContain("true");
+    expect(usesBody(rule([{ field: "body", op: "exists" }]))).toBe(false);
+    expect(usesBody(rule([{ field: "body", op: "contains", value: "x" }], { enabled: false }))).toBe(false);
+  });
+
+  it("reads sizes in MB by default, or with K, M and G", () => {
+    expect(sizeOf("5")).toBe("5M");
+    expect(sizeOf(" 500 k")).toBe("500K");
+    expect(sizeOf("2G")).toBe("2G");
+    expect(sizeOf("nothing")).toBe("1M");
+    expect(sizeOf("0")).toBe("1M");
+  });
+
+  it("round-trips the new conditions through the script", () => {
+    const cfg = rule([{ field: "header", header: "List-Unsubscribe", op: "exists" }, { field: "body", op: "matches", value: "*order ?*" }, { field: "size", op: "under", value: "10" }]);
+    expect(readConfig(buildScript(cfg, []))).toEqual(cfg);
+  });
+
+  it("refuses a header name with a space or colon, and a test with no text (but not 'is present')", () => {
+    const bad = (c: object) => !configSchema.safeParse({ rules: [{ id: "r", conditions: [c], actions: [{ type: "read" }] }] }).success;
+    expect(bad({ field: "header", header: "X-Bad: header", op: "contains", value: "x" })).toBe(true);
+    expect(bad({ field: "header", header: "X Bad", op: "contains", value: "x" })).toBe(true);
+    expect(bad({ field: "header", op: "contains", value: "x" })).toBe(true);
+    expect(bad({ field: "subject", op: "contains", value: "" })).toBe(true);
+    expect(bad({ field: "header", header: "X-Mailer", op: "exists" })).toBe(false);
+  });
+
+  it("still reads rules saved before these conditions existed", () => {
+    const old = { vacation: { enabled: false, subject: "", body: "", days: 7 }, rules: [{ id: "a", name: "Big", enabled: true, match: "all", conditions: [{ field: "size", op: "over", value: "5" }, { field: "from", op: "address-is", value: "x@y.z" }], actions: [{ type: "move", value: "Big" }] }] };
+    const script = `# ncmail:config:${Buffer.from(JSON.stringify(old)).toString("base64")}\r\n`;
+    expect(readConfig(script)?.rules[0]?.conditions).toEqual(old.rules[0]!.conditions);
+  });
+});
+
+describe("making a filter from a message (apps/web/src/filterDraft.ts, src/sieve/hints.ts)", async () => {
+  const { bareSubject, draftOf, firstPicks, picksOf } = await import("../../web/src/filterDraft.ts");
+  const { cameTo, headerValues, listIdOf } = await import("../src/sieve/hints.ts");
+  const { configSchema } = await import("../src/sieve/script.ts");
+  const hints = { accountId: "7", from: "news@lists.example.org", fromName: "The News", to: "me@example.org", subject: "Re: Fwd: Weekly digest", listId: "weekly.lists.example.org" };
+
+  it("offers the sender, the address it came to, the list and the subject", () => {
+    expect(picksOf(hints).map((p) => [p.key, p.field, p.op, p.value])).toEqual([
+      ["from", "from", "address-is", "news@lists.example.org"],
+      ["to", "to-cc", "address-is", "me@example.org"],
+      ["list", "list-id", "contains", "weekly.lists.example.org"],
+      ["subject", "subject", "contains", "Weekly digest"],
+    ]);
+    expect(picksOf({ ...hints, to: null, listId: null, subject: "" }).map((p) => p.key)).toEqual(["from"]);
+  });
+
+  it("ticks the list for list mail, the sender otherwise", () => {
+    expect(firstPicks(hints)).toEqual(["list"]);
+    expect(firstPicks({ ...hints, listId: null })).toEqual(["from"]);
+    expect(firstPicks({ ...hints, from: "", listId: null })).toEqual([]);
+  });
+
+  it("makes the rule the filter editor opens with, named after the list or the sender, and valid for the server", () => {
+    const d = draftOf(hints, ["from", "subject"], true, 1)!;
+    expect(d).toEqual({ n: 1, name: "The News", match: "any", conditions: [
+      { field: "from", op: "address-is", value: "news@lists.example.org" }, { field: "subject", op: "contains", value: "Weekly digest" }] });
+    expect(draftOf(hints, ["list"], true, 2)).toMatchObject({ name: "List weekly.lists.example.org", match: "all" });
+    expect(draftOf(hints, ["subject"], false, 3)?.name).toBe("Weekly digest");
+    expect(draftOf(hints, [], false)).toBeNull();
+    expect(configSchema.safeParse({ rules: [{ id: "x", name: d.name, match: d.match, conditions: d.conditions, actions: [{ type: "read" }] }] }).success).toBe(true);
+  });
+
+  it("strips reply and forward prefixes from the subject", () => {
+    expect(bareSubject("RE: AW: Sv: Lunch")).toBe("Lunch");
+    expect(bareSubject("Fw:  Plans ")).toBe("Plans");
+    expect(bareSubject("Research")).toBe("Research");
+  });
+
+  it("reads the list's id and the address the message came to", () => {
+    expect(listIdOf("Rust users <rust-users.lists.example.org>")).toBe("rust-users.lists.example.org");
+    expect(listIdOf("plain.example.org")).toBe("plain.example.org");
+    expect(listIdOf("")).toBeNull();
+    expect(headerValues("List-Id: Team\r\n <team.example.org>\r\nX-Other: 1\r\n").get("list-id")).toBe("Team <team.example.org>");
+    const me = ["Me@Example.org"];
+    expect(cameTo([{ address: "all@example.org" }], [{ address: "me@example.org" }], me)).toBe("me@example.org");
+    expect(cameTo([{ address: "all@example.org" }], [], me)).toBe("all@example.org");
+    expect(cameTo(null, null, me)).toBeNull();
+  });
+});

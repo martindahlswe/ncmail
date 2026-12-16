@@ -40,7 +40,7 @@ export function ContextMenuProvider({ children }: { children: React.ReactNode })
     if (!s) return;
     const away = (e: Event) => { if (!(e.target as Element).closest?.(".ctx")) close(); };
     // scrolling the page closes the menu, but scrolling inside the menu (a long submenu) must not
-    const outside = (e: Event) => { const t = e.target; if (!(t instanceof Element) || !t.closest(".ctx")) close(); };
+    const outside = (e: Event) => { const el = e.target; if (!(el instanceof Element) || !el.closest(".ctx")) close(); };
     const esc = (e: KeyboardEvent) => { if (e.key === "Escape") { e.stopPropagation(); e.preventDefault(); close(); } };
     document.addEventListener("mousedown", away, true); document.addEventListener("contextmenu", away, true);
     document.addEventListener("keydown", esc, true);
@@ -60,11 +60,16 @@ export function ContextMenuProvider({ children }: { children: React.ReactNode })
   );
 }
 
-function Panel({ items, x, y, root, close, onLeft, filter, focusFirst }: { items: MenuItem[]; x?: number; y?: number; root?: boolean; close: () => void; onLeft?: () => void; filter?: boolean;
+function Panel({ items, x, y, root, close, onLeft, filter, focusFirst, anchor }: { items: MenuItem[]; x?: number; y?: number; root?: boolean; close: () => void; onLeft?: () => void; filter?: boolean;
+  /** a submenu: the row it opens from (it is placed on the screen beside that row, not inside the menu around it, which
+   * scrolls and so would cut off a submenu of a submenu) */ anchor?: HTMLElement | null;
   /** a submenu opened from the keyboard: the focus goes into it */ focusFirst?: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
   const buttons = useRef<(HTMLButtonElement | null)[]>([]);
+  const rows = useRef<(HTMLDivElement | null)[]>([]);
   const [hi, setHi] = useState(-1);
+  /** in a row of icons (`row`): the icon highlighted */
+  const [col, setCol] = useState(0);
   const [child, setChild] = useState(-1);
   const [childFocus, setChildFocus] = useState(false);
   const openChild = (i: number, keyboard: boolean) => { setChild(i); setChildFocus(keyboard); };
@@ -79,21 +84,27 @@ function Panel({ items, x, y, root, close, onLeft, filter, focusFirst }: { items
   useLayoutEffect(() => {
     const el = ref.current; if (!el) return;
     const r = el.getBoundingClientRect(), W = window.innerWidth, H = window.innerHeight;
-    if (root) setPos({ left: Math.max(6, Math.min(x!, W - r.width - 6)), top: Math.max(6, Math.min(y!, H - r.height - 6)) });
-    else { setFlip(r.right > W - 6); if (r.bottom > H - 6) el.style.top = `${Math.min(0, H - 6 - r.bottom) - 4}px`; }
-  }, [root, x, y, items.length, q]);
+    if (root) { setPos({ left: Math.max(6, Math.min(x!, W - r.width - 6)), top: Math.max(6, Math.min(y!, H - r.height - 6)) }); return; }
+    // a submenu: to the right of its row, or to the left where there is no room, and moved up to fit
+    const a = anchor?.getBoundingClientRect(); if (!a) return;
+    const right = a.right - 4, left = a.left - r.width + 4;
+    const fits = right + r.width <= W - 6;
+    setFlip(!fits);
+    setPos({ left: fits || left < 6 ? Math.max(6, Math.min(right, W - r.width - 6)) : left, top: Math.max(6, Math.min(a.top - 5, H - r.height - 6)) });
+  }, [root, x, y, items.length, q, anchor]);
   // once placed: a hidden panel cannot take the focus, and without it the keyboard could not use a menu opened from the keyboard
   const placed = !!pos;
   useEffect(() => { if (root && placed) (ref.current?.querySelector<HTMLElement>(".menu-filter") ?? ref.current)?.focus(); }, [root, placed]);
   // a submenu opened with the keyboard takes the focus: its filter box, or its first entry
+  // (once placed: until then it is hidden, and a hidden element cannot take the focus)
   useEffect(() => {
-    if (root || !focusFirst) return;
+    if (root || !focusFirst || !placed) return;
     const box = ref.current?.querySelector<HTMLElement>(":scope > .menu-filter");
     if (box) { box.focus(); return; }
     const first = shown.findIndex((it) => !it.divider && !it.disabled);
     if (first >= 0) { setHi(first); buttons.current[first]?.focus(); }
     else ref.current?.focus();
-  }, [root, focusFirst]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [root, focusFirst, placed]); // eslint-disable-line react-hooks/exhaustive-deps
   // the entry reached with the keys or the pointer has the focus, so a screen reader reads it and the keys go on from
   // there; while typing in a filter box the focus stays in it
   useEffect(() => {
@@ -102,7 +113,7 @@ function Panel({ items, x, y, root, close, onLeft, filter, focusFirst }: { items
     if (a && a !== document.body && !el.closest(".ctx")?.contains(a)) return;
     if (el.querySelector(".ctx-sub")?.contains(a)) return; // the focus is in a submenu of this one
     buttons.current[hi]?.focus();
-  }, [hi]);
+  }, [hi, col]);
   // and on closing, the focus goes back to where it was, unless the chosen entry put it somewhere
   useEffect(() => {
     if (!root) return;
@@ -117,12 +128,14 @@ function Panel({ items, x, y, root, close, onLeft, filter, focusFirst }: { items
     const focused = buttons.current.indexOf(document.activeElement as HTMLButtonElement);
     const at = live.findIndex((r) => r.i === (focused >= 0 ? focused : hi));
     const next = d === "first" ? 0 : d === "last" ? live.length - 1 : (at + d + live.length) % live.length;
-    setHi(live[next]!.i); setChild(-1);
+    setHi(live[next]!.i); setChild(-1); setCol(0);
   };
+  /** Left / Right in a row of icons: the next one, round and round. */
+  const across = (d: number) => { const row = shown[hi]?.row?.filter((x) => !x.disabled); if (!row?.length) return; setCol((c) => (c + d + row.length) % row.length); };
 
   return (
     <div ref={ref} className={`ctx-panel${root ? "" : " ctx-sub"}${flip ? " flip" : ""}`} role="menu" tabIndex={-1}
-      style={root ? { left: pos?.left ?? x, top: pos?.top ?? y, visibility: pos ? "visible" : "hidden" } : undefined}
+      style={root ? { left: pos?.left ?? x, top: pos?.top ?? y, visibility: pos ? "visible" : "hidden" } : { left: pos?.left ?? 0, top: pos?.top ?? 0, visibility: pos ? "visible" : "hidden" }}
       onKeyDown={(e) => {
         const typing = e.target instanceof HTMLInputElement;
         if (typing && !["ArrowDown", "ArrowUp", "Enter", "ArrowLeft", "ArrowRight"].includes(e.key)) return;
@@ -132,17 +145,30 @@ function Panel({ items, x, y, root, close, onLeft, filter, focusFirst }: { items
         else if (e.key === "ArrowUp") { handled(); move(-1); }
         else if (e.key === "Home" && !typing) { handled(); move("first"); }
         else if (e.key === "End" && !typing) { handled(); move("last"); }
+        else if ((e.key === "ArrowRight" || e.key === "ArrowLeft") && shown[hi]?.row) { handled(); across(e.key === "ArrowRight" ? 1 : -1); }
         else if (e.key === "ArrowRight" && shown[hi]?.children && !shown[hi]?.disabled) { handled(); openChild(hi, true); }
         else if (e.key === "ArrowLeft" && onLeft) { handled(); onLeft(); }
         else if (e.key === "Enter" || (e.key === " " && !typing)) {
           handled(); const it = (hi >= 0 ? shown[hi] : needle ? live[0]?.it : undefined); if (!it) return;
+          if (it.row) { const r = it.row.filter((x) => !x.disabled)[col]; if (r) choose(r); return; }
           if (it.children) openChild(shown.indexOf(it), true); else choose(it);
         }
       }}>
       {filter && <input className="menu-filter" autoFocus={!root} placeholder="Type to filter…" aria-label="Filter the list" value={q} onChange={(e) => { setQ(e.target.value); setHi(-1); }} />}
       {needle && shown.length === 0 && <div className="hint" style={{ padding: "8px 10px" }}>Nothing matches “{q}”</div>}
-      {shown.map((it, i) => it.divider ? <div key={i} className="menu-sep" role="separator" /> : (
-        <div key={i} className="ctx-row" onMouseEnter={() => { setHi(i); if (child !== i) openChild(it.children && !it.disabled ? i : -1, false); }}>
+      {shown.map((it, i) => it.divider ? <div key={i} className="menu-sep" role="separator" /> : it.row ? (
+        <div key={i} className="ctx-iconrow" role="group" aria-label={it.label} onMouseEnter={() => { setHi(i); openChild(-1, false); }}>
+          {it.row.filter((r) => !r.disabled).map((r, j) => (
+            <button key={j} ref={(b) => { if (j === col) buttons.current[i] = b; }} role="menuitem" tabIndex={-1} aria-label={r.label}
+              title={r.hint ? `${r.label} (${r.hint})` : r.label}
+              className={`menu-item menu-icon${r.danger ? " danger" : ""}${hi === i && col === j ? " hi" : ""}`}
+              onMouseEnter={() => setCol(j)} onClick={() => choose(r)}>
+              {r.icon && <Icon name={r.icon} size={17} />}
+            </button>
+          ))}
+        </div>
+      ) : (
+        <div key={i} ref={(d) => { rows.current[i] = d; }} className="ctx-row" onMouseEnter={() => { setHi(i); if (child !== i) openChild(it.children && !it.disabled ? i : -1, false); }}>
           <button ref={(b) => { buttons.current[i] = b; }} {...itemRole(it)} tabIndex={-1} aria-haspopup={it.children ? "menu" : undefined} aria-expanded={it.children ? child === i : undefined} disabled={it.disabled}
             className={`menu-item${it.danger ? " danger" : ""}${hi === i || child === i ? " hi" : ""}`}
             onClick={() => (it.children ? openChild(i, false) : choose(it))}>
@@ -153,7 +179,7 @@ function Panel({ items, x, y, root, close, onLeft, filter, focusFirst }: { items
             {it.hint && <kbd>{it.hint}</kbd>}
             {it.children && <Icon name="chevronRight" size={13} />}
           </button>
-          {it.children && child === i && <Panel items={it.children} filter={it.filterable && it.children.length > 7} close={close} focusFirst={childFocus}
+          {it.children && child === i && <Panel items={it.children} anchor={rows.current[i]} filter={it.filterable && it.children.length > 7} close={close} focusFirst={childFocus}
             onLeft={() => { setChild(-1); (buttons.current[i] ?? ref.current)?.focus(); }} />}
         </div>
       ))}

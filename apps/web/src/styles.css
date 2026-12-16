@@ -557,6 +557,8 @@ html:root .split-btn > .menu > .btn:is(:hover, :active):not(:disabled) { backgro
 .tb.on { background: var(--c-accent-soft); color: var(--c-primary); }
 .tb:disabled { opacity: .35; cursor: default; }
 .tb-grow { flex: 1; }
+/* a menu in the formatting toolbar (alignment) is as tall as its buttons */
+.toolbar-rt .menu > .btn { height: 28px; min-width: 30px; }
 .tb-sep { width: 1px; height: 18px; margin: 0 6px; background: var(--c-border-strong); opacity: .6; }
 .link-row { display: flex; gap: 6px; padding: 6px; border-bottom: 1px solid var(--c-border); }
 .link-row input { flex: 1; height: 30px; } .link-row .btn { height: 30px; flex: 0 0 auto; }
@@ -788,8 +790,11 @@ body.resizing iframe { pointer-events: none; }
 .ctx > .ctx-panel { position: fixed; pointer-events: auto; }
 .ctx-panel { min-width: 220px; max-width: 360px; padding: 5px; background: var(--c-bg); border-radius: var(--r-lg); box-shadow: var(--shadow-md); display: grid; gap: 1px; outline: none; }
 .ctx-row { position: relative; }
-.ctx-sub { overflow-y: auto; position: absolute; left: calc(100% - 4px); top: -5px; z-index: 2; pointer-events: auto; max-height: 70vh; min-width: 200px; }
-.ctx-sub.flip { left: auto; right: calc(100% - 4px); }
+/* a row of icon buttons at the top of a right-click menu: the everyday actions, one click each */
+.ctx-iconrow { display: flex; gap: 2px; }
+.ctx-panel .ctx-iconrow .menu-icon { flex: 1; width: auto; min-width: 32px; justify-content: center; padding: 0; height: 34px; }
+/* a submenu is placed on the screen beside its row (ContextMenu.tsx), so a scrolling menu around it cannot cut it off */
+.ctx-sub { overflow-y: auto; position: fixed; z-index: 2; pointer-events: auto; max-height: 70vh; min-width: 200px; }
 .ctx-panel .menu-item { width: 100%; }
 .msg-row.ctx-target .msg { background: var(--c-press); }
 /* views that span every account sit above the account, so the account's folders do not look like their children */

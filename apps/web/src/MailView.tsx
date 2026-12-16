@@ -26,7 +26,8 @@ import { useReach } from "./connection.ts";
 import { Resizer } from "./Resizer.tsx";
 import { useContextMenu } from "./ContextMenu.tsx";
 import { forwardAsAttachmentInit, forwardInit, replyInit, replyToListInit } from "./replies.ts";
-import { PickTime, SourceModal } from "./modals.tsx";
+import { MakeFilter, PickTime, SourceModal } from "./modals.tsx";
+import { cancelReminder, followUpMenu, followUpOf, remindMe, useFollowUps } from "./followUps.ts";
 import { timeMenu, whenLabel } from "./schedule.tsx";
 import { labelChipStyle, refreshLabels, useLabels, type Label } from "./labels.ts";
 import { noLabelsYet, settingsPath } from "./wording.ts";
@@ -302,6 +303,11 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
   const vipAddrs = useMemo(() => vipSet(vips), [vips]);
   const { labels: allLabels } = useLabels(folder.accountId);
   const [pickRows, setPickRows] = useState<MessageItem[] | null>(null);
+  /** "Remind me if no reply" on a message you sent: the custom time is being picked for it */
+  const [pickRemind, setPickRemind] = useState<MessageItem | null>(null);
+  /** "Make a filter from this message": the message it is made from */
+  const [filterFrom, setFilterFrom] = useState<string | null>(null);
+  const followUps = useFollowUps();
   // ---- how the list looks (Settings › Appearance and keyboard › Message list, and the View menu) ----
   const [layout, setLayout] = usePref("listLayout");
   const [picturesPref, setPictures] = usePref("listPictures");
@@ -782,41 +788,82 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
   const labelItems = (rows: MessageItem[]): MenuItem[] => allLabels.length
     ? allLabels.map((l) => { const all = rows.length > 0 && rows.every((r) => (r.labels ?? []).includes(l.slug)); return { label: l.name, checked: all, onClick: () => runBulk(all ? "unlabel" : "label", undefined, rows, { label: l.slug }) }; })
     : [{ label: noLabelsYet(accounts.find((a) => a.id === folder.accountId)), disabled: true, onClick: () => {} }];
+  /** "Remind me if no reply" on a message you sent: a submenu of times, or Cancel reminder when it has one. */
+  const remind = async (r: MessageItem, d: Date) => {
+    try { await remindMe(r.id, d); toast({ kind: "success", message: `Reminder set for ${whenLabel(d)}. If nobody replies by then, the message comes back to your Inbox.` }); }
+    catch (e: any) { toast({ kind: "error", message: e.message }); }
+  };
+  const remindItem = (r: MessageItem): MenuItem => {
+    const f = followUpOf(r.id, followUps);
+    if (f) return { label: "Cancel reminder", icon: "bell", detail: whenLabel(new Date(f.due)), onClick: () => cancelReminder(f.id).then(() => toast({ message: "Reminder cancelled", action: { label: "Undo", run: () => { remind(r, new Date(Math.max(Date.parse(f.due), Date.now() + 60_000))); } } })).catch((e) => toast({ message: e.message, kind: "error" })) };
+    return { label: "Remind me if no reply", icon: "bell", children: followUpMenu((d) => remind(r, d), () => setPickRemind(r)) };
+  };
+  /**
+   * The right-click menu of a message (or of a selection): the everyday actions as a row of icons on top (reply, reply all,
+   * forward | archive, delete | read, star), then what needs a choice, the sender's own submenu, and what is rarely used.
+   */
   const rowMenu = (rows: MessageItem[]): MenuItem[] => {
     const one = rows.length === 1 ? rows[0]! : null;
+    const inDrafts = folder.specialUse === "\\Drafts", inSent = folder.specialUse === "\\Sent";
     const items: MenuItem[] = [];
-    if (one) {
-      if (folder.specialUse === "\\Drafts") items.push({ label: "Edit draft", icon: "edit", onClick: () => compose(one, "draft") });
-      else {
-        items.push({ label: "Reply", icon: "reply", hint: hint("reply"), onClick: () => compose(one, "reply") }, { label: "Reply all", icon: "replyAll", hint: hint("replyAll"), onClick: () => compose(one, "replyAll") });
-        // known once the message was opened or hovered (its details are cached then)
-        if (peek<MessageFull>(`/messages/${one.id}`)?.listPost) items.push({ label: "Reply to list", icon: "thread", hint: hint("replyList"), onClick: () => compose(one, "replyList") });
-        items.push({ label: "Forward", icon: "forward", hint: hint("forward"), onClick: () => compose(one, "forward") }, { label: "Forward as attachment", icon: "forward", onClick: () => forwardAsAttachments([one]) });
-      }
-      items.push({ divider: true, label: "" });
-    } else if (folder.specialUse !== "\\Drafts" && rows.length <= 20) {
-      items.push({ label: `Forward ${rows.length} messages as attachments`, icon: "forward", onClick: () => forwardAsAttachments(rows) }, { divider: true, label: "" });
+    const sep = () => { if (items.length && !items[items.length - 1]!.divider) items.push({ divider: true, label: "" }); };
+
+    // the icon row, in the reader's and the toolbar's order
+    const icons: MenuItem[] = [];
+    if (one && !inDrafts) {
+      icons.push({ label: "Reply", icon: "reply", hint: hint("reply"), onClick: () => compose(one, "reply") },
+        { label: "Reply all", icon: "replyAll", hint: hint("replyAll"), onClick: () => compose(one, "replyAll") },
+        { label: "Forward", icon: "forward", hint: hint("forward"), onClick: () => compose(one, "forward") });
     }
-    // the same order as the reader's and the selection toolbar: remove | mark | file
-    if (mayRemove && (isUnified || (archive && folder.id !== archive.id))) items.push({ label: "Archive", icon: "archive", hint: hint("archive"), onClick: () => runBulk("move", undefined, rows, { __archive: true }) });
-    if (mayRemove) items.push({ label: inTrash ? "Delete forever…" : "Delete", icon: "trash", hint: hint("delete"), danger: true, onClick: () => { if (inTrash) confirmDelete(rows); else runBulk("delete", undefined, rows); } });
-    if (hasJunk && mayRemove) items.push({ label: inJunk ? "Not spam" : "Report spam", icon: "spam", hint: hint("spam"), onClick: () => runBulk(inJunk ? "notspam" : "spam", undefined, rows) });
-    if (items.length && !items[items.length - 1]!.divider) items.push({ divider: true, label: "" });
+    if (mayRemove && (isUnified || (archive && folder.id !== archive.id))) icons.push({ label: "Archive", icon: "archive", hint: hint("archive"), onClick: () => runBulk("move", undefined, rows, { __archive: true }) });
+    if (mayRemove) icons.push({ label: inTrash ? "Delete forever…" : "Delete", icon: "trash", hint: hint("delete"), danger: true, onClick: () => { if (inTrash) confirmDelete(rows); else runBulk("delete", undefined, rows); } });
     const unread = rows.some((r) => !r.seen);
-    if (maySeen) items.push({ label: unread ? "Mark as read" : "Mark as unread", icon: unread ? "mailOpen" : "mail", hint: unread ? hint("read") : hint("unread"), onClick: () => runBulk(unread ? "read" : "unread", undefined, rows) });
+    if (maySeen) icons.push({ label: unread ? "Mark as read" : "Mark as unread", icon: unread ? "mailOpen" : "mail", hint: hint(unread ? "read" : "unread"), onClick: () => runBulk(unread ? "read" : "unread", undefined, rows) });
     const starred = rows.every((r) => r.flagged);
-    if (mayFlag) items.push({ label: starred ? "Remove star" : "Star", icon: "star", hint: hint("star"), onClick: () => runBulk(starred ? "unstar" : "star", undefined, rows) });
+    if (mayFlag) icons.push({ label: starred ? "Remove star" : "Star", icon: "star", hint: hint("star"), onClick: () => runBulk(starred ? "unstar" : "star", undefined, rows) });
+    if (one && inDrafts) items.push({ label: "Edit draft", icon: "edit", onClick: () => compose(one, "draft") });
+    if (icons.length) items.push({ label: "Quick actions", row: icons });
+    sep();
+
+    // what needs a choice
     if (mayRemove) items.push({ label: "Snooze", icon: "clock", hint: hint("snooze"), children: timeMenu((d) => runBulk("snooze", undefined, rows, { until: d.toISOString() }), () => setPickRows(rows)) });
-    if (mayRemove && mayMute) items.push(muteItem(rows));
-    if (!isUnified) {
-      items.push({ divider: true, label: "" });
-      if (mayRemove) items.push({ label: "Move to", icon: "move", hint: hint("move"), filterable: true, children: targets.filter((f) => search || f.id !== folder.id).map((f) => ({ label: folderPath(f), onClick: () => runBulk("move", f, rows) })) });
-      items.push({ label: "Copy to", icon: "copy", filterable: true, children: targets.map((f) => ({ label: folderPath(f), onClick: () => runBulk("copy", f, rows) })) });
-      if (mayFlag) items.push({ label: "Labels", icon: "tag", children: labelItems(rows) });
+    if (!isUnified && mayRemove) items.push({ label: "Move to", icon: "move", hint: hint("move"), filterable: true, children: targets.filter((f) => search || f.id !== folder.id).map((f) => ({ label: folderPath(f), onClick: () => runBulk("move", f, rows) })) });
+    if (!isUnified && mayFlag) items.push({ label: "Labels", icon: "tag", children: labelItems(rows) });
+    if (hasJunk && mayRemove) items.push({ label: inJunk ? "Not spam" : "Report spam", icon: "spam", hint: hint("spam"), onClick: () => runBulk(inJunk ? "notspam" : "spam", undefined, rows) });
+    sep();
+
+    // about the person who wrote it
+    if (one && one.fromAddr && !inDrafts && !inSent) {
+      items.push({ label: one.fromName || one.fromAddr, icon: "user", children: [
+        { label: "Find their messages", icon: "search", onClick: () => window.dispatchEvent(new CustomEvent("ncmail:search", { detail: `from:${one.fromAddr}` })) },
+        vipMenuItem(vips, { name: one.fromName, address: one.fromAddr }, (message, error) => toast({ message, kind: error ? "error" : "success" })),
+        { divider: true, label: "" },
+        { label: "Make a filter from this message…", icon: "filter", hint: hint("makeFilter"), onClick: () => setFilterFrom(one.id) },
+      ] });
+      sep();
     }
-    if (one && one.fromAddr && folder.specialUse !== "\\Drafts" && folder.specialUse !== "\\Sent") items.push({ divider: true, label: "" }, { label: `Find messages from ${one.fromName || one.fromAddr}`, icon: "search", onClick: () => window.dispatchEvent(new CustomEvent("ncmail:search", { detail: `from:${one.fromAddr}` })) },
-      vipMenuItem(vips, { name: one.fromName, address: one.fromAddr }, (message, error) => toast({ message, kind: error ? "error" : "success" })));
-    if (one) items.push(...(items[items.length - 1]?.icon === "search" ? [] : [{ divider: true, label: "" }]), { label: "Open in new window", icon: "popOut", hint: hint("openWindow"), onClick: () => openInWindow(one.id) }, { label: "View source and headers", icon: "info", onClick: () => setSourceId(one.id) }, { label: "Download as .eml", icon: "download", onClick: () => { window.location.href = `/api/messages/${one.id}/source?download=1`; } });
+
+    // the rest: the conversation, other ways to answer, copies
+    if (mayRemove && mayMute) items.push(muteItem(rows));
+    if (one && !inDrafts) {
+      // known once the message was opened or hovered (its details are cached then)
+      if (peek<MessageFull>(`/messages/${one.id}`)?.listPost) items.push({ label: "Reply to list", icon: "thread", hint: hint("replyList"), onClick: () => compose(one, "replyList") });
+      items.push({ label: "Forward as attachment", icon: "forward", onClick: () => forwardAsAttachments([one]) });
+    } else if (!one && !inDrafts && rows.length <= 20) {
+      items.push({ label: `Forward ${rows.length} messages as attachments`, icon: "forward", onClick: () => forwardAsAttachments(rows) });
+    }
+    if (!isUnified) items.push({ label: "Copy to", icon: "copy", filterable: true, children: targets.map((f) => ({ label: folderPath(f), onClick: () => runBulk("copy", f, rows) })) });
+    if (one && inSent) items.push(remindItem(one));
+    sep();
+
+    if (one) {
+      // (the sender's submenu has it for received mail)
+      if (inDrafts || inSent || !one.fromAddr) items.push({ label: "Make a filter from this message…", icon: "filter", hint: hint("makeFilter"), onClick: () => setFilterFrom(one.id) });
+      items.push({ label: "Open in new window", icon: "popOut", hint: hint("openWindow"), onClick: () => openInWindow(one.id) },
+        { label: "View source and headers", icon: "info", onClick: () => setSourceId(one.id) },
+        { label: "Download as .eml", icon: "download", onClick: () => { window.location.href = `/api/messages/${one.id}/source?download=1`; } });
+    }
+    while (items.length && items[items.length - 1]!.divider) items.pop();
     return items;
   };
   const onRowContext = (e: React.MouseEvent, m: MessageItem, key: string) => {
@@ -886,7 +933,7 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
       menu: (list, filterable) => ctxMenu(menuAt(scroller.current), list, undefined, filterable ? { filterable: true } : undefined),
       folders: (fn) => folderItems(fn, false), moveTargets: (fn) => folderItems(fn, true), move: (f, rows) => runBulk("move", f, rows), copy: (f, rows) => runBulk("copy", f, rows),
       labels: labelItems, snoozeMenu: (rows) => timeMenu((d) => runBulk("snooze", undefined, rows, { until: d.toISOString() }), () => setPickRows(rows)),
-      refresh: refreshNow, threads: () => setThreadPref(!threadPref), saveSearch, source: setSourceId,
+      refresh: refreshNow, threads: () => setThreadPref(!threadPref), saveSearch, source: setSourceId, makeFilter: setFilterFrom,
     },
     // the split inbox's tabs: previous, next
     tabs: tabbed ? (step) => { const i = INBOX_TABS.findIndex((x) => x.id === tab); setTab(INBOX_TABS[(i + step + INBOX_TABS.length) % INBOX_TABS.length]!.id); } : undefined,
@@ -1146,6 +1193,8 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
         )}
       </section>
       {sourceId && <SourceModal messageId={sourceId} onClose={() => setSourceId(null)} />}
+      {pickRemind && <PickTime title="Remind me if no reply by" onPick={(d) => { remind(pickRemind, d); setPickRemind(null); }} onClose={() => setPickRemind(null)} />}
+      {filterFrom && <MakeFilter messageId={filterFrom} onClose={() => setFilterFrom(null)} />}
       {pickRows && <PickTime title="Snooze until" onPick={(d) => { runBulk("snooze", undefined, pickRows, { until: d.toISOString() }); setPickRows(null); }} onClose={() => setPickRows(null)} />}
       {pane === "below"
         ? <Resizer key="y" axis="y" cssVar="--list-h" storageKey="ncmail.h.list" min={120} max={1200} label="Resize message list" />

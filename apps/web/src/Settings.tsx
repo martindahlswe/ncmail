@@ -13,6 +13,7 @@ import { NextcloudSettings } from "./NextcloudSettings.tsx";
 import { DavSettings } from "./DavSettings.tsx";
 import { LabelSettings } from "./LabelSettings.tsx";
 import { FilterSettings } from "./FilterSettings.tsx";
+import type { FilterDraft } from "./filterDraft.ts";
 import { useNc } from "./nc.ts";
 import { usePref } from "./prefs.ts";
 import { THEMES, type ThemeOption } from "./themes.ts";
@@ -27,7 +28,8 @@ import { DEFAULT_COLS, SHOW_FIELDS, parseCols, parseShow, stringifyCols } from "
 
 export type AccountTab = "account" | "senders" | "filters" | "labels" | "encryption" | "search";
 type PrefPage = "reading" | "writing" | "privacy" | "look";
-export type SettingsPage = { kind: PrefPage } | { kind: "nextcloud" } | { kind: "dav" } | { kind: "add" } | { kind: "account"; id: string; tab: AccountTab };
+/** `draft`: on the filters tab, a rule to add (made from a message: MakeFilter.tsx). */
+export type SettingsPage = { kind: PrefPage } | { kind: "nextcloud" } | { kind: "dav" } | { kind: "add" } | { kind: "account"; id: string; tab: AccountTab; draft?: FilterDraft };
 
 const PREFS: { id: PrefPage; label: string; blurb: string }[] = [
   { id: "reading", label: "Reading", blurb: "How messages are listed, the split inbox, and what happens when a sender asks for a read receipt." },
@@ -505,7 +507,7 @@ export function Settings({ accounts, page, onPage: setPage, onChanged, onAdded, 
         <RemoveAccount account={account} onRemoved={onRemoved} />
       </div>
     ) : tab.id === "senders" ? <IdentityEditor key={account.id} account={account} onChanged={onChanged} />
-      : tab.id === "filters" ? <FilterSettings key={account.id} account={account} />
+      : tab.id === "filters" ? <FilterSettings key={account.id} account={account} draft={page.draft} />
       : tab.id === "labels" ? <LabelSettings key={account.id} account={account} />
       : tab.id === "encryption" ? <SecuritySettings key={account.id} account={account} />
       : <IndexSettings key={account.id} account={account} onChanged={onChanged} />;

@@ -3,6 +3,7 @@ import { EditorContent, Extension, Mark, Node, useEditor, useEditorState, type C
 import StarterKit from "@tiptap/starter-kit";
 import type { EditorView } from "@tiptap/pm/view";
 import { Icon } from "./icons.tsx";
+import { Menu } from "./ui.tsx";
 import { isInlinePicture, picturesIn, preparePicture, type PictureLimits } from "./pictures.ts";
 import { HtmlSignature, pastedSignatureHtml } from "./htmlSignature.ts";
 import { COLORS, FONTS, SIZES, fontKey, toHexColor } from "./plainText.ts";
@@ -118,6 +119,9 @@ const unstyled = (html: string) => {
   return d.body.innerHTML;
 };
 
+const ALIGN_LABEL = { left: "Align left", center: "Centre", right: "Align right" } as const;
+const ALIGN_ICON = { left: "alignLeft", center: "alignCenter", right: "alignRight" } as const;
+
 /** A toolbar button. Defined here, not inside the editor: a component made anew on every render would remount each
  *  update, and the button that had the keyboard focus would lose it. */
 function Btn({ label, title, active, disabled, onClick }: { label: React.ReactNode; title: string; active?: boolean; disabled?: boolean; onClick: () => void }) {
@@ -195,7 +199,7 @@ export const RichEditor = forwardRef<EditorHandle, {
       font: (editor?.getAttributes("textStyle").fontFamily as string | undefined) ?? "",
       size: (editor?.getAttributes("textStyle").fontSize as string | undefined) ?? "",
       color: (editor?.getAttributes("textStyle").color as string | undefined) ?? "",
-      align: editor?.isActive({ textAlign: "center" }) ? "center" : editor?.isActive({ textAlign: "right" }) ? "right" : "left",
+      align: (editor?.isActive({ textAlign: "center" }) ? "center" : editor?.isActive({ textAlign: "right" }) ? "right" : "left") as "left" | "center" | "right",
       canUndo: !!editor?.can().undo(), canRedo: !!editor?.can().redo(),
     }),
   });
@@ -265,9 +269,9 @@ export const RichEditor = forwardRef<EditorHandle, {
         <Btn label={<span className="tb-color"><span>A</span><span className="tb-color-bar" style={{ background: s.color || "currentColor" }} /></span>}
           title="Text colour" active={colorOpen} onClick={() => setColorOpen(!colorOpen)} />
         <span className="tb-sep" />
-        <Btn label={<Icon name="alignLeft" />} title="Align left" active={s.align === "left"} onClick={() => setAlign("left")} />
-        <Btn label={<Icon name="alignCenter" />} title="Centre" active={s.align === "center"} onClick={() => setAlign("center")} />
-        <Btn label={<Icon name="alignRight" />} title="Align right" active={s.align === "right"} onClick={() => setAlign("right")} />
+        {/* one button for the three alignments (it shows the one in use), so the toolbar fits the composer on one line */}
+        <Menu icon={ALIGN_ICON[s.align]} iconOnly label="Alignment" title={`Alignment: ${ALIGN_LABEL[s.align]}`}
+          items={(["left", "center", "right"] as const).map((a) => ({ label: ALIGN_LABEL[a], icon: ALIGN_ICON[a], checked: s.align === a, onClick: () => setAlign(a) }))} />
         <span className="tb-sep" />
         <Btn label={<Icon name="list" />} title="Bulleted list" active={s.bullet} onClick={() => run().toggleBulletList().run()} />
         <Btn label={<Icon name="listOrdered" />} title="Numbered list" active={s.ordered} onClick={() => run().toggleOrderedList().run()} />

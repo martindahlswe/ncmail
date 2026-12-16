@@ -168,8 +168,8 @@ test("Shift+F10 opens the menu of what has the focus, and v moves with a filtera
   await expect.poll(() => page.evaluate(() => !!document.activeElement?.matches("button.msg.active"))).toBe(true);
   await page.keyboard.press("Shift+F10");
   const menu = page.locator(".ctx");
-  await expect(menu.getByRole("menuitem", { name: /^Reply r$/ })).toBeVisible();
-  await expect(menu.getByRole("menuitem", { name: /^Find messages from/ })).toBeVisible();
+  await expect(menu.getByRole("group", { name: "Quick actions" }).getByRole("menuitem", { name: "Reply", exact: true })).toBeVisible();
+  await expect(menu.getByRole("menuitem", { name: /^Snooze/ })).toBeVisible();
   await page.keyboard.press("ArrowDown");
   await page.keyboard.press("Escape");
   await expect(menu).toHaveCount(0);
