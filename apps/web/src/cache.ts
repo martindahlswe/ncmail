@@ -24,12 +24,12 @@ const persistable = (path: string) =>
   /^\/accounts$|^\/accounts\/[^/]+\/folders$|^\/(folders\/[^/?]+|unified)\/messages\?limit=50(&(unread|threads|sort|filter)=[\w]+)*$/.test(path);
 
 /** First page of a folder's list; the key shared by every screen that shows or prefetches it. */
-export const listPath = (folderId: string, o: { filter?: string; sort?: string; threads?: boolean } = {}) =>
-  `${folderId === "unified" ? "/unified" : `/folders/${folderId}`}/messages?limit=50${o.filter && o.filter !== "all" ? `&filter=${o.filter}` : ""}${o.sort && o.sort !== "date_desc" ? `&sort=${o.sort}` : ""}${o.threads && (!o.sort || o.sort.startsWith("date")) ? "&threads=1" : ""}`;
+export const listPath = (folderId: string, o: { filter?: string; sort?: string; threads?: boolean; preview?: boolean } = {}) =>
+  `${folderId === "unified" ? "/unified" : `/folders/${folderId}`}/messages?limit=50${o.filter && o.filter !== "all" ? `&filter=${o.filter}` : ""}${o.sort && o.sort !== "date_desc" ? `&sort=${o.sort}` : ""}${o.threads && (!o.sort || o.sort.startsWith("date")) ? "&threads=1" : ""}${o.preview && folderId !== "unified" ? "&preview=1" : ""}`;
 
 /** The first page a folder opens on, with the saved order and conversation setting (MailView starts with no filter), so a prefetch matches it. */
 export const openingListPath = (folderId: string) =>
-  listPath(folderId, { sort: localStorage.getItem("ncmail.sort") || undefined, threads: folderId !== "unified" && localStorage.getItem("ncmail.threads") !== "0" });
+  listPath(folderId, { sort: localStorage.getItem("ncmail.sort") || undefined, threads: folderId !== "unified" && localStorage.getItem("ncmail.threads") !== "0", preview: ["preview", "compact"].includes(localStorage.getItem("ncmail.pref.listLayout") ?? "") });
 
 export function peek<T>(path: string): T | undefined {
   if (mem.has(path)) return mem.get(path) as T;

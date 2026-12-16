@@ -6,6 +6,8 @@ import { bgPool, pool } from "./db.ts";
 import { READABLE_SQL } from "./acl.ts";
 import { loadAccount } from "./accounts.ts";
 import { withImap } from "./mail.ts";
+import { isSealed, seal, unseal } from "./crypto.ts";
+import { previewOf } from "./preview.ts";
 
 /**
  * Optional local index of message text, so search can look inside bodies without asking the server.
@@ -57,22 +59,55 @@ export async function indexCounts(accountId: string) {
  * index is off. Without this, a batch already running when the index was turned off kept writing after its rows were
  * deleted, leaving part of an index that should be gone.
  */
-async function put(messageId: string, text: string) {
+async function put(messageId: string, text: string, preview = "") {
   const clipped = text.slice(0, MAX_TEXT_CHARS);
   await bgPool.query(
-    `insert into message_text (message_id, tsv)
-     select m.id, to_tsvector('simple', $2) from messages m join folders f on f.id = m.folder_id join accounts a on a.id = f.account_id
+    `insert into message_text (message_id, tsv, preview_sealed)
+     select m.id, to_tsvector('simple', $2), $3 from messages m join folders f on f.id = m.folder_id join accounts a on a.id = f.account_id
       where m.id = $1 and a.index_bodies for share of a
-     on conflict (message_id) do update set tsv = excluded.tsv`,
-    [messageId, clipped.replace(/\u0000/g, "")]);
+     on conflict (message_id) do update set tsv = excluded.tsv, preview_sealed = excluded.preview_sealed`,
+    [messageId, clipped.replace(/\u0000/g, ""), sealPreview(messageId, preview)]);
 }
+
+/** A list preview as stored: sealed like the cached bodies, bound to its message (null when there is no text). */
+const sealPreview = (messageId: string, preview: string) => (preview ? seal("preview", preview, String(messageId)) : null);
+
+/**
+ * The list previews of these messages (preview.ts), from the text index: only messages it has text for are in the map.
+ * A database read and a small decryption each; nothing is asked of the mail server.
+ */
+export async function previewsOf(ids: string[]): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  if (!ids.length) return out;
+  const { rows } = await pool.query("select message_id, preview_sealed from message_text where message_id = any($1::bigint[]) and preview_sealed is not null", [ids]);
+  for (const r of rows) {
+    if (!isSealed(r.preview_sealed)) continue;
+    try { out.set(String(r.message_id), unseal("preview", r.preview_sealed, String(r.message_id)).toString("utf8")); } catch { /* under a key that is gone: no preview */ }
+  }
+  return out;
+}
+
+/**
+ * Keeps the preview of a message that was opened, when the text index has the message but no preview for it yet (it was
+ * indexed before the previews were kept). Signed or encrypted mail is never passed here.
+ */
+export async function notePreview(messageId: string, text: string) {
+  const preview = previewOf(text ?? "");
+  if (!preview) return;
+  await pool.query("update message_text set preview_sealed = $2 where message_id = $1 and preview_sealed is null", [messageId, sealPreview(messageId, preview)]);
+}
+
+/** The text of a parsed message: its plain text, or its HTML turned into text. */
+const textOf = (p: { text?: string; html?: string | false }) =>
+  p.text?.trim() || (typeof p.html === "string" ? convert(p.html, { wordwrap: false, selectors: [{ selector: "img", format: "skip" }, { selector: "a", options: { ignoreHref: true } }] }) : "");
 
 async function indexOne(messageId: string, source: Buffer) {
   try {
     const p = await simpleParser(source);
-    const body = p.text?.trim() || (typeof p.html === "string" ? convert(p.html, { wordwrap: false, selectors: [{ selector: "img", format: "skip" }, { selector: "a", options: { ignoreHref: true } }] }) : "");
+    const body = textOf(p);
     const names = p.attachments.map((a) => a.filename).filter(Boolean).join(" ");
-    await put(messageId, `${body} ${names}`);
+    // (inline PGP: the armoured text says nothing; the reader shows it once decrypted, which is never kept)
+    await put(messageId, `${body} ${names}`, /-----BEGIN PGP MESSAGE-----/.test(body) ? "" : previewOf(body));
   } catch {
     await put(messageId, ""); // unparseable: mark as done so we do not retry forever
   }

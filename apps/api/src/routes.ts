@@ -15,6 +15,7 @@ import { MAX_HTML } from "./inlineImages.ts";
 import { queueOutbox } from "./outbox.ts";
 import { attachmentInput, MAX_ATTACHMENTS } from "./uploads.ts";
 import { loadBody, safeHtmlOf, storeBody } from "./bodies.ts";
+import { notePreview, previewsOf } from "./bodyindex.ts";
 import { downloadAttachments, LARGE_MESSAGE_BYTES, lightBody } from "./parts.ts";
 import { resolveIdentity } from "./identities.ts";
 import { deleteDraft } from "./drafts.ts";
@@ -45,12 +46,14 @@ export async function loadMessage(id: string, owner: string) {
 }
 
 /** The columns listItem reads (and thread_id, for conversations): list queries select only these, not the whole row. */
-export const LIST_COLS = "m.id, m.uid, m.subject, m.from_name, m.from_addr, m.date, m.flags, m.has_attachments, m.size, m.thread_id";
+export const LIST_COLS = "m.id, m.uid, m.subject, m.from_name, m.from_addr, m.date, m.flags, m.has_attachments, m.size, m.thread_id, m.unverified";
 export const listItem = (r: any) => ({
   labels: labelsOf(r.flags),
   id: r.id, uid: r.uid, subject: r.subject, fromName: r.from_name, fromAddr: r.from_addr,
   date: r.date.toISOString(), seen: r.flags.includes("\\Seen"), flagged: r.flags.includes("\\Flagged"),
   answered: r.flags.includes("\\Answered"), hasAttachments: r.has_attachments, size: r.size,
+  // the receiving server could not confirm the sender (sync.ts: judgeSenders); only sent when true
+  ...(r.unverified ? { unverified: true } : {}),
 });
 
 export async function mailRoutes(app: FastifyInstance) {
@@ -140,7 +143,7 @@ export async function mailRoutes(app: FastifyInstance) {
   const filterSql = (filter: string, alias: string) =>
     filter === "unread" ? unseenOf(alias) : filter === "starred" ? `'\\Flagged' = any(${alias}.flags)` : filter === "attachments" ? `${alias}.has_attachments` : "";
 
-  app.get<{ Params: { id: string }; Querystring: { limit?: string; cursor?: string; beforeDate?: string; beforeId?: string; unread?: string; filter?: string; sort?: string; threads?: string } }>(
+  app.get<{ Params: { id: string }; Querystring: { limit?: string; cursor?: string; beforeDate?: string; beforeId?: string; unread?: string; filter?: string; sort?: string; threads?: string; preview?: string } }>(
     "/api/folders/:id/messages", async (req) => {
       const q = req.query;
       const limit = Math.min(Number(q.limit ?? 50), 300);
@@ -193,6 +196,11 @@ export async function mailRoutes(app: FastifyInstance) {
           return { ...base, threadId: String(r.thread_id), count: st.cnt, unseenCount: st.unseen, seen: st.unseen === 0,
             flagged: st.flagged, hasAttachments: st.att, names: st.names };
         });
+      }
+      // the With preview layout: the start of each message's text, where the account's text index has it ("" otherwise)
+      if (q.preview === "1" && items.length) {
+        const texts = await previewsOf(items.map((i) => String(i.id)));
+        items = items.map((i) => ({ ...i, preview: texts.get(String(i.id)) ?? "" }));
       }
       const last = rows[limit - 1];
       const iso = (v: unknown) => (v instanceof Date ? v.toISOString() : v);
@@ -262,6 +270,8 @@ export async function mailRoutes(app: FastifyInstance) {
         listPost: (r.security?.encryption?.status === "decrypted" && r.security.encryption.authenticated === false ? undefined : cache.headers.listPost) ?? body.headers.listPost,
         receipt: body.headers.receipt } };
     }
+    // the list's preview, for a message the text index has without one yet (never from signed or encrypted mail)
+    if (!security && body.text) notePreview(String(m.id), body.text).catch(() => {});
     // S/MIME encryption alone does not protect integrity: without the sender's valid signature, no remote content is loaded
     const unverified = security?.encryption?.status === "decrypted" && security.encryption.authenticated === false;
     // a cached body keeps its sanitised HTML (sanitising costs milliseconds per open); decrypted or signed content is never cached

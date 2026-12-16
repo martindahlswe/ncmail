@@ -451,4 +451,12 @@ const SCHEMA = `
       created_at timestamptz not null default now()
     );
     create index if not exists invite_queue_due on invite_queue (next_at);
+    -- the message list's "Not verified" tag: the receiving server's Authentication-Results did not confirm the From domain
+    -- (phishing.ts: isUnverified), worked out when a message is mirrored. Mail mirrored before this counts as confirmed.
+    alter table messages add column if not exists unverified boolean not null default false;
+    -- the account's server has confirmed a sender at least once: until then, missing results are no reason to doubt anyone
+    alter table accounts add column if not exists senders_checked boolean not null default false;
+    -- the start of a message's text for the list's With preview layout, sealed like cached bodies (crypto.ts, purpose
+    -- "preview", bound to the message): written by the body index, or when a message whose text is indexed is opened
+    alter table message_text add column if not exists preview_sealed bytea;
   `;

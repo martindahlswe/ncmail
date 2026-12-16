@@ -61,6 +61,31 @@ export function senderAuthenticated(a: AuthResult | null | undefined, fromDomain
   return a.spf === "pass" && aligned(from, a.spfDomain);
 }
 
+/** The domain of an address, lower case, without a final dot ("" without an @). */
+export const domainOf = (addr: string) => { const a = addr.trim(), at = a.lastIndexOf("@"); return at < 0 ? "" : a.slice(at + 1).replace(/\.$/, "").toLowerCase(); };
+
+/**
+ * What the receiving server's Authentication-Results say about one message's sender, from the header values (topmost
+ * first): whether it wrote any (that are believed: NCMAIL_AUTHSERV_ID), and whether they confirm the From domain. A message
+ * naming more than one sender is never confirmed.
+ */
+export function senderVerdict(authResults: string[], fromAddr: string, fromCount = 1): { present: boolean; confirmed: boolean } {
+  const a = parseAuth(authResults, undefined);
+  const present = authResults.length > 0 && a.present;
+  return { present, confirmed: present && fromCount <= 1 && senderAuthenticated(a, domainOf(fromAddr)) };
+}
+
+/**
+ * Whether a message counts as "Not verified" in the list: its sender is not confirmed, except
+ *  - in Sent and Drafts (your own mail)
+ *  - before the account's server has confirmed any sender (`checked`): a server that writes no results is no reason to doubt anyone
+ *  - with no results at all, from one of the account's own domains (servers often deliver mail between their own users unchecked)
+ */
+export function isUnverified(v: { present: boolean; confirmed: boolean }, fromAddr: string, o: { ownFolder: boolean; checked: boolean; ownDomains: Set<string> }): boolean {
+  if (v.confirmed || o.ownFolder || !o.checked) return false;
+  return v.present || !o.ownDomains.has(domainOf(fromAddr));
+}
+
 export interface Warning { kind: "auth" | "lookalike" | "name-spoof" | "impersonation"; level: "bad" | "warn"; message: string }
 
 export function authWarnings(a: AuthResult, fromDomain: string): Warning[] {

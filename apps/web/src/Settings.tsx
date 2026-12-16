@@ -18,6 +18,8 @@ import { THEMES, type ThemeOption } from "./themes.ts";
 import { setReadReceipts, stopImagesFrom, useReaderPrefs } from "./readerPrefs.ts";
 import { EmptyState, useDialog } from "./ui.tsx";
 import { Field, confirmDiscard, useRun, useSavedPref } from "./settingsKit.tsx";
+import { LIST_LAYOUTS, LayoutIcon, READING_PANES } from "./listLayout.tsx";
+import { DEFAULT_COLS, SHOW_FIELDS, parseCols, parseShow, stringifyCols } from "./listColumns.ts";
 
 export type AccountTab = "account" | "senders" | "filters" | "labels" | "encryption" | "search";
 type PrefPage = "reading" | "writing" | "privacy" | "look";
@@ -27,7 +29,7 @@ const PREFS: { id: PrefPage; label: string; blurb: string }[] = [
   { id: "reading", label: "Reading", blurb: "How messages are listed and what happens when a sender asks for a read receipt." },
   { id: "writing", label: "Writing", blurb: "Sending, read receipts you ask for, templates and signatures." },
   { id: "privacy", label: "Notifications and privacy", blurb: "New-mail notifications, what this browser keeps, and whose images load by themselves." },
-  { id: "look", label: "Appearance and keyboard", blurb: "Theme, list density, dates and times, and keyboard shortcuts." },
+  { id: "look", label: "Appearance and keyboard", blurb: "Theme, message list, dates and times, and keyboard shortcuts." },
 ];
 
 const TABS: { id: AccountTab; label: string; blurb: string }[] = [
@@ -236,8 +238,68 @@ function DateStyleField() {
   );
 }
 
+/** How the message list looks: the same choices as the list's View menu, with a word on each. */
+function MessageListSettings() {
+  const [layout, setLayout] = useSavedPref("listLayout");
+  const [pictures, setPictures] = useSavedPref("listPictures");
+  const [groups, setGroups] = useSavedPref("listGroupDates");
+  const [lines, setLines] = useSavedPref("listPreviewLines");
+  const [pane, setPane] = useSavedPref("readingPane");
+  const [colsRaw, setColsRaw] = useSavedPref("listColumns");
+  const [showRaw, setShowRaw] = useSavedPref("listShow");
+  const show = parseShow(showRaw);
+  const noPictures = layout === "compact" || layout === "table";
+  return (
+    <section className="card">
+      <h3>Message list</h3>
+      <Field group label="Layout">
+        <div className="layout-pick">
+          {LIST_LAYOUTS.map((l) => (
+            <button key={l.id} className={layout === l.id ? "on" : ""} aria-pressed={layout === l.id}
+              onClick={() => { setLayout(l.id); if (l.id === "table" && pane === "right") setPane("below"); }}>
+              <LayoutIcon layout={l.id} /><b>{l.label}</b><span className="field-hint">{l.hint}</span>
+            </button>
+          ))}
+        </div>
+      </Field>
+      {layout === "preview" && (
+        <Field group label="Preview text" hint={<>Taken from the account's text index (<b>Sync and search</b> in the account's settings). Without it the rows show no preview.</>}>
+          <div className="seg w-auto">
+            {([1, 2] as const).map((n) => <button key={n} className={lines === n ? "on" : ""} aria-pressed={lines === n} onClick={() => setLines(n)}>{n === 1 ? "1 line" : "2 lines"}</button>)}
+          </div>
+        </Field>
+      )}
+      {layout === "table" ? (
+        <Field group label="Columns" hint="Right-click the column headings, or choose View › Columns… above the list, to pick, order and size them.">
+          <div><button className="btn sm" disabled={stringifyCols(parseCols(colsRaw)) === stringifyCols(DEFAULT_COLS)} onClick={() => setColsRaw("")}>Reset columns</button></div>
+        </Field>
+      ) : (
+        <Field group label="Show in list" hint="Also in the list's View menu.">
+          <div className="show-checks">
+            {SHOW_FIELDS.map((f) => { const on = show[layout][f.id]; return (
+              <label key={f.id}><input type="checkbox" checked={on} onChange={() => setShowRaw(JSON.stringify({ ...show, [layout]: { ...show[layout], [f.id]: !on } }))} />{f.label}</label>
+            ); })}
+          </div>
+        </Field>
+      )}
+      <Field group label="Reading pane" hint="Off opens a message over the list; Back or Esc returns to it.">
+        <div className="seg w-auto">
+          {READING_PANES.map((p) => <button key={p.id} className={pane === p.id ? "on" : ""} aria-pressed={pane === p.id} onClick={() => setPane(p.id)}>{p.label}</button>)}
+        </div>
+      </Field>
+      <label className="check-row">
+        <input type="checkbox" checked={pictures && !noPictures} disabled={noPictures} onChange={(e) => setPictures(e.target.checked)} />
+        <span><b>Sender pictures</b><span className="field-hint">Contact photo, or initials on a colour. The Compact and Table layouts have none.</span></span>
+      </label>
+      <label className="check-row">
+        <input type="checkbox" checked={groups} onChange={(e) => setGroups(e.target.checked)} />
+        <span><b>Group by date</b><span className="field-hint">Headings for Today, Yesterday, earlier this week and so on, when the list is sorted by date.</span></span>
+      </label>
+    </section>
+  );
+}
+
 function Look() {
-  const [density, setDensity] = useSavedPref("density");
   const [themeId] = usePref("theme");
   return (
     <div className="stack">
@@ -251,14 +313,9 @@ function Look() {
             ? <>Automatic: accent colour, logo and dark mode follow your Nextcloud instance{theme.name ? <> (<b>{theme.name}</b>)</> : null}.</>
             : <>Automatic: a built-in blue accent, light or dark as your system is set.</>}
         </p>
-        <Field group label="List density" hint="Compact shows more messages at once and hides the sender pictures.">
-          <div className="seg w-auto">
-            <button className={density === "comfortable" ? "on" : ""} aria-pressed={density === "comfortable"} onClick={() => setDensity("comfortable")}>Comfortable</button>
-            <button className={density === "compact" ? "on" : ""} aria-pressed={density === "compact"} onClick={() => setDensity("compact")}>Compact</button>
-          </div>
-        </Field>
         <DateStyleField />
       </section>
+      <MessageListSettings />
       <section className="card">
         <h3>Keyboard</h3>
         <p className="hint">Press <kbd>?</kbd> anywhere to see every shortcut. The essentials:</p>

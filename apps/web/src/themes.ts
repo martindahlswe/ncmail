@@ -7,7 +7,7 @@ import "./themes/shared.css";
 /**
  * The colour themes offered under Settings > Appearance and keyboard (their CSS is in themes/). "Automatic" is how
  * Mail always looked: Nextcloud's theme inside Nextcloud, otherwise the system's light or dark mode. The choice is kept in
- * this browser (like the list density) so it applies before the first paint. A theme no longer offered falls back to Automatic.
+ * this browser (like the list layout) so it applies before the first paint. A theme no longer offered falls back to Automatic.
  *
  * `dark`: always dark. `followsSystem`: light or dark as the system is set (Automatic), so a preview should show both;
  * `swatch` is then its light look.

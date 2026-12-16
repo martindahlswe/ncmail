@@ -291,13 +291,98 @@ html:root .settings-panel input[type="checkbox"]:disabled { opacity: .5; cursor:
 .msg-check input { margin: 0; }
 .msg-row:hover .msg-check, .msg-row.any .msg-check, .msg-row.checked .msg-check, .msg-check:focus-within { opacity: 1; }
 .list.compact .msg-av { display: none; }
-.compact-rows .msg-row .msg { padding-left: 46px; }
-.compact-rows .msg-av { display: none; }
-.compact-rows .msg-check, .list.compact .msg-check { left: 10px; width: 28px; height: 28px; margin-top: -14px; border-radius: 50%; }
-.compact-rows .msg-check input, .list.compact .msg-check input { position: static; width: 16px; height: 16px; opacity: 1; }
-.compact-rows .msg-check::after, .list.compact .msg-check::after { display: none; }
-.compact-rows .msg-check:has(input:checked), .list.compact .msg-check:has(input:checked) { background: var(--c-bg); }
+/* rows without sender pictures (the Compact and Table layouts, or pictures turned off): a plain checkbox in their place */
+.list-pane.no-pics .msg-row .msg { padding-left: 46px; }
+.list-pane.no-pics .msg-av { display: none; }
+.list-pane.no-pics .msg-check, .list.compact .msg-check { left: 10px; width: 28px; height: 28px; margin-top: -14px; border-radius: 50%; }
+.list-pane.no-pics .msg-check input, .list.compact .msg-check input { position: static; width: 16px; height: 16px; opacity: 1; }
+.list-pane.no-pics .msg-check::after, .list.compact .msg-check::after { display: none; }
+.list-pane.no-pics .msg-check:has(input:checked), .list.compact .msg-check:has(input:checked) { background: var(--c-bg); }
 .msg.unseen.thread::after { display: block; }
+/* ---- list layouts (Settings › Appearance and keyboard › Message list; the list's View menu) ---- */
+/* the list's filter menu: quiet while it shows everything, in the accent colour while it filters */
+.list-filter { flex: none; }
+.list-filter.on > .menu > .btn { color: color-mix(in srgb, var(--c-primary) 70%, var(--c-text)); background: var(--c-accent-soft); }
+.menu-heading { padding: 6px 10px 2px 30px; font-size: 11.5px; font-weight: 650; color: var(--c-muted); }
+.menu-pict { display: inline-flex; color: var(--c-muted); }
+.msg-preview { display: -webkit-box; -webkit-box-orient: vertical; overflow: hidden; font-size: 12.5px; line-height: 1.4; color: var(--c-muted); white-space: normal; }
+.layout-preview .msg-row .msg { gap: 2px; }
+.msg-snippet { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--c-muted); font-weight: 400; }
+.msg-size { color: var(--c-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.msg-from .unverified-tag { flex: none; padding: 0 5px; border-radius: 4px; font-size: 10.5px; font-weight: 500; line-height: 16px;
+  color: var(--c-warning); border: 1px solid color-mix(in srgb, var(--c-warning) 50%, var(--c-bg)); }
+.list-group { position: absolute; top: 0; left: 0; width: 100%; box-sizing: border-box; display: flex; align-items: center; padding: 0 14px; background: var(--c-surface);
+  border-bottom: 1px solid var(--c-border); font-size: 11.5px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--c-muted); }
+/* Compact: one line, the same parts laid out in a row */
+.layout-compact .msg-row .msg { display: grid; grid-template-columns: minmax(80px, 30%) minmax(0, 1fr) auto; grid-template-areas: "from subject date"; align-items: center; column-gap: 10px; padding: 0 12px 0 46px; }
+.layout-compact .msg-top { display: contents; }
+.layout-compact .msg-from { grid-area: from; font-size: 13px; }
+.layout-compact .msg-subject { grid-area: subject; min-width: 0; }
+.layout-compact .msg-subject > span:not([class]) { flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.layout-compact .msg-date { grid-area: date; }
+/* Table: columns, sortable from their headings. MailView sets --tcols on the list pane from the saved choice (listColumns.ts: tableTemplate) */
+.layout-table { --tcols: 16px 16px 200px minmax(0, 1fr) 120px 110px 64px; }
+.table-head, .layout-table .msg-row .msg { display: grid; grid-template-columns: var(--tcols); align-items: center; column-gap: 10px; padding: 0 12px 0 46px; }
+.layout-table .msg-row .msg { flex-direction: row; }
+.layout-table .msg-row { border-bottom-color: color-mix(in srgb, var(--c-text) 6%, var(--c-bg)); }
+.table-head { flex: none; height: 30px; border-top: 1px solid var(--c-border); background: var(--c-surface); font-size: 12px; font-weight: 650; color: var(--c-muted); }
+.table-head .th { display: inline-flex; align-items: center; gap: 4px; min-width: 0; padding: 0; border: 0; background: none; font: inherit; color: inherit; text-align: left; cursor: pointer; white-space: nowrap; }
+.table-head button.th:hover:not(:disabled), .table-head .th.on { color: var(--c-text); }
+.table-head button.th:disabled { cursor: default; }
+.layout-table .tc-icon { display: grid; place-items: center; color: var(--c-muted); }
+.layout-table .msg-from, .layout-table .msg-subject { font-size: 13px; }
+.layout-table .tc-labels { display: flex; gap: 4px; min-width: 0; overflow: hidden; }
+.layout-table .tc-size, .table-head .tc-size { justify-self: end; font-size: 12px; color: var(--c-muted); font-variant-numeric: tabular-nums; }
+.layout-table .msg.unseen .msg-date { color: var(--c-text); font-weight: 650; }
+.layout-table .list-scroll { border-top: 0; }
+.table-head .th-cell { position: relative; display: flex; align-items: center; min-width: 0; height: 100%; }
+.table-head .th-cell.tc-size { justify-self: stretch; justify-content: flex-end; }
+.table-head .th-cell.tc-attach { justify-content: center; }
+.col-handle { position: absolute; top: 5px; bottom: 5px; right: -8px; width: 6px; z-index: 2; cursor: col-resize; border-radius: 3px; touch-action: none; }
+.col-handle::after { content: ""; position: absolute; left: 2.5px; top: 0; bottom: 0; width: 1px; background: var(--c-border-strong); }
+.col-handle:hover, .col-handle:focus-visible, body.resizing .col-handle:active { background: var(--c-primary); }
+.col-handle:hover::after, .col-handle:focus-visible::after { display: none; }
+.col-handle:focus-visible { outline: none; box-shadow: var(--ring); }
+.layout-table .tc-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--c-muted); }
+/* Settings › Message list › Show in list */
+.show-checks { display: flex; flex-wrap: wrap; gap: 6px 18px; }
+.show-checks label { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; cursor: pointer; }
+/* the Columns menu (TableColumns.tsx) */
+.cols-menu { position: fixed; z-index: 90; width: 270px; padding: 10px; background: var(--c-bg); border-radius: var(--r-lg); box-shadow: var(--shadow-md); font-size: 13px; }
+.cols-title { font-weight: 650; }
+.cols-hint { font-size: 12px; margin-top: 2px; }
+.cols-list { list-style: none; margin: 8px 0; padding: 0; display: grid; gap: 1px; }
+.cols-row { display: flex; align-items: center; gap: 4px; padding: 1px 2px 1px 4px; border-radius: 6px; }
+.cols-row:hover { background: var(--c-hover); }
+.cols-row.dragging { opacity: .45; }
+.cols-row.drop-before { box-shadow: inset 0 2px 0 var(--c-primary); }
+.cols-row.drop-after { box-shadow: inset 0 -2px 0 var(--c-primary); }
+.cols-grip { align-self: stretch; display: grid; place-items: center; width: 16px; cursor: grab; color: var(--c-muted); font-size: 10px; letter-spacing: -3px; user-select: none; touch-action: none; }
+.cols-row.dragging .cols-grip { cursor: grabbing; }
+.cols-check { flex: 1; display: flex; align-items: center; gap: 6px; min-width: 0; cursor: pointer; }
+.cols-check .hint { font-size: 11.5px; }
+.cols-check .icon { color: var(--c-muted); }
+.cols-foot { display: flex; justify-content: flex-end; padding-top: 8px; border-top: 1px solid var(--c-border); }
+/* Settings: the layout picker */
+.layout-pick { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+.layout-pick button { display: grid; justify-items: start; gap: 4px; padding: 10px 12px; border: 1px solid var(--c-border-strong); border-radius: var(--r); background: var(--c-bg); color: var(--c-text); text-align: left; cursor: pointer; font: inherit; font-size: 13px; }
+.layout-pick button svg { color: var(--c-muted); margin-bottom: 2px; }
+.layout-pick button:hover { background: var(--c-hover); }
+.layout-pick button.on { border-color: var(--c-primary); box-shadow: inset 0 0 0 1px var(--c-primary); background: var(--c-accent-soft); }
+.layout-pick button.on svg { color: var(--c-primary); }
+/* where an opened message goes; phones always open it over the list */
+@media (min-width: 821px) {
+  .mail.pane-below { flex-direction: column; }
+  .mail.pane-below > .list-pane { width: auto; height: var(--list-h, 45%); min-height: 120px; flex-shrink: 0; border-right: 0; border-bottom: 1px solid var(--c-border); }
+  .mail.pane-below > .resizer { width: auto; height: 0; cursor: row-resize; }
+  .mail.pane-below > .resizer::before { top: -3px; bottom: auto; left: 0; right: 0; width: auto; height: 7px; }
+  .mail.pane-below > .reader-pane { min-height: 0; }
+  .mail.pane-off > .list-pane { flex: 1; width: auto; border-right: 0; }
+  .mail.pane-off > .resizer { display: none; }
+  .mail.pane-off > .reader-pane { position: absolute; inset: 0; z-index: 5; display: none; }
+  .mail.pane-off.reading > .reader-pane { display: flex; }
+  .mail.pane-off .reader-toolbar .back { display: inline-flex; }
+}
 .count { display: inline-flex; align-items: center; gap: 3px; font-size: 11.5px; font-weight: 650; padding: 0 7px; border-radius: 999px; background: var(--c-hover); color: var(--c-muted); flex-shrink: 0; }
 .folder-chip { padding: 0 7px; font-size: 11.5px; border-radius: 999px; background: var(--c-hover); color: var(--c-muted); }
 .empty { display: grid; place-items: center; gap: 10px; text-align: center; padding: 56px 24px; color: var(--c-muted); }

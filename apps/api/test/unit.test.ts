@@ -1096,6 +1096,35 @@ describe("key rotation script", async () => {
   });
 });
 
+describe("key rotation and list previews", async () => {
+  const { rotateSecrets } = await import("../scripts/rotate-key.ts");
+  const { seal, unseal } = await import("../src/crypto.ts");
+
+  it("seals list previews again under the current key, and drops one it cannot read", async () => {
+    const current = process.env.SECRET_KEY;
+    const oldKey = Buffer.alloc(32, 4).toString("base64");
+    process.env.SECRET_KEY = oldKey;
+    const underOld = seal("preview", "Hello there", "7");
+    process.env.SECRET_KEY = current;
+    process.env.SECRET_KEY_OLD = oldKey;
+    const updates: { sql: string; params: unknown[] }[] = [];
+    const db = {
+      query: async (sql: string, params?: unknown[]) => {
+        if (sql.startsWith("update")) { updates.push({ sql, params: params! }); return { rows: [] }; }
+        if (sql.includes("from message_text")) return { rows: [{ pk: "7", v: underOld }, { pk: "8", v: seal("preview", "moved", "9") }] };
+        return { rows: [] };
+      },
+    };
+    try {
+      await rotateSecrets(db, () => {});
+      delete process.env.SECRET_KEY_OLD;
+      const resealed = updates.find((u) => u.params[1] === "7")!;
+      expect(unseal("preview", resealed.params[0] as Buffer, "7").toString()).toBe("Hello there");
+      expect(updates.find((u) => u.params[0] === "8")?.sql).toMatch(/preview_sealed = null/);
+    } finally { delete process.env.SECRET_KEY_OLD; }
+  });
+});
+
 describe("recipients are exactly one address", async () => {
   const { parseRecipient, formatRecipient } = await import("../src/recipients.ts");
   it("accepts plain and named addresses and writes them in one canonical form", () => {
@@ -1609,3 +1638,136 @@ describe("HTTP requests to other servers (netguard httpRequest)", async () => {
   });
 });
 
+
+describe("list previews (src/preview.ts)", async () => {
+  const { previewOf, PREVIEW_CHARS } = await import("../src/preview.ts");
+
+  it("keeps the message's own words on one line, without quotes, the quoted message or the signature", () => {
+    expect(previewOf("Hi Lina,\n\nThe slides  are attached.\n\nOn Tue, 8 Dec 2026, Bo wrote:\n> old text")).toBe("Hi Lina, The slides are attached.");
+    expect(previewOf("> quoted first\nMy answer\n-- \nBo Ek\n070-123")).toBe("My answer");
+    expect(previewOf("Short.\n---------- Forwarded message ---------\nFrom: x")).toBe("Short.");
+    expect(previewOf("Hej!\n\nDen tis 8 dec. 2026 kl. 10:00 skrev Bo Ek <bo@example.com>:\n> gammalt")).toBe("Hej!");
+    expect(previewOf("Ja.\n-----Original Message-----\nFrom: x")).toBe("Ja.");
+    expect(previewOf("She wrote this:\nSee you.")).toBe("She wrote this: See you.");
+    expect(previewOf("")).toBe("");
+  });
+
+  it("is cut at a word's end with an ellipsis", () => {
+    const p = previewOf("word ".repeat(100));
+    expect([...p].length).toBeLessThanOrEqual(PREVIEW_CHARS);
+    expect(p.endsWith("…")).toBe(true);
+    expect(previewOf("ö".repeat(300)).length).toBe(PREVIEW_CHARS);
+  });
+});
+
+describe("the list's Not verified tag (phishing.ts: senderVerdict, isUnverified)", async () => {
+  const { senderVerdict, isUnverified, domainOf } = await import("../src/phishing.ts");
+  const own = { ownFolder: false, checked: true, ownDomains: new Set(["example.test"]) };
+
+  it("confirms a sender by DMARC or an aligned DKIM signature in the receiving server's results", () => {
+    expect(senderVerdict(["mx.example.net; dmarc=pass header.from=bank.test"], "a@bank.test")).toEqual({ present: true, confirmed: true });
+    expect(senderVerdict(["mx.example.net; dkim=pass header.d=mail.bank.test"], "a@bank.test").confirmed).toBe(true);
+    expect(senderVerdict(["mx.example.net; dkim=pass header.d=elsewhere.test"], "a@bank.test")).toEqual({ present: true, confirmed: false });
+    expect(senderVerdict([], "a@bank.test")).toEqual({ present: false, confirmed: false });
+    // a message naming two senders is never confirmed
+    expect(senderVerdict(["mx.example.net; dmarc=pass header.from=bank.test"], "a@bank.test", 2).confirmed).toBe(false);
+  });
+
+  it("tags unconfirmed mail only once the server is known to check, never your own folders or unchecked mail from your own domain", () => {
+    const failed = senderVerdict(["mx.example.net; dmarc=fail header.from=bank.test"], "a@bank.test");
+    const none = senderVerdict([], "a@bank.test");
+    expect(isUnverified(failed, "a@bank.test", own)).toBe(true);
+    expect(isUnverified(none, "a@bank.test", own)).toBe(true);
+    expect(isUnverified(none, "colleague@example.test", own)).toBe(false);
+    expect(isUnverified(failed, "colleague@example.test", own)).toBe(true); // results that fail count, own domain or not
+    expect(isUnverified(failed, "a@bank.test", { ...own, ownFolder: true })).toBe(false);
+    expect(isUnverified(failed, "a@bank.test", { ...own, checked: false })).toBe(false);
+    expect(isUnverified(senderVerdict(["mx; dmarc=pass header.from=bank.test"], "a@bank.test"), "a@bank.test", own)).toBe(false);
+    expect(domainOf(" Ann@Mail.Example.TEST. ")).toBe("mail.example.test");
+    expect(domainOf("nobody")).toBe("");
+  });
+
+  it("reads the results and the references from the header block fetched with each message", async () => {
+    const { toRow, headerValues } = await import("../src/sync.ts");
+    const block = "References: <a@t>\r\n <b@t>\r\nAuthentication-Results: mx.example.net;\r\n dmarc=fail header.from=bank.test (policy <none>)\r\nAuthentication-Results: other; dmarc=pass\r\n";
+    expect(headerValues(block, "authentication-results")).toEqual(["mx.example.net; dmarc=fail header.from=bank.test (policy <none>)", "other; dmarc=pass"]);
+    const row = toRow({ uid: 1, internalDate: new Date(), flags: new Set(), size: 1, envelope: { subject: "x", from: [{ name: "A", address: "a@bank.test" }] }, headers: Buffer.from(block) });
+    expect(row.refs).toEqual(["<a@t>", "<b@t>"]); // (not the angle brackets in the results' comment)
+    expect(row.sender).toEqual({ present: true, confirmed: false });
+  });
+});
+
+describe("the message list's columns and date headings (apps/web/src/listColumns.ts)", async () => {
+  const {
+    COLS, DEFAULT_COLS, DEFAULT_SHOW, MAX_WIDTH, colWidth, dateGroup, moveCol, moveColTo, parseCols, parseShow, resetWidth, setWidth, shownCols, stringifyCols, tableTemplate, toggleCol,
+  } = await import("../../web/src/listColumns.ts");
+
+  it("gives the default columns for nothing stored, or something broken", () => {
+    for (const raw of [null, "", "nonsense", "[]", "42", "null", '{"order":[]}', '{"order":["to","cc"]}', '{"order":"from"}']) expect(parseCols(raw)).toEqual(DEFAULT_COLS);
+    expect(shownCols(parseCols(""))).toEqual(["attach", "from", "subject", "labels", "date", "size"]);
+  });
+
+  it("keeps a stored choice: unknown columns go, missing ones come back, Subject cannot be hidden", () => {
+    const c = parseCols(JSON.stringify({ order: ["date", "from", "to", "subject", "date"], hidden: ["subject", "size", "bogus"], widths: {} }));
+    expect(c.order).toEqual(["attach", "date", "size", "from", "subject", "labels", "account", "folder"]);
+    expect(c.order.length).toBe(Object.keys(COLS).length);
+    expect(c.hidden).toEqual(["size"]);
+    expect(parseCols('{"order":["from","subject"]}').hidden).toEqual(DEFAULT_COLS.hidden);
+  });
+
+  it("clamps stored widths; Subject and fixed columns have none", () => {
+    const c = parseCols(JSON.stringify({ order: DEFAULT_COLS.order, hidden: [], widths: { from: 5, date: 99999, size: "60", subject: 300, attach: 40, labels: 130.6, nope: 1 } }));
+    expect(c.widths).toEqual({ from: COLS.from.min, date: MAX_WIDTH, labels: 131 });
+  });
+
+  it("builds the grid template: the star, then each column shown in order; Subject takes the rest", () => {
+    expect(tableTemplate(DEFAULT_COLS)).toBe("16px 16px 200px minmax(0, 1fr) 120px 110px 64px");
+    let c = setWidth(DEFAULT_COLS, "from", 260);
+    c = toggleCol(c, "labels");
+    c = toggleCol(c, "account");
+    c = moveColTo(c, "date", "from", "before");
+    expect(tableTemplate(c)).toBe("16px 16px 110px 260px minmax(0, 1fr) 120px 64px");
+    expect(shownCols(c)).toEqual(["attach", "date", "from", "subject", "account", "size"]);
+  });
+
+  it("resizes within the column's limits, and double-click goes back to the default", () => {
+    const narrow = setWidth(DEFAULT_COLS, "date", 10);
+    expect(colWidth(narrow, "date")).toBe(COLS.date.min);
+    expect(colWidth(resetWidth(narrow, "date"), "date")).toBe(COLS.date.width);
+    expect(colWidth(setWidth(DEFAULT_COLS, "size", 5000), "size")).toBe(MAX_WIDTH);
+    expect(parseCols(stringifyCols(narrow))).toEqual(narrow);
+  });
+
+  it("hides and reorders", () => {
+    expect(toggleCol(DEFAULT_COLS, "subject")).toBe(DEFAULT_COLS);
+    expect(toggleCol(DEFAULT_COLS, "size").hidden).toContain("size");
+    expect(toggleCol(DEFAULT_COLS, "account").hidden).not.toContain("account");
+    expect(moveCol(DEFAULT_COLS, "from", -1).order.slice(0, 2)).toEqual(["from", "attach"]);
+    expect(moveCol(DEFAULT_COLS, "attach", -1)).toBe(DEFAULT_COLS);
+    expect(moveCol(DEFAULT_COLS, "size", 1)).toBe(DEFAULT_COLS);
+    expect(moveColTo(DEFAULT_COLS, "size", "from", "after").order.slice(0, 3)).toEqual(["attach", "from", "size"]);
+  });
+
+  it("reads each layout's row fields, a broken value taking its default", () => {
+    for (const raw of [null, "", "{", "[]", "7"]) expect(parseShow(raw)).toEqual(DEFAULT_SHOW);
+    const s = parseShow(JSON.stringify({ compact: { size: true, labels: "no" }, preview: "x", table: { size: true } }));
+    expect(s.compact.size).toBe(true);
+    expect(s.compact.labels).toBe(DEFAULT_SHOW.compact.labels);
+    expect(s.preview).toEqual(DEFAULT_SHOW.preview);
+    expect("table" in s).toBe(false);
+  });
+
+  it("puts each date under its heading; weeks start on Monday", () => {
+    const now = new Date(2026, 11, 16, 15, 0); // Wednesday 16 December 2026
+    const at = (m: number, d: number, h = 9, y = 2026) => new Date(y, m, d, h).toISOString();
+    expect(dateGroup(at(11, 16), now)).toEqual({ kind: "today" });
+    expect(dateGroup(at(11, 15, 23), now)).toEqual({ kind: "yesterday" });
+    expect(dateGroup(at(11, 14, 0), now)).toEqual({ kind: "week" }); // Monday
+    expect(dateGroup(at(11, 13, 23), now)).toEqual({ kind: "lastWeek" }); // Sunday
+    expect(dateGroup(at(11, 7, 0), now)).toEqual({ kind: "lastWeek" });
+    expect(dateGroup(at(11, 6, 23), now)).toEqual({ kind: "month" });
+    expect(dateGroup(at(10, 30), now)).toEqual({ kind: "older", year: 2026, month: 10 });
+    expect(dateGroup(at(11, 30, 9, 2025), now)).toEqual({ kind: "older", year: 2025, month: 11 });
+    expect(dateGroup("not a date", now)).toEqual({ kind: "none" });
+  });
+});

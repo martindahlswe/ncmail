@@ -31,7 +31,7 @@ test("every settings page opens, grouped as Preferences, Connections and Account
   await settings.getByRole("button", { name: /Sender addresses$/ }).first().click();
   await expect(settings.getByRole("heading", { level: 2, name: /· Sender addresses$/ })).toBeVisible();
   await open("Notifications and privacy", "Remember my last view");
-  await open("Appearance and keyboard", "List density");
+  await open("Appearance and keyboard", "Message list");
   await expect(settings.getByRole("radiogroup", { name: "Theme" })).toBeVisible();
   await open("Calendars and contacts", "Other servers");
   await expect(settings.getByRole("button", { name: "Connect a CalDAV or CardDAV server" })).toBeVisible();
