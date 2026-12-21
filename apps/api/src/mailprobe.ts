@@ -120,7 +120,9 @@ export async function probe(kind: Kind, s: { host: string; port: number; securit
   };
   try { return await Promise.race([run(), timer]); }
   catch (e) { return { ok: false, message: explain(e, s.host, s.port) }; }
-  finally { for (const x of sockets) x.destroy(); }
+  // newest first: after STARTTLS the TLS socket wraps the plain one, and destroying the plain socket under a TLS socket
+  // that finished its handshake crashes Node (a segfault, seen on 26.13 and 26.14). The TLS socket closes the plain one.
+  finally { for (const x of sockets.reverse()) if (!x.destroyed) x.destroy(); }
 }
 
 /** The usual ports for each kind of server, most secure first. */
