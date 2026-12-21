@@ -1401,6 +1401,34 @@ describe("checking a mail server's connection", async () => {
       expect(await check("smtp", { host: "127.0.0.1", port: smtp.port, security: "none" }, [])).toMatchObject({ ok: true, warning: "plain" });
     } finally { smtp.close(); }
   });
+
+  it("closes a connection upgraded with STARTTLS without crashing", async () => {
+    const tls = await import("node:tls");
+    const { makeCert } = await import("./secure-fixtures.ts");
+    const c = makeCert({ cn: "localhost", eku: "server", email: null });
+    const ctx = tls.createSecureContext({ key: c.keyPem, cert: c.certPem });
+    // a ManageSieve stand-in: greeting, OK to STARTTLS, then TLS on the same connection
+    const srv = net.createServer((raw) => {
+      raw.on("error", () => {});
+      raw.write('"IMPLEMENTATION" "fake"\r\n"STARTTLS"\r\nOK "ready"\r\n');
+      raw.once("data", () => {
+        raw.write('OK "go"\r\n');
+        new tls.TLSSocket(raw, { isServer: true, secureContext: ctx }).on("error", () => {});
+      });
+    });
+    const port = await new Promise<number>((r) => srv.listen(0, "127.0.0.1", () => r((srv.address() as any).port)));
+    // the certificate is self-signed: accept it here, so the handshake completes (the crash needed a finished handshake)
+    const before = process.env.NODE_TLS_REJECT_UNAUTHORIZED;
+    process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0";
+    try {
+      const r = await check("sieve", { host: "127.0.0.1", port, security: "starttls" }, []);
+      expect(r).toMatchObject({ ok: true, message: expect.stringMatching(/certificate is valid/) });
+      await new Promise((res) => setTimeout(res, 100)); // the crash came as the sockets closed
+    } finally {
+      if (before === undefined) delete process.env.NODE_TLS_REJECT_UNAUTHORIZED; else process.env.NODE_TLS_REJECT_UNAUTHORIZED = before;
+      srv.close();
+    }
+  });
 });
 
 describe("one folder-list change per account at a time", async () => {
