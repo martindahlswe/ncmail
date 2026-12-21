@@ -6,6 +6,12 @@ All notable changes to NCMail are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.13.1] - 2026-12-21
+
+### Fixed
+- Checking a mail server that uses STARTTLS (on the admin page, or the background server check) could crash the mail
+  service: closing the connection after the TLS handshake made Node exit with a segmentation fault.
+
 ## [0.13.0] - 2026-12-16
 
 ### Added
@@ -752,7 +758,8 @@ into `custom_apps/`). The app supports Nextcloud 33, 34 and 35. See [docs/deploy
 - Shared folders follow the mail server's own permissions, which servers cache briefly, so a change can take a few
   minutes to show.
 
-[Unreleased]: https://github.com/martindahlswe/ncmail/compare/v0.13.0...HEAD
+[Unreleased]: https://github.com/martindahlswe/ncmail/compare/v0.13.1...HEAD
+[0.13.1]: https://github.com/martindahlswe/ncmail/compare/v0.13.0...v0.13.1
 [0.13.0]: https://github.com/martindahlswe/ncmail/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/martindahlswe/ncmail/compare/v0.11.4...v0.12.0
 [0.11.4]: https://github.com/martindahlswe/ncmail/compare/v0.11.3...v0.11.4
