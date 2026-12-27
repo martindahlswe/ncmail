@@ -4,14 +4,15 @@ import { load as cload, peek, patchCached } from "./cache.ts";
 import { replyInit, forwardInit, forwardAsAttachmentInit, replyToListInit } from "./replies.ts";
 import { allowImagesFrom, imagesAllowedFor, useReaderPrefs } from "./readerPrefs.ts";
 import { useIntegrations, type ToKind } from "./integrations.ts";
-import { api, can, folderPath, sortFolders, escapeHtml, fmtAddr, fmtSize, stripSubject, textToHtml, type BulkAction, type Folder, type MessageFull, type MessageItem } from "./api.ts";
+import { api, can, folderPath, sortFolders, escapeHtml, fmtAddr, fmtSize, shownAddr, stripSubject, textToHtml, type BulkAction, type Folder, type MessageFull, type MessageItem } from "./api.ts";
 import { Avatar } from "./ThreadBits.tsx";
 import { Icon, type IconName } from "./icons.tsx";
 import { IconButton, Menu, Skeleton, useDialog, useMedia, useToast, type MenuItem } from "./ui.tsx";
 import { SecurityBanner } from "./SecurityBanner.tsx";
 import { InviteBanner } from "./InviteBanner.tsx";
 import { PhishingBanner } from "./PhishingBanner.tsx";
-import { analyzeLinks } from "./linkCheck.ts";
+import { analyzeLinks, type LinkIssue, type LinkNote } from "./linkCheck.ts";
+import { isolated } from "./bidi.ts";
 import { isKnownContact, setKnownContact, useNc } from "./nc.ts";
 import { openTalk } from "./talk.ts";
 import { useContextMenu } from "./ContextMenu.tsx";
@@ -41,14 +42,12 @@ function srcDoc(m: MessageFull, allowImages: boolean, html: string | null, look:
   const csp = mailCsp(allowImages);
   const body = html ?? `<pre style="white-space:pre-wrap;font:inherit;margin:0">${esc(m.text)}</pre>`;
   return `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${csp}"><base target="_blank">
-<style>html{color-scheme:light;background:#fff;color:#222;overflow-y:hidden;overflow-x:auto}body{font:14px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif;margin:16px 24px;overflow-wrap:anywhere}img{max-width:100%;height:auto}blockquote{margin:0 0 0 .4em;padding-left:1em;border-left:3px solid #ddd;color:#555}a[data-ncmail-warn]{outline:2px solid #dc2626;outline-offset:2px;border-radius:2px}${look ? themedCss(look) : ""}</style>${body}`;
+<style>html{color-scheme:light;background:#fff;color:#222;overflow-y:hidden;overflow-x:auto}body{font:14px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif;margin:16px 24px;overflow-wrap:anywhere}img{max-width:100%;height:auto}blockquote{margin:0 0 0 .4em;padding-left:1em;border-left:3px solid #ddd;color:#555}a[data-ncmail-warn]{outline:2px solid #dc2626;outline-offset:2px;border-radius:2px;cursor:not-allowed}a[data-ncmail-warn]::after{content:" [" attr(data-ncmail-link) "]";color:#dc2626;font-weight:600}${look ? themedCss(look) : ""}</style>${body}`;
 }
 
 /** Iframe that grows to its content. Same-origin is safe here: scripts are disabled by the sandbox and the CSP. */
 function AutoFrame({ doc, recolorWith, sheet, onCannotRecolor }: { doc: string; recolorWith?: Look; sheet?: boolean; onCannotRecolor?: () => void }) {
   const ref = useRef<HTMLIFrameElement>(null);
-  const dialog = useDialog();
-  const toast = useToast();
   const ro = useRef<ResizeObserver | null>(null);
   useEffect(() => () => ro.current?.disconnect(), []);
   const recent = useRef<{ h: number; at: number }[]>([]);
@@ -82,14 +81,6 @@ function AutoFrame({ doc, recolorWith, sheet, onCannotRecolor }: { doc: string; 
         ro.current?.disconnect();
         if (d && "ResizeObserver" in window) { ro.current = new ResizeObserver(fit); ro.current.observe(d.documentElement); }
         // keyboard shortcuts keep working while the message body has focus
-        // a link that is not what it says asks first (this runs in the app, so the question is not blocked by the message frame)
-        d?.addEventListener("click", async (e) => {
-          const a = (e.target as Element | null)?.closest?.("a[data-ncmail-warn]") as HTMLAnchorElement | null;
-          if (!a) return;
-          e.preventDefault();
-          const ok = await dialog.confirm({ title: "Open this link?", message: a.getAttribute("data-ncmail-warn"), confirmLabel: "Open anyway", danger: true });
-          if (ok) window.open(a.href, "_blank", "noopener,noreferrer");
-        });
         // the app's shortcuts work from inside the message too. ⌘/Ctrl/Alt keys only when they are a shortcut (⌘K, ⌘O): the
         // others stay the browser's (⌘C copies, ⌘A selects the text), as Mail does not take them
         d?.addEventListener("keydown", (e) => {
@@ -171,7 +162,7 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
     return () => { live = false; };
   }, [item.id, expanded]);
 
-  const linkCheck = useMemo(() => (m?.html ? analyzeLinks(m.html) : { html: null as string | null, issues: [] }), [m?.html]);
+  const linkCheck = useMemo(() => (m?.html ? analyzeLinks(m.html) : { html: null as string | null, issues: [] as LinkIssue[], notes: [] as LinkNote[] }), [m?.html]);
   // images load when allowed for this message, or for its sender when the message can be trusted with that (see imagesTrustable)
   const autoImages = !!m?.imagesTrustable && imagesAllowedFor(prefs.imageSenders, m.fromAddr);
   const showImages = (allowImages || autoImages) && !m?.remoteBlocked;
@@ -206,7 +197,7 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
       <button className={`thread-card collapsed${inThread ? " in-thread" : ""}${seen ? "" : " unseen"}`} onClick={onToggle}>
         {inThread && <span className="gutter"><Avatar name={item.fromName} address={item.fromAddr} small /></span>}
         <span className="card-main collapsed-main">
-          <span className="msg-from">{item.fromName || item.fromAddr}</span>
+          <span className="msg-from"><bdi>{item.fromName || item.fromAddr}</bdi></span>
           <span className="hint collapsed-date">{item.hasAttachments && <Icon name="paperclip" size={13} />}{fullDate(item.date)}</span>
         </span>
       </button>
@@ -242,7 +233,7 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
   const isDraft = folder.specialUse === "\\Drafts";
   /** The right-click menu of a person in the header: the sender, or someone it went to. */
   const personMenu = (p: { name: string; address: string }, sender = false): MenuItem[] => {
-    const who = p.name || p.address;
+    const who = isolated(p.name || p.address);
     const copy = (text: string) => { navigator.clipboard.writeText(text); toast({ message: `Copied ${text}` }); };
     const find = (q: string) => window.dispatchEvent(new CustomEvent("ncmail:search", { detail: q }));
     return [
@@ -258,7 +249,7 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
       vipMenuItem(vips, p, (message, error) => toast({ message, kind: error ? "error" : "success" })),
     ];
   };
-  const people = (list: { name: string; address: string }[]) => list.map((a, i) => <Fragment key={i}>{i > 0 && ", "}<span className="person" onContextMenu={(e) => ctxMenu(e, personMenu(a))}>{fmtAddr(a)}</span></Fragment>);
+  const people = (list: { name: string; address: string }[]) => list.map((a, i) => <Fragment key={i}>{i > 0 && ", "}<span className="person" onContextMenu={(e) => ctxMenu(e, personMenu(a))}>{shownAddr(a)}</span></Fragment>);
   // in a folder someone shared with you, only what the server allows
   const mayRemove = can(folder, "te"), mayFlag = can(folder, "w"), maySeen = can(folder, "s");
   const archive = sameAcct.find((f) => f.specialUse === "\\Archive");
@@ -407,9 +398,9 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
           <div className="sender">
             {!inThread && <Avatar name={m.fromName} address={m.fromAddr} />}
             <div className="sender-main" onContextMenu={(e) => ctxMenu(e, personMenu({ name: m.fromName, address: m.fromAddr }, true))} onClick={onToggle} style={{ cursor: onToggle ? "pointer" : undefined }}>
-              <div><span className="sender-name">{m.fromName || m.fromAddr}</span>{isVip(vips, m.fromAddr) && <> <span className="vip-tag" title="One of your VIPs">VIP</span></>} <span className="sender-meta">&lt;{m.fromAddr}&gt;</span></div>
+              <div><bdi className="sender-name">{m.fromName || m.fromAddr}</bdi>{isVip(vips, m.fromAddr) && <> <span className="vip-tag" title="One of your VIPs">VIP</span></>} <span className="sender-meta"><bdi dir="ltr">&lt;{m.fromAddr}&gt;</bdi></span></div>
               <div className="sender-meta">
-                {fullDate(m.date)} · to {m.to.slice(0, 2).map((a, i) => <Fragment key={i}>{i > 0 && ", "}<span className="person" onContextMenu={(e) => ctxMenu(e, personMenu(a))}>{a.name || a.address}</span></Fragment>)}{m.to.length > 2 ? ` +${m.to.length - 2}` : ""}{m.cc.length ? ` · cc ${m.cc.length}` : ""}
+                {fullDate(m.date)} · to {m.to.slice(0, 2).map((a, i) => <Fragment key={i}>{i > 0 && ", "}<span className="person" onContextMenu={(e) => ctxMenu(e, personMenu(a))}><bdi>{a.name || a.address}</bdi></span></Fragment>)}{m.to.length > 2 ? ` +${m.to.length - 2}` : ""}{m.cc.length ? ` · cc ${m.cc.length}` : ""}
                 {" "}<button className="btn link" onClick={(e) => { e.stopPropagation(); setDetails(!details); }}>{details ? "Hide details" : "Details"}</button>
                 {known === false && <>{" · "}<button className="btn link" onClick={(e) => { e.stopPropagation(); addContact(); }}>Add to contacts</button></>}
                 {m.unsubscribe && !unsubscribed && <>{" · "}<button className="btn link" onClick={(e) => { e.stopPropagation(); unsubscribe(); }}>Unsubscribe</button></>}
@@ -417,23 +408,23 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
               {(m.labels ?? []).length > 0 && <div className="reader-labels">{(m.labels ?? []).map((slug) => { const l = allLabels.find((x) => x.slug === slug); return <span key={slug} className="label-chip" style={labelChipStyle(l)}>{l?.name ?? slug}</span>; })}</div>}
               {details && (
                 <div className="sender-meta reader-details">
-                  <div>From: {fmtAddr({ name: m.fromName, address: m.fromAddr })}</div>
+                  <div>From: {shownAddr({ name: m.fromName, address: m.fromAddr })}</div>
                   <div>To: {people(m.to)}</div>
                   {m.cc.length > 0 && <div>Cc: {people(m.cc)}</div>}
                   {m.auth?.present && <div>Sender checks: SPF {m.auth.spf || "n/a"} · DKIM {m.auth.dkim || "n/a"} · DMARC {m.auth.dmarc || "n/a"}</div>}
-                  {m.replyTo.length > 0 && <div>Reply-To: {m.replyTo.map(fmtAddr).join(", ")}</div>}
+                  {m.replyTo.length > 0 && <div>Reply-To: {m.replyTo.map(shownAddr).join(", ")}</div>}
                 </div>
               )}
             </div>
           </div>
         </div>
-        <PhishingBanner warnings={m.warnings ?? []} links={linkCheck.issues} />
+        <PhishingBanner key={m.id} warnings={m.warnings ?? []} links={linkCheck.issues} notes={linkCheck.notes} />
         <SecurityBanner message={m} accountId={folder.accountId} />
         {m.hasInvite && <InviteBanner messageId={m.id} />}
         {m.remoteBlocked && <div className="note warning">Remote images were removed: this encrypted message is not signed by the sender, so they are never loaded.</div>}
         {m.receiptTo && !receiptDone && prefs.readReceipts === "ask" && (
           <div className="note" role="group" aria-label="Read receipt">
-            {m.fromName || m.fromAddr} asked to be told when you read this.{" "}
+            <bdi>{m.fromName || m.fromAddr}</bdi> asked to be told when you read this.{" "}
             <button className="btn link" onClick={() => answerReceipt(true)}>Send a read receipt</button>{" · "}
             <button className="btn link" onClick={() => answerReceipt(false)}>Don't send</button>
           </div>
@@ -471,8 +462,8 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
                 { label: "Copy file name", icon: "copy", onClick: () => { navigator.clipboard.writeText(a.filename); toast({ message: `Copied ${a.filename}` }); } },
               ])}>
                 {canPreview(a.contentType)
-                  ? <a href={`/api/messages/${m.id}/attachments/${a.idx}`} title="Preview" onClick={(e) => { e.preventDefault(); setPreview(m.attachments.filter((x) => canPreview(x.contentType)).findIndex((x) => x.idx === a.idx)); }}><Icon name="paperclip" size={14} /> {a.filename} <span className="hint">{fmtSize(a.size)}</span></a>
-                  : <a href={`/api/messages/${m.id}/attachments/${a.idx}`}><Icon name="paperclip" size={14} /> {a.filename} <span className="hint">{fmtSize(a.size)}</span></a>}
+                  ? <a href={`/api/messages/${m.id}/attachments/${a.idx}`} title="Preview" onClick={(e) => { e.preventDefault(); setPreview(m.attachments.filter((x) => canPreview(x.contentType)).findIndex((x) => x.idx === a.idx)); }}><Icon name="paperclip" size={14} /> <bdi>{a.filename}</bdi> <span className="hint">{fmtSize(a.size)}</span></a>
+                  : <a href={`/api/messages/${m.id}/attachments/${a.idx}`}><Icon name="paperclip" size={14} /> <bdi>{a.filename}</bdi> <span className="hint">{fmtSize(a.size)}</span></a>}
                 {nc.connected && <IconButton icon="cloud" size={14} label={`Save ${a.filename} to Nextcloud…`} onClick={() => setSavePick({ idx: String(a.idx), label: a.filename })} />}
               </span>
             ))}

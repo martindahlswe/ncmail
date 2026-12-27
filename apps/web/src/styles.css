@@ -540,7 +540,7 @@ html:root .split-btn > .menu > .btn:is(:hover, :active):not(:disabled) { backgro
 .rcpt input { flex: 1 1 120px; height: 28px; border: 0; padding: 0 4px; box-shadow: none !important; min-width: 80px; }
 .rcpt-chip { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; height: 26px; padding: 0 4px 0 10px; border-radius: 999px; background: var(--c-accent-soft); border: 1px solid var(--c-accent-border); font-size: 13px; }
 .rcpt-chip.invalid { background: color-mix(in srgb, var(--c-danger) 10%, var(--c-bg)); border-color: color-mix(in srgb, var(--c-danger) 45%, var(--c-bg)); }
-.rcpt-chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rcpt-chip span, .rcpt-chip bdi { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rcpt-chip button { width: 18px; height: 18px; display: grid; place-items: center; border: 0; border-radius: 50%; background: none; color: var(--c-muted); cursor: pointer; padding: 0; }
 .rcpt-chip button:hover { background: var(--c-press); color: var(--c-text); }
 .suggest { position: absolute; top: calc(100% + 4px); left: 0; z-index: 30; width: min(440px, 100%); padding: 5px; background: var(--c-bg); border-radius: var(--r-lg); box-shadow: var(--shadow-md); }
@@ -789,6 +789,7 @@ body.resizing iframe { pointer-events: none; }
 .nav-row:hover .nav-x, .nav-x:focus-visible { opacity: 1; } .nav-x:hover { background: var(--c-press); color: var(--c-danger); }
 .warn-list { margin: 4px 0; padding-left: 18px; display: grid; gap: 2px; }
 .warn-list code { background: none; padding: 0; font-weight: 600; }
+.warn-links { margin: 2px 0; padding: 0; list-style: none; display: grid; gap: 2px; overflow-wrap: anywhere; }
 .menu-filter { margin: 2px 2px 6px; height: 32px; position: sticky; top: 0; z-index: 1; }
 /* items placed directly in the sidebar's column (All inboxes, Scheduled, labels) must not stretch to fill it */
 .nav-scroll > .nav-item { flex: none; }

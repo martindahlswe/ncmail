@@ -6,6 +6,10 @@ import { bgPool as pool } from "./db.ts"; // runs from sync and the startup back
  * every header value is a "key"; messages sharing any key belong to one thread, and threads that a
  * new message bridges are merged. Keys are remembered in thread_keys so that replies whose parent
  * we never saw (or have not synced yet) still end up together.
+ *
+ * Mail whose sender could not be confirmed (messages.unverified) joins one conversation at most: the one it replies to, else
+ * the nearest one it refers to. It never brings conversations together, and the other keys it names are not remembered.
+ * So a mute, which is kept by keys (mute.ts), does not spread through it either.
  */
 
 // keys too long to be real ids are ignored (they would also exceed the index entry limit of thread_keys)
@@ -48,15 +52,27 @@ export function sameConversation(a: Meta, b: Meta, own: Set<string>): boolean {
 
 class UnionFind {
   private parent = new Map<string, string>();
+  private size = new Map<string, number>();
+  /** Sets that are a conversation of their own: one that exists, one with a confirmed message, or a muted key. */
+  private taken = new Set<string>();
   find(x: string): string {
-    let p = this.parent.get(x);
-    if (p === undefined) { this.parent.set(x, x); return x; }
-    if (p === x) return x;
-    p = this.find(p);
-    this.parent.set(x, p);
-    return p;
+    let root = x;
+    for (let p; (p = this.parent.get(root)) !== undefined && p !== root;) root = p;
+    if (!this.parent.has(root)) this.parent.set(root, root);
+    while (x !== root) { const next = this.parent.get(x)!; this.parent.set(x, root); x = next; }
+    return root;
   }
-  union(a: string, b: string) { const ra = this.find(a), rb = this.find(b); if (ra !== rb) this.parent.set(ra, rb); }
+  union(a: string, b: string) {
+    let ra = this.find(a), rb = this.find(b);
+    if (ra === rb) return;
+    const na = this.size.get(ra) ?? 1, nb = this.size.get(rb) ?? 1;
+    if (na > nb) [ra, rb] = [rb, ra];
+    this.parent.set(ra, rb);
+    this.size.set(rb, na + nb);
+    if (this.taken.delete(ra)) this.taken.add(rb);
+  }
+  take(x: string) { this.taken.add(this.find(x)); }
+  isTaken(x: string) { return this.taken.has(this.find(x)); }
 }
 
 export async function assignThreads(accountId: string, messageIds: string[]) {
@@ -67,9 +83,11 @@ export async function assignThreads(accountId: string, messageIds: string[]) {
     await client.query("select pg_advisory_xact_lock(hashtext($1))", [`threads:${accountId}`]); // one threader per account
 
     const { rows } = await client.query(
-      "select id, message_id, in_reply_to, refs, subject, date, from_addr, to_addrs, cc_addrs from messages where id = any($1::bigint[])", [messageIds]);
+      "select id, message_id, in_reply_to, refs, subject, date, from_addr, to_addrs, cc_addrs, unverified from messages where id = any($1::bigint[])", [messageIds]);
     const msgs = rows.map((r) => ({
-      id: String(r.id),
+      id: String(r.id), trusted: !r.unverified, own: norm(r.message_id),
+      // what it answers, nearest first: In-Reply-To, then References from the last
+      parents: [...new Set([norm(r.in_reply_to), ...(r.refs as string[]).map(norm).reverse()])].filter((k): k is string => !!k && k !== norm(r.message_id)),
       keys: [...new Set([norm(r.message_id), norm(r.in_reply_to), ...(r.refs as string[]).map(norm)].filter((k): k is string => !!k))],
       meta: { id: String(r.id), subject: String(r.subject ?? ""), date: new Date(r.date), people: peopleOf(r), referenced: !!r.in_reply_to || (r.refs as string[]).length > 0 } as Meta,
     }));
@@ -86,16 +104,17 @@ export async function assignThreads(accountId: string, messageIds: string[]) {
       for (const k of kr) known.set(k.msgid, String(k.thread_id));
     }
 
-    // Connect messages, keys and already-existing threads into components.
+    // muted keys that belong to no conversation yet: each counts as one
+    const { rows: mutedRows } = await client.query("select msgid from muted_keys where account_id = $1 and msgid = any($2::text[])", [accountId, allKeys]);
+    const looseMuted = mutedRows.map((r) => r.msgid as string).filter((k) => !known.has(k));
+
+    // Connect messages, keys and already-existing threads into components: first what confirmed messages say.
     const uf = new UnionFind();
-    for (const m of msgs) {
-      uf.find(`m:${m.id}`);
-      for (const k of m.keys) {
-        uf.union(`m:${m.id}`, `k:${k}`);
-        const t = known.get(k);
-        if (t) uf.union(`k:${k}`, `t:${t}`);
-      }
-    }
+    for (const [k, t] of known) { uf.union(`k:${k}`, `t:${t}`); uf.take(`t:${t}`); }
+    for (const k of looseMuted) uf.take(`k:${k}`);
+    const joined = new Map<string, string[]>(); // the keys each message is remembered by
+    const join = (id: string, keys: string[]) => { for (const k of keys) uf.union(`m:${id}`, `k:${k}`); joined.set(id, keys); };
+    for (const m of msgs) if (m.trusted) { join(m.id, m.keys); uf.take(`m:${m.id}`); }
     // Subject fallback within this batch: messages without reply headers that clearly belong together. Only messages with the
     // same subject are compared (grouped first), so a big batch stays cheap.
     const bases = new Map(msgs.map((m) => [m.id, baseSubject(m.meta.subject)]));
@@ -106,20 +125,48 @@ export async function assignThreads(accountId: string, messageIds: string[]) {
       [JSON.stringify(loose.map((m) => ({ id: m.id, b: bases.get(m.id) })))]);
     const bySubject = new Map<string, typeof msgs>();
     for (const m of msgs) { const b = bases.get(m.id)!; if (usableSubject(b)) bySubject.set(b, [...(bySubject.get(b) ?? []), m]); }
-    for (const a of loose) for (const b of bySubject.get(bases.get(a.id)!) ?? []) {
-      if (a !== b && sameConversation(a.meta, b.meta, own)) uf.union(`m:${a.id}`, `m:${b.id}`);
+    const bySubjects = (trusted: boolean) => {
+      for (const a of loose) for (const b of bySubject.get(bases.get(a.id)!) ?? []) {
+        if (a === b || (a.trusted && b.trusted) !== trusted || !sameConversation(a.meta, b.meta, own)) continue;
+        const [ma, mb] = [`m:${a.id}`, `m:${b.id}`];
+        if (trusted || !uf.isTaken(ma) || !uf.isTaken(mb)) uf.union(ma, mb);
+      }
+    };
+    bySubjects(true);
+    // Then the others, oldest first, each into one conversation at most.
+    const others = msgs.filter((m) => !m.trusted).sort((a, b) => a.meta.date.getTime() - b.meta.date.getTime());
+    if (others.length) {
+      // Message-IDs a message here already has: a second one with the same adds nothing to what that one said
+      const { rows: heldRows } = await client.query(
+        "select distinct lower(trim(message_id)) as k from messages where thread_id = any($1::bigint[]) and lower(trim(message_id)) = any($2::text[])",
+        [[...new Set(known.values())], others.map((m) => m.own).filter(Boolean)]);
+      const held = new Set<string>([...heldRows.map((r) => r.k), ...msgs.filter((m) => m.trusted && m.own).map((m) => m.own!)]);
+      for (const m of others) {
+        const again = !!m.own && held.has(m.own);
+        const parent = m.parents.find((k) => uf.isTaken(`k:${k}`)) ?? (again ? undefined : m.parents[0]);
+        // its own Message-ID may already belong to another conversation (replies to it came first): then it stays there
+        const apart = !!m.own && !!parent && uf.isTaken(`k:${m.own}`) && uf.isTaken(`k:${parent}`);
+        join(m.id, [parent, apart ? undefined : m.own].filter((k): k is string => !!k));
+        if (m.own) held.add(m.own);
+      }
     }
+    bySubjects(false);
 
     const comps = new Map<string, { msgIds: string[]; keys: Set<string>; threads: Set<string> }>();
     const comp = (root: string) => { let c = comps.get(root); if (!c) { c = { msgIds: [], keys: new Set(), threads: new Set() }; comps.set(root, c); } return c; };
-    for (const m of msgs) { const c = comp(uf.find(`m:${m.id}`)); c.msgIds.push(m.id); m.keys.forEach((k) => c.keys.add(k)); }
-    for (const [k, t] of known) comp(uf.find(`k:${k}`)).threads.add(t);
+    for (const m of msgs) { const c = comp(uf.find(`m:${m.id}`)); c.msgIds.push(m.id); joined.get(m.id)!.forEach((k) => c.keys.add(k)); }
+    for (const [k, t] of known) comps.get(uf.find(`k:${k}`))?.threads.add(t);
 
     // Subject fallback against earlier mail: a conversation that would start fresh may belong to one already here. One query
     // for the whole batch (indexed on base_subject), then matched here.
     const byId = new Map(msgs.map((m) => [m.id, m]));
-    const fresh0 = [...comps.values()].filter((c) => !c.threads.size);
-    const looking = fresh0.flatMap((c) => c.msgIds.map((id) => byId.get(id)!)).filter((m) => !m.meta.referenced && usableSubject(bases.get(m.id)!));
+    // (not for one with a muted key: that would mute the other)
+    const mutedRoots = new Set(looseMuted.map((k) => uf.find(`k:${k}`)));
+    const fresh0 = [...comps].filter(([root, c]) => !c.threads.size && !mutedRoots.has(root)).map(([, c]) => {
+      const ms = c.msgIds.map((id) => byId.get(id)!), sure = ms.filter((m) => m.trusted);
+      return { threads: c.threads, msgs: sure.length ? sure : ms }; // what a confirmed message is in, only such a one joins to another
+    });
+    const looking = fresh0.flatMap((c) => c.msgs).filter((m) => !m.meta.referenced && usableSubject(bases.get(m.id)!));
     // a reply may join any earlier message with its subject; a first message only an earlier reply (sameConversation), so for
     // those only messages with a reply prefix are fetched: recurring subjects (newsletters, weekly mails) then cost nothing
     const anyFor = [...new Set(looking.filter((m) => hasReplyPrefix(m.meta.subject)).map((m) => bases.get(m.id)!))];
@@ -139,10 +186,9 @@ export async function assignThreads(accountId: string, messageIds: string[]) {
       for (const r of cand) earlier.set(r.base_subject, [...(earlier.get(r.base_subject) ?? []),
         { id: "", subject: r.subject, date: new Date(r.date), people: peopleOf(r), referenced: false, thread: String(r.thread_id) }]);
       for (const c of fresh0) {
-        for (const id of c.msgIds) {
-          const m = byId.get(id)!;
+        for (const m of c.msgs) {
           if (m.meta.referenced) continue;
-          const hit = (earlier.get(bases.get(id)!) ?? []).find((e) => sameConversation(m.meta, e, own));
+          const hit = (earlier.get(bases.get(m.id)!) ?? []).find((e) => sameConversation(m.meta, e, own));
           if (hit) { c.threads.add(hit.thread!); break; }
         }
       }

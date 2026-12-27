@@ -221,7 +221,7 @@ Nextcloud. Remaining trust: whoever controls the Nextcloud app's key (or its adm
 ### Unsubscribe and templates
 
 - **One-click unsubscribe** makes the service send an HTTPS POST to an address taken from the message (`List-Unsubscribe`). It is offered only when the
-  receiving server reported a passing DKIM signature (the service trusts the first `Authentication-Results` header, as the phishing cues do, and reads which
+  receiving server reported a passing DKIM signature (under the account's mail server name, as for the phishing cues (`authserv.ts`), and reads which
   domain passed from `header.d` / `header.i`), that signature's `h=` tag covers both `List-Unsubscribe` and `List-Unsubscribe-Post` (as RFC 8058 asks), and its
   `d=` domain is the one-click address's host or the From domain (or a parent of them); never for mail in Junk, only for `https:` addresses, through
   `netguard.ts` (no private or local addresses unless allowed), without following redirects, with a 10 s limit, and only after the user confirms. Without a

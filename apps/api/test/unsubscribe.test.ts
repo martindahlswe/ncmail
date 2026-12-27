@@ -76,6 +76,7 @@ beforeAll(async () => {
   acctId = (await call("/accounts", { body: {
     name: "Lists", email: U, imap: { host: IMAP_HOST, port: IMAP_PORT, security: "none", username: U, password: TEST_PASSWORD },
     smtp: { host: IMAP_HOST, port: SMTP_PORT, security: "none", username: U, password: TEST_PASSWORD } } })).data.id;
+  await call(`/accounts/${acctId}/authserv`, { method: "PUT", body: { ids: "mx.example.test" } });
   await call(`/accounts/${acctId}/sync`, { method: "POST" });
   inbox = await folderId("INBOX"); junk = await folderId("Junk");
   await sync(inbox); await sync(junk);
@@ -161,7 +162,7 @@ describe("reading List-Unsubscribe", () => {
     const sig = "v=1; d=list.example; s=a;\r\n h=From : Subject:List-Unsubscribe:\r\n List-Unsubscribe-Post; b=abc";
     const u = parseUnsubscribe(lines(sig))!;
     expect(u.signatures).toEqual([{ d: "list.example", covers: true }]);
-    const auth = (ar: string) => parseAuth(`mx.mine.example; ${ar}`, undefined);
+    const auth = (ar: string) => parseAuth([`mx.mine.example; ${ar}`], undefined, { names: ["mx.mine.example"], host: "", hostSeen: false });
     const oc = { method: "one-click", target: "list.example" };
     const mail = { method: "mail", target: "leave@list.example" };
     expect(unsubscribeOffer(u, auth("dkim=pass header.d=list.example"), "\\Inbox")).toEqual(oc);

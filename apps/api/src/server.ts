@@ -52,9 +52,10 @@ import { unifiedRoutes } from "./unified.ts";
 import { vipRoutes } from "./vips.ts";
 import { notifyRulesRoutes } from "./notifyRules.ts";
 import { muteRoutes } from "./mute.ts";
+import { authservRoutes } from "./authserv.ts";
 import { screenerRoutes } from "./screener.ts";
 import { followUpRoutes } from "./followups.ts";
-import { connectLinkedNextclouds, davRoutes } from "./dav/routes.ts";
+import { connectLinkedNextclouds, davRoutes, learnSharedBooks } from "./dav/routes.ts";
 import { addressbookRoutes, backfillCardGroups } from "./dav/addressbook.ts";
 import { startSnooze } from "./snooze.ts";
 import { ncRoutes } from "./nextcloud/link.ts";
@@ -176,6 +177,7 @@ await app.register(unifiedRoutes);
 await app.register(vipRoutes);
 await app.register(notifyRulesRoutes);
 await app.register(muteRoutes);
+await app.register(authservRoutes);
 await app.register(screenerRoutes);
 await app.register(followUpRoutes);
 await app.register(davRoutes);
@@ -325,6 +327,8 @@ app.patch<{ Params: { id: string } }>("/api/accounts/:id", async (req) => {
       await client.query("set local statement_timeout = 0"); // dropping a big mirror may take longer than the request limit
       await client.query("delete from folders where account_id = $1", [req.params.id]); // messages cascade
       await client.query("delete from thread_keys where account_id = $1", [req.params.id]);
+      // another mail server writes its sender checks under another name (authserv.ts)
+      await client.query("update accounts set authserv_ids = '{}', authserv_seen = null, senders_checked = false where id = $1", [req.params.id]);
     }
     await client.query("commit");
   } catch (e) {
@@ -369,6 +373,7 @@ startMetrics(app.log);
 backfillContacts(app.log).catch((e) => app.log.error(e, "contact backfill failed"));
 backfillCardGroups(app.log).catch((e) => app.log.error(e, "contact group backfill failed"));
 connectLinkedNextclouds(app.log).catch((e) => app.log.warn({ err: e?.message }, "connecting Nextcloud calendars and contacts: will try again at the next start"));
+learnSharedBooks(app.log).catch((e) => app.log.warn({ err: e?.message }, "could not ask who owns the address books"));
 startOutbox(app.log);
 backfillSearchText(app.log).catch((e) => app.log.error(e, "search index backfill failed"));
 backfillThreads(app.log).catch((e) => app.log.error(e, "thread backfill failed"));

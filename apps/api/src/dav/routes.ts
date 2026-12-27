@@ -50,15 +50,27 @@ async function storeCollections(a: AccountRow, c: DavCreds) {
   const items = [...cals.map((x) => ({ ...x, kind: "calendar" })), ...books.map((x) => ({ ...x, kind: "addressbook" }))];
   for (const x of items) {
     await pool.query(
-      `insert into dav_collections (dav_account_id, kind, url, name, color, read_only) values ($1, $2, $3, $4, $5, $6)
-       on conflict (dav_account_id, url) do update set name = excluded.name, read_only = excluded.read_only`,
-      [a.id, x.kind, x.url, x.name, x.kind === "calendar" ? (x.color || pick()) : "", x.readOnly]);
+      `insert into dav_collections (dav_account_id, kind, url, name, color, read_only, shared) values ($1, $2, $3, $4, $5, $6, $7)
+       on conflict (dav_account_id, url) do update set name = excluded.name, read_only = excluded.read_only, shared = excluded.shared`,
+      [a.id, x.kind, x.url, x.name, x.kind === "calendar" ? (x.color || pick()) : "", x.readOnly, x.shared]);
   }
   // A collection missing from one listing may be a passing hiccup of the server: one that a mail account puts its invitations
   // into is kept (its sync says what is wrong) rather than losing that.
   await pool.query(
     `delete from dav_collections c where c.dav_account_id = $1 and not (c.url = any($2::text[]))
        and not exists (select 1 from calendar_links l where l.collection_id = c.id)`, [a.id, items.map((x) => x.url)]);
+}
+
+/** Asks who owns the address books connected before that was kept (dav_collections.shared). */
+async function learnShared(a: AccountRow, c: DavCreds) {
+  if (!(await pool.query("select 1 from dav_collections where dav_account_id = $1 and kind = 'addressbook' and shared is null limit 1", [a.id])).rowCount) return;
+  for (const b of await listCollections(c, a.addressbook_home, "addressbook"))
+    await pool.query("update dav_collections set shared = $3 where dav_account_id = $1 and url = $2", [a.id, b.url, b.shared]);
+}
+/** ...for everybody, once after an upgrade; a server out of reach now is asked with its next contacts sync. */
+export async function learnSharedBooks(log: { warn: (...a: any[]) => void }) {
+  const { rows } = await pool.query("select * from dav_accounts a where exists (select 1 from dav_collections c where c.dav_account_id = a.id and c.kind = 'addressbook' and c.shared is null)");
+  for (const a of rows) await creds(a).then((c) => learnShared(a, c)).catch((e) => log.warn({ err: e?.message }, "could not ask who owns an address book"));
 }
 
 // ---- contacts ----
@@ -128,6 +140,7 @@ export function syncContacts(a: AccountRow, opts: { fresh?: boolean } = {}): Pro
   }
   const p = (async () => {
     const c = await creds(a);
+    await learnShared(a, c).catch(() => {}); // (asked again next time)
     const { rows: books } = await pool.query("select id, name, url from dav_collections where dav_account_id = $1 and kind = 'addressbook' and enabled order by lower(name)", [a.id]);
     let total = 0;
     const failed: string[] = [];

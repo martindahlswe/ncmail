@@ -11,7 +11,8 @@ import { downloadRaw, withImap } from "../mail.ts";
 import { loadMessage } from "../routes.ts";
 import { discoverCalendars, getObject, getObjectTagged, homeUrl, normalizeBase, putObject, type DavCfg } from "./caldav.ts";
 import { myAnswer, parseIcs, toCalendarObject, type IcsEvent } from "./ics.ts";
-import { parseAuth, senderAuthenticated } from "../phishing.ts";
+import { authInputs, domainOf, senderAuthenticated } from "../phishing.ts";
+import { authOf } from "../authserv.ts";
 import { calendarPartsOf } from "./parts.ts";
 import { creds as davCreds } from "../dav/routes.ts";
 import { setAnswer } from "../dav/events.ts";
@@ -141,7 +142,7 @@ export async function importMessage(link: Link, raw: Buffer, messageId: string |
   const mine = await myEmails(link.accountId);
   const p = await simpleParser(raw);
   const sender = p.from?.value[0]?.address ?? "";
-  const verified = senderAuthenticated(parseAuth(p.headers.get("authentication-results"), p.headers.get("received-spf")), sender.split("@")[1] ?? "");
+  const verified = senderAuthenticated(await authOf(link.accountId, authInputs(p as any)), domainOf(sender));
   const out: ImportResult[] = [];
   for (const t of calendarPartsOf(p)) out.push(await importIcs(link, t, mine, messageId, force, sender, verified));
   return out;
