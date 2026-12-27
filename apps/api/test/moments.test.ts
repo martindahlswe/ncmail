@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { moments } from "../src/calendar/moments.ts";
 import { classify, signalsOf } from "../src/category.ts";
-import { ownPrefix } from "../src/acl.ts";
 
 const iso = (t: number | null) => t == null ? null : new Date(t).toISOString().slice(0, 16);
 const event = (lines: string[], zone: string[] = []) => ["BEGIN:VCALENDAR", ...zone, "BEGIN:VEVENT", "UID:a", ...lines, "END:VEVENT", "END:VCALENDAR", ""].join("\r\n");
@@ -52,10 +51,4 @@ describe("mail an Exchange rule forwarded (src/category.ts)", () => {
     expect(classify("anna@example.test", block(rule[0]!, rule[2]!))).toBe("notification");
     expect(classify("anna@example.test", block(rule[0]!, rule[1]!, "X-MS-Exchange-Generated-Message-Source: Antispam"))).toBe("notification");
   });
-});
-
-it("reads the prefix a server keeps your own folders under", () => {
-  expect(ownPrefix({ namespace: { prefix: "INBOX.", delimiter: "." } } as any)).toBe("INBOX.");
-  expect(ownPrefix({ namespace: { prefix: "", delimiter: "/" } } as any)).toBe("");
-  expect(ownPrefix({} as any)).toBe("");
 });

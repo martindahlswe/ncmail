@@ -101,7 +101,7 @@ const found = new Map<string, { at: number; value: Discovery | null }>();
 
 export async function presetRoutes(app: FastifyInstance) {
   // The servers for the domain of an address someone is adding, when no listed server applies (the same lookup as the admin
-  // page: the domain's autoconfig file, its DNS records, Thunderbird's list). Not offered when people are locked to the list.
+  // page, and Microsoft's autodiscover, which is asked about the address: see discover.ts). Not offered when people are locked to the list.
   app.get<{ Querystring: { email?: string } }>("/api/mail-presets/lookup", async (req, reply) => {
     if (!safePresets().allowCustom) return reply.code(403).send({ error: "Your administrator only allows the mail servers set up for this service." });
     const email = String(req.query.email ?? "").trim().toLowerCase();
@@ -109,14 +109,19 @@ export async function presetRoutes(app: FastifyInstance) {
     if (!domain) return reply.code(400).send({ error: "Enter your email address first." });
     const now = Date.now();
     const recent = (lookups.get(req.owner) ?? []).filter((t) => now - t < LOOKUP_WINDOW_MS);
-    const hit = found.get(domain);
-    if (!hit || now - hit.at > CACHE_MS) {
+    // what a domain publishes is the same for everyone; an autodiscover answer is about one address (it even has the person's
+    // name in it), so that, and having found nothing, is only kept for that person and address
+    const mineOnly = JSON.stringify([req.owner, email]);
+    const fresh = [domain, mineOnly].map((k) => found.get(k)).find((h) => h && now - h.at <= CACHE_MS);
+    let value = fresh?.value ?? null;
+    if (!fresh) {
       if (recent.length >= LOOKUPS_PER_USER) return reply.code(429).send({ error: "Too many lookups. Try again in a few minutes, or enter the servers yourself." });
       lookups.set(req.owner, [...recent, now]);
-      found.set(domain, { at: now, value: await discover(domain) });
+      value = await discover(domain, email);
+      found.set(value && !value.source.startsWith("autodiscover") ? domain : mineOnly, { at: now, value });
       if (found.size > 5000) found.delete(found.keys().next().value!);
     }
-    return { domain, found: found.get(domain)!.value };
+    return { domain, found: value };
   });
 
   app.get("/api/mail-presets", async (req) => {

@@ -3,8 +3,9 @@ import { z } from "zod";
 import { pool } from "./db.ts";
 import { loadAccount } from "./accounts.ts";
 import { smtpTransport, withImap } from "./mail.ts";
+import { inKeptFolder, storeFlags } from "./uids.ts";
 import { resolveIdentity } from "./identities.ts";
-import { loadMessage } from "./routes.ts";
+import { keptFolder, loadMessage } from "./routes.ts";
 import { headersOf } from "./unsubscribe.ts";
 import { buildMdn, MDN_SENT, receiptOffer } from "./mdn.ts";
 import { readReceiptsPref } from "./prefs.ts";
@@ -46,8 +47,7 @@ export async function receiptRoutes(app: FastifyInstance) {
     }
 
     await withImap(cfg.imap, async (c) => {
-      const lock = await c.getMailboxLock(m.folder_path);
-      try { await c.messageFlagsAdd(String(m.uid), [MDN_SENT], { uid: true }); } finally { lock.release(); }
+      await inKeptFolder(c, keptFolder(m), [m.uid], () => storeFlags(c, String(m.uid), "add", [MDN_SENT]));
     }).catch((e) => req.log.warn(e, "could not mark the receipt as answered")); // the server may not keep keywords
     await pool.query("update messages set flags = array_append(flags, $2) where id = $1 and not ($2 = any(flags))", [m.id, MDN_SENT]);
     return { ok: true, sent: send };

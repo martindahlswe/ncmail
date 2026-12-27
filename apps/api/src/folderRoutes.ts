@@ -4,7 +4,7 @@ import type { ImapFlow } from "imapflow";
 import { z } from "zod";
 import { pool, retryOnDeadlock } from "./db.ts";
 import { loadAccount } from "./accounts.ts";
-import { withImap } from "./mail.ts";
+import { personalNamespace, withImap } from "./mail.ts";
 import { syncFolderListNow as syncFolderList, withAccountLock } from "./sync.ts";
 import { publish } from "./events.ts";
 import { filtersUsing, renameInFilters } from "./sieve/routes.ts";
@@ -135,11 +135,11 @@ export async function folderRoutes(app: FastifyInstance) {
     if (parent && !mayCreateIn(parent)) throw httpError(403, "You may not create folders inside this one.");
     const cfg = await loadAccount(accountId, req.owner);
     const path = await withAccountLock(accountId, () => withImap(cfg.imap, async (client) => {
-      const ns = (client as any).namespace as { prefix?: string; delimiter?: string } | undefined;
-      const delim = parent?.delimiter || ns?.delimiter || "/";
+      const ns = personalNamespace(client);
+      const delim = parent?.delimiter || ns.delimiter;
       const name = checkName(b.name, delim);
       // top level means the top of your own folders, which on some servers sits under a prefix such as "INBOX."
-      const path = parent ? `${parent.path}${delim}${name}` : `${ns?.prefix ?? ""}${name}`;
+      const path = parent ? `${parent.path}${delim}${name}` : `${ns.prefix}${name}`;
       const { rows: [dup] } = await pool.query("select 1 from folders where account_id = $1 and lower(path) = lower($2)", [accountId, path]);
       if (dup) throw httpError(409, "A folder with that name already exists there.");
       let r: { created?: boolean } | undefined;
@@ -178,9 +178,9 @@ export async function folderRoutes(app: FastifyInstance) {
       if (now.path !== f.path || (parent && (await loadFolder(parent.id, req.owner)).path !== parent.path)) throw httpError(409, "The folder changed meanwhile. Try again.");
       await assertNoSpecialInside(f, "rename");
       return withImap(cfg.imap, async (client) => {
-      const ns = (client as any).namespace as { prefix?: string } | undefined;
+      const ns = personalNamespace(client);
       const base = !moving ? parentOf(f.path, delim) : parent ? parent.path : null;
-      const to = base == null ? `${moving ? ns?.prefix ?? "" : ""}${name}` : `${base}${parent?.delimiter || delim}${name}`;
+      const to = base == null ? `${moving ? ns.prefix : ""}${name}` : `${base}${parent?.delimiter || delim}${name}`;
       if (to === f.path) return to;
       // a change of case only is the same folder to case-insensitive servers; anything else must be free
       if (to.toLowerCase() !== f.path.toLowerCase()) {

@@ -86,7 +86,7 @@ export async function internalRoutes(app: FastifyInstance) {
   // Check every listed server now, and store the results for the page.
   app.post("/api/internal/mail-servers/check-all", async () => ({ status: await checkAll() }));
 
-  // Find a domain's servers (autoconfig, DNS, Thunderbird's list) and check them.
+  // Find a domain's servers (discover.ts) and check them.
   app.post("/api/internal/mail-servers/discover", async (req) => {
     const { domain } = z.object({ domain: z.string().max(253) }).parse(req.body);
     const found = await discover(domain);
@@ -95,7 +95,11 @@ export async function internalRoutes(app: FastifyInstance) {
     const sieve = found.sieve ?? { host: found.imap.host, port: 4190, security: "starttls" as const };
     // these servers come from the domain's own answers, not from the administrator: the address policy applies to them
     const [imap, smtp, sv] = await Promise.all([check("imap", found.imap, undefined, true), check("smtp", found.smtp, undefined, true), found.sieve ? check("sieve", sieve, undefined, true) : probe("sieve", sieve, 3000, true)]);
-    return { found: { ...found, sieve: sv.ok ? sieve : undefined }, status: { imap, smtp, sieve: sv.ok ? sv : null } };
+    // said in the words of the sources every version of the admin page knows ("From the …", "From …")
+    const right = "check that they are the right ones";
+    const said = found.source === "srv-elsewhere" ? { source: "srv", from: `${found.from}, which name servers outside the domain: ${right}` }
+      : found.source === "guess" ? { source: "ispdb", from: `${found.from} (nothing is published): ${right}` } : {};
+    return { found: { ...found, ...said, sieve: sv.ok ? sieve : undefined }, status: { imap, smtp, sieve: sv.ok ? sv : null } };
   });
 
   // Unread mail in the inboxes (for the badge on Mail's menu entry).

@@ -2,9 +2,11 @@ import net from "node:net";
 import tls from "node:tls";
 
 /** A small ManageSieve (RFC 5804) client: enough to list, read, check, upload and activate scripts. */
-export interface SieveConn { host: string; port: number; security: "none" | "starttls" | "tls"; username: string; password: string }
+export interface SieveConn { host: string; port: number; security: "none" | "starttls" | "tls"; username: string; password: string;
+  /** Why this login must not be used with this server, for the person: no connection is made. */ refused?: string }
 type Token = string;
-interface Response { status: "OK" | "NO" | "BYE"; text: string; lines: Token[][] }
+interface Response { status: "OK" | "NO" | "BYE"; text: string; lines: Token[][];
+  /** The response code ("WARNINGS", "QUOTA/MAXSIZE"…), in capitals; empty without one. */ code: string }
 
 const err = (message: string, statusCode = 502) => Object.assign(new Error(message), { statusCode });
 
@@ -17,7 +19,7 @@ export const MAX_RESPONSE = 2 * 1024 * 1024;
 const IDLE_MS = 20_000;
 const READ_DEADLINE_MS = () => Number(process.env.NCMAIL_SIEVE_DEADLINE_MS) || 60_000;
 
-import { guardedLookup, requireTls } from "../netguard.ts";
+import { guardedLookup, requireLocalForPlain, requireTls } from "../netguard.ts";
 
 export class ManageSieve {
   private sock!: net.Socket | tls.TLSSocket;
@@ -26,9 +28,16 @@ export class ManageSieve {
   private closed: Error | null = null;
   /** The Sieve extensions the server offers ("fileinto", "body"…), from its capabilities (empty when it lists none). */
   extensions: string[] = [];
+  /** The ways to sign in the server offers (null when it doesn't say). */
+  private sasl: string[] | null = null;
   private noteCapabilities(lines: Token[][]) {
-    const l = lines.find((x) => String(x[0] ?? "").toUpperCase() === "SIEVE");
-    if (l) this.extensions = String(l[1] ?? "").split(/\s+/).filter(Boolean).map((x) => x.toLowerCase());
+    const listed = (name: string) => {
+      const l = lines.find((x) => String(x[0] ?? "").toUpperCase() === name);
+      return l ? String(l[1] ?? "").split(/\s+/).filter(Boolean) : null;
+    };
+    const ext = listed("SIEVE");
+    if (ext) this.extensions = ext.map((x) => x.toLowerCase());
+    this.sasl = listed("SASL")?.map((x) => x.toUpperCase()) ?? null;
   }
 
   static async open(c: SieveConn): Promise<ManageSieve> {
@@ -51,6 +60,7 @@ export class ManageSieve {
   }
 
   private async connect(c: SieveConn) {
+    if (c.refused) throw err(c.refused, 400);
     requireTls(c.security, "Sieve service");
     const lookup = await guardedLookup(c.host, "Sieve service", undefined, { kind: "sieve", port: c.port });
     const sock: net.Socket | tls.TLSSocket = await new Promise((resolve, reject) => {
@@ -59,6 +69,7 @@ export class ManageSieve {
       const s = c.security === "tls" ? tls.connect({ host: c.host, port: c.port, servername: c.host, lookup }, () => done(s)) : net.connect({ host: c.host, port: c.port, lookup }, () => done(s));
       s.once("error", (e) => { clearTimeout(t); reject(err(`Could not reach the Sieve server on ${c.host}:${c.port} (${(e as any).code ?? e.message})`)); });
     });
+    if (c.security === "none") try { requireLocalForPlain(sock, "filter (Sieve) server", c.host); } catch (e) { sock.destroy(); throw e; }
     this.attach(sock);
     this.noteCapabilities((await this.read()).lines); // greeting with capabilities
     if (c.security === "starttls") {
@@ -67,10 +78,34 @@ export class ManageSieve {
       const secure = tls.connect({ socket: this.sock as net.Socket, servername: c.host });
       await new Promise<void>((res, rej) => { secure.once("secureConnect", res); secure.once("error", (e) => rej(err(`Could not secure the connection (${e.message})`))); });
       this.buf = Buffer.alloc(0); this.attach(secure);
-      this.noteCapabilities((await this.read()).lines); // capabilities again
+      // what was said before the connection was encrypted no longer counts
+      this.extensions = []; this.sasl = null;
+      this.noteCapabilities((await this.read()).lines);
     }
-    const r = await this.cmd(`AUTHENTICATE "PLAIN" "${Buffer.from(`\u0000${c.username}\u0000${c.password}`).toString("base64")}"`, true);
+    const r = await this.signIn(c.username, c.password);
     if (r.status !== "OK") throw err("The mail server did not accept the login for filters", 400);
+    // a server may offer more (or other) extensions once you're signed in
+    const now = await this.cmd("CAPABILITY", true);
+    if (now.status === "OK") this.noteCapabilities(now.lines);
+  }
+
+  /** PLAIN, or LOGIN for servers that only have that (some gateways). */
+  private async signIn(username: string, password: string): Promise<Response> {
+    const b64 = (s: string) => Buffer.from(s).toString("base64");
+    if (!this.sasl || this.sasl.includes("PLAIN")) return this.cmd(`AUTHENTICATE "PLAIN" "${b64(`\u0000${username}\u0000${password}`)}"`, true);
+    if (!this.sasl.includes("LOGIN")) {
+      const list = this.sasl.join(", ") || "none";
+      throw err(`The Sieve server only takes sign-ins this app doesn't offer (${list}). Ask your mail provider about a password sign-in for filters.`, 400);
+    }
+    // the server asks twice ("Username:", "Password:"); whatever else it asks is not answered
+    const answers = [b64(username), b64(password)];
+    this.sock.write('AUTHENTICATE "LOGIN"\r\n');
+    for (let asked = 0; ; asked++) {
+      const r = await this.read(true);
+      if (r.status !== "ASK") return r as Response;
+      if (asked > 2) throw err("The mail server did not accept the login for filters", 400);
+      this.sock.write(`"${answers[asked] ?? "*"}"\r\n`);
+    }
   }
 
   /** Parse one logical line (with any literals) from the buffer; null if it is not complete yet. */
@@ -105,8 +140,10 @@ export class ManageSieve {
     return null;
   }
 
-  /** Read lines until the final OK / NO / BYE. */
-  private async read(): Promise<Response> {
+  /** Read lines until the final OK / NO / BYE. With `asks`, a line before that is the server's question while signing in ("ASK"). */
+  private async read(): Promise<Response>;
+  private async read(asks: true): Promise<Omit<Response, "status"> & { status: Response["status"] | "ASK" }>;
+  private async read(asks = false): Promise<Omit<Response, "status"> & { status: Response["status"] | "ASK" }> {
     const lines: Token[][] = [];
     const deadline = Date.now() + READ_DEADLINE_MS();
     for (;;) {
@@ -126,8 +163,18 @@ export class ManageSieve {
       }
       this.buf = this.buf.subarray(p.used);
       const first = (p.tokens[0] ?? "").toUpperCase();
-      if (first === "OK" || first === "NO" || first === "BYE") return { status: first, text: p.tokens.slice(1).filter((t) => !t.startsWith("(")).join(" "), lines };
+      if (first === "OK" || first === "NO" || first === "BYE") {
+        const rest = p.tokens.slice(1);
+        let code = "";
+        if (rest[0]?.startsWith("(")) { // (CODE) or (CODE "words"), before the text
+          code = rest[0].slice(1).replace(/\)$/, "").toUpperCase();
+          const end = rest.findIndex((t) => t.endsWith(")"));
+          rest.splice(0, end < 0 ? 1 : end + 1);
+        }
+        return { status: first, text: rest.join(" "), code, lines };
+      }
       lines.push(p.tokens);
+      if (asks) return { status: "ASK", text: "", code: "", lines };
     }
   }
 
@@ -149,13 +196,20 @@ export class ManageSieve {
     return r.lines[0]?.[0] ?? "";
   }
   private lit(s: string) { return `{${Buffer.byteLength(s)}+}\r\n${s}`; }
-  /** The server's own syntax check; throws its message (line and column) when the script is wrong. */
-  async check(script: string) { await this.cmd(`CHECKSCRIPT ${this.lit(script)}`); }
-  async put(name: string, script: string) { await this.cmd(`PUTSCRIPT "${name}" ${this.lit(script)}`); }
+  /** The server's own syntax check; throws its message (line and column) when the script is wrong. A script that is right but may not do what it seems gets the server's warnings (RFC 5804), else null. */
+  async check(script: string) { return warnings(await this.cmd(`CHECKSCRIPT ${this.lit(script)}`)); }
+  /** Saves a script; returns the server's warnings about it, as check() does. */
+  async put(name: string, script: string) { return warnings(await this.cmd(`PUTSCRIPT "${name}" ${this.lit(script)}`)); }
   /** Make a script the active one; "" switches filtering off. */
   async setActive(name: string) { await this.cmd(`SETACTIVE "${name}"`); }
   async delete(name: string) { await this.cmd(`DELETESCRIPT "${name}"`); }
   async close() { try { this.sock.write("LOGOUT\r\n"); } catch { /* already closed */ } this.sock.destroy(); }
+}
+
+/** The words may come with line breaks (Dovecot's do). */
+function warnings(r: Response): string | null {
+  if (r.code !== "WARNINGS") return null;
+  return r.text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).join(" ") || "The server has warnings about the filters.";
 }
 
 export async function withSieve<T>(c: SieveConn, fn: (s: ManageSieve) => Promise<T>): Promise<T> {

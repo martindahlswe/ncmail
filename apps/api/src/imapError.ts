@@ -39,11 +39,28 @@ export function serverText(e: any): string {
     .replace(/\s+/g, " ").trim().slice(0, 200);
 }
 
+/** The machine-readable reason: imapflow's, or the one in front of the server's words. */
+const codeOf = (e: any) => String(e?.serverResponseCode || /^(?:\S+ (?:NO|BAD) )?\[([A-Z-]+)[ \]]/.exec(String(e?.responseText ?? (typeof e?.response === "string" ? e.response : "")))?.[1] || "").toUpperCase();
+
+/**
+ * A refused sign-in. Without a reason it says to check the password; a reason the server gave (the password expired, the mailbox
+ * is unavailable, ask the administrator) is said instead. An ALERT's words are meant for the person ("An app password is
+ * required", RFC 9051 section 7.1), so they are shown as they are.
+ */
+function loginRefused(code: string, text: string): string {
+  if (code === "ALERT" && text) return `The mail server did not accept the sign-in. It said: ${text}`;
+  const reason = code !== "AUTHENTICATIONFAILED" && PLAIN[code];
+  if (!reason) return PLAIN.AUTHENTICATIONFAILED!;
+  return text ? `${reason} (The mail server said: ${text})` : reason;
+}
+
 /** The reason in plain words; `what` names the action for a refusal with no known reason ("open this folder"). */
 export function describeImapError(e: any, what = "do this"): string {
+  // the server said goodbye instead of a greeting ("Too many connections from your address")
+  if (e?.reason && /^ClosedAfterConnect/.test(String(e?.code ?? ""))) return `The mail server closed the connection. It said: ${serverText({ responseText: e.reason })}`;
   if (isConnectionLost(e)) return "The connection to the mail server was lost. It is tried again automatically.";
-  const code = String(e?.serverResponseCode ?? "").toUpperCase();
-  if (e?.authenticationFailed) return PLAIN.AUTHENTICATIONFAILED!;
+  const code = codeOf(e);
+  if (e?.authenticationFailed) return loginRefused(code, serverText(e));
   const text = serverText(e);
   const plain = PLAIN[code];
   if (plain) {

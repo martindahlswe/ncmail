@@ -244,13 +244,15 @@ Nextcloud. Remaining trust: whoever controls the Nextcloud app's key (or its adm
   certificate is verified as for accounts. When a server does not answer, at most the usual ports on the same host are tried.
 - Looking up a domain fetches its autoconfig files over HTTPS through the same address policy as other outgoing connections
   (`NCMAIL_PRIVATE_HOSTS`, no redirects, 6 second limit). It also reads DNS SRV records and, unless `NCMAIL_ISPDB=0`, asks Thunderbird's public list
-  of providers, which receives only the domain. Found host names, from autoconfig and SRV alike, must be plain host names with a dot and not IP
+  of providers, which receives only the domain (or that of the provider its mail goes to). Unencrypted servers are never offered. Found host names, from autoconfig and SRV alike, must be plain host names with a dot and not IP
   addresses, and the servers found are probed through the address policy too (the domain's owner chose them, not the administrator).
 - Background checks of the listed servers (`NCMAIL_SERVER_CHECK_HOURS`) only connect and read the greeting. No credentials are ever sent.
 - People adding their own account can look up their domain's servers the same way (`GET /api/mail-presets/lookup`, signed in). It
-  fetches only the domain's autoconfig files through the address policy, reads DNS SRV records, and asks Thunderbird's list unless
-  `NCMAIL_ISPDB=0`; it probes nothing. It is refused when people are limited to the listed servers, limited to 20 lookups per person in
-  ten minutes, and answers are kept for an hour per domain.
+  also asks Microsoft's autodiscover, which is sent the address (over HTTPS; the plain-http step sends nothing and is followed only to an
+  HTTPS address on a public host name). Everything goes through the address policy, and no password is ever sent. When nothing is published, the
+  usual mail server names of the domain are connected to and their greeting read. Servers that only an unprotected answer put outside the domain are
+  shown to be checked, not taken silently. It is refused when people are limited to the listed servers, limited to 20 lookups per person in
+  ten minutes, and answers are kept for an hour per domain (autodiscover's per person and address).
 
 ### Managing folders
 

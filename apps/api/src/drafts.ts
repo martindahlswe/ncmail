@@ -11,6 +11,7 @@ import { MAX_HTML } from "./inlineImages.ts";
 import { loadMessage } from "./routes.ts";
 import { parseSource, sanitizeEmailHtml } from "./content.ts";
 import { syncFolder } from "./sync.ts";
+import { deleteUids, inKeptFolder, validityOf } from "./uids.ts";
 import { ownerOf } from "./auth.ts";
 import { attachmentInput, MAX_ATTACHMENTS, publicUpload, stageBuffer } from "./uploads.ts";
 import { encryptDraft, openDraft } from "./secure/protect.ts";
@@ -18,17 +19,30 @@ import { encryptDraft, openDraft } from "./secure/protect.ts";
 const httpError = (statusCode: number, message: string) => Object.assign(new Error(message), { statusCode });
 
 async function draftsFolder(accountId: string) {
-  const { rows: [f] } = await pool.query("select id, path from folders where account_id = $1 and special_use = '\\Drafts'", [accountId]);
+  const { rows: [f] } = await pool.query("select id, path, uidvalidity from folders where account_id = $1 and special_use = '\\Drafts'", [accountId]);
   if (!f) throw httpError(400, "This account has no Drafts folder on the server");
-  return f as { id: string; path: string };
+  return f as { id: string; path: string; uidvalidity: string | null };
 }
 
-export async function deleteDraft(accountId: string, uid: number) {
+/**
+ * The composer names a draft by its UID only. Which numbering of the Drafts folder that UID was from is kept here (and with a
+ * message waiting to be sent, in the outbox), so a draft is not replaced or deleted by a number that means another one now.
+ * After a restart it is not known, and the folder's numbering as mirrored counts.
+ */
+const numbering = new Map<string, string>();
+const noteDraft = (accountId: string, uid: unknown, validity: string | null) => {
+  if (!uid || !validity) return;
+  if (numbering.size > 5000) numbering.clear();
+  numbering.set(`${accountId}:${uid}`, validity);
+};
+export const draftNumbering = async (accountId: string, uid: number): Promise<string | null> =>
+  numbering.get(`${accountId}:${uid}`) ?? (await draftsFolder(accountId)).uidvalidity;
+
+export async function deleteDraft(accountId: string, uid: number, uidvalidity?: string | null) {
   const f = await draftsFolder(accountId);
   const cfg = await loadAccount(accountId);
   await withImap(cfg.imap, async (c) => {
-    const lock = await c.getMailboxLock(f.path);
-    try { await c.messageDelete(String(uid), { uid: true }); } finally { lock.release(); }
+    await inKeptFolder(c, { ...f, uidvalidity: uidvalidity ?? await draftNumbering(accountId, uid) }, [uid], () => deleteUids(c, String(uid)));
   });
   await pool.query("delete from messages where folder_id = $1 and uid = $2", [f.id, uid]);
   syncFolder(f.id).catch(() => {});
@@ -77,11 +91,13 @@ export async function draftRoutes(app: FastifyInstance) {
           const found = (await c.search({ header: { "message-id": messageId } }, { uid: true })) || [];
           newUid = found[found.length - 1] ?? null;
         }
-        if (input.replacesUid) await c.messageDelete(String(input.replacesUid), { uid: true });
+        noteDraft(cfg.id, newUid, validityOf((c.mailbox as any)?.uidValidity));
         return newUid;
       } finally { lock.release(); }
     });
-    if (input.replacesUid) await pool.query("delete from messages where folder_id = $1 and uid = $2", [folder.id, input.replacesUid]);
+    // the new version is saved: when the old one can't be removed (refused, or its number may mean another draft now), it
+    // stays in Drafts as well, which loses nothing
+    if (input.replacesUid) await deleteDraft(cfg.id, input.replacesUid).catch((e) => req.log.warn({ err: e?.message }, "could not remove the previous version of a draft"));
     // The server told us neither the new UID (no UIDPLUS) nor found it by its Message-ID: bring Drafts in and find it there.
     // Without it, the next save could not replace this copy and sending could not remove it, so drafts piled up.
     if (!uid) {
@@ -109,6 +125,7 @@ export async function draftRoutes(app: FastifyInstance) {
         return await downloadRaw(c, m.uid);
       } finally { lock.release(); }
     });
+    noteDraft(m.account_id, m.uid, validityOf(m.folder_uidvalidity));
     const owner = await ownerOf(m.account_id);
     const opened = await openDraft(owner, source);
     const { parsed: p } = await parseSource(opened.raw);

@@ -2,11 +2,13 @@ import type { ServerConfig } from "@ncmail/shared";
 import { pool } from "./db.ts";
 import { decrypt } from "./crypto.ts";
 
+export type ImapConfig = ServerConfig & { accountId?: string };
 export interface AccountConfig {
   id: string;
   name: string;
   email: string;
-  imap: ServerConfig;
+  /** `accountId`: which account the connection is for (notices from its server, pauses). */
+  imap: ImapConfig;
   smtp: ServerConfig;
 }
 
@@ -21,7 +23,7 @@ export async function loadAccount(id: string, owner?: string): Promise<AccountCo
     id: r.id,
     name: r.name,
     email: r.email,
-    imap: { host: r.imap_host, port: r.imap_port, security: r.imap_security, username: r.imap_username, password: decrypt(r.imap_password_enc) },
+    imap: { host: r.imap_host, port: r.imap_port, security: r.imap_security, username: r.imap_username, password: decrypt(r.imap_password_enc), accountId: r.id },
     smtp: { host: r.smtp_host, port: r.smtp_port, security: r.smtp_security, username: r.smtp_username, password: decrypt(r.smtp_password_enc) },
   };
 }

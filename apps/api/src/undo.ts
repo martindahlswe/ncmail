@@ -2,6 +2,7 @@ import type { FastifyInstance } from "fastify";
 import { randomUUID } from "node:crypto";
 import { loadAccount } from "./accounts.ts";
 import { withImap } from "./mail.ts";
+import { inKeptFolder, moveUids, Renumbered } from "./uids.ts";
 import { syncFolder } from "./sync.ts";
 import { ownerOf } from "./auth.ts";
 import { pool } from "./db.ts";
@@ -11,7 +12,7 @@ import { pool } from "./db.ts";
  * (from the COPYUID response), so "undo" is just moving exactly those messages back. Entries expire after 5 minutes.
  */
 
-export interface UndoEntry { srcFolderId: string; srcPath: string; destFolderId: string; destPath: string; destUids: number[]; unflag?: string[]; unsnooze?: boolean }
+export interface UndoEntry { srcFolderId: string; srcPath: string; destFolderId: string; destPath: string; destUids: number[]; destUidvalidity?: string | null; unflag?: string[]; unsnooze?: boolean }
 interface Pending { accountId: string; entries: UndoEntry[]; created: number }
 const pending = new Map<string, Pending>();
 const TTL_MS = 5 * 60_000;
@@ -33,18 +34,25 @@ export async function undoRoutes(app: FastifyInstance) {
     pending.delete(req.params.token);
     const cfg = await loadAccount(p.accountId);
     let restored = 0;
-    await withImap(cfg.imap, async (c) => {
-      for (const e of p.entries) {
-        const lock = await c.getMailboxLock(e.destPath);
-        try {
-          const uids = e.destUids.join(",");
-          if (e.unflag?.length) await c.messageFlagsRemove(uids, e.unflag, { uid: true });
-          await c.messageMove(uids, e.srcPath, { uid: true });
-          if (e.unsnooze) await pool.query("delete from snoozes where account_id = $1 and dest_uid = any($2::bigint[])", [p.accountId, e.destUids]);
-          restored += e.destUids.length;
-        } finally { lock.release(); }
-      }
-    });
+    const left = [...p.entries];
+    try {
+      await withImap(cfg.imap, async (c) => {
+        for (const e of p.entries) {
+          await inKeptFolder(c, { id: e.destFolderId, path: e.destPath, uidvalidity: e.destUidvalidity ?? null }, e.destUids, async () => {
+            const uids = e.destUids.join(",");
+            if (e.unflag?.length) await c.messageFlagsRemove(uids, e.unflag, { uid: true });
+            await moveUids(c, uids, e.srcPath);
+            if (e.unsnooze) await pool.query("delete from snoozes where account_id = $1 and dest_folder_id = $3 and dest_uid = any($2::bigint[])", [p.accountId, e.destUids, e.destFolderId]);
+            restored += e.destUids.length;
+          });
+          left.shift();
+        }
+      });
+    } catch (err) {
+      // refused, or the server was out of reach: what was not brought back can be tried again
+      if (!(err instanceof Renumbered)) pending.set(req.params.token, { ...p, entries: left });
+      throw err;
+    }
     for (const e of p.entries) { syncFolder(e.srcFolderId).catch(() => {}); syncFolder(e.destFolderId).catch(() => {}); }
     return { restored };
   });

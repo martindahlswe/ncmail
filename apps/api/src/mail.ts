@@ -5,14 +5,17 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { ImapFlow } from "imapflow";
 import nodemailer from "nodemailer";
 import type { ServerConfig, TestResult } from "@ncmail/shared";
-import { guardedLookup, guardHost, requireTls } from "./netguard.ts";
+import { hasCapability } from "imapflow/lib/tools";
+import { guardedLookup, guardHost, pinnedLookup, requireLocalForPlain, requireTls } from "./netguard.ts";
+import { noteAlert } from "./alerts.ts";
+import type { ImapConfig } from "./accounts.ts";
 import { SERVICE_VERSION } from "./compat.ts";
 
 /**
  * An IMAP client for a server that passed the address check. `lookup` (from guardedLookup) makes the socket connect only to the
  * checked addresses; ImapFlow hands its `tls` options to net/tls.connect, and keeps the host name for SNI and certificate checks.
  */
-export function imapClient(c: ServerConfig, lookup: LookupFunction | undefined, extra: Record<string, unknown> = {}) {
+export function imapClient(c: ImapConfig, lookup: LookupFunction | undefined, extra: Record<string, unknown> = {}) {
   const client = new ImapFlow({
     host: c.host,
     ...(lookup ? { tls: { lookup } } : {}),
@@ -28,8 +31,87 @@ export function imapClient(c: ServerConfig, lookup: LookupFunction | undefined, 
     clientInfo: { name: "NCMail", version: SERVICE_VERSION, vendor: false, "support-url": "https://github.com/martindahlswe/ncmail/issues" },
     ...extra,
   });
-  watchDrops(client, loginKey(c));
+  guardSignIn(client, c);
+  ownFoldersOnly(client);
+  rememberRefusals(client);
+  expungeOnlyThese(client);
+  client.on("alert", (a: { message?: string }) => { if (c.accountId && a?.message) noteAlert(c.accountId, a.message); });
+  watchDrops(client, loginKey(c), c.accountId);
   return client;
+}
+
+/**
+ * When a password may be sent at all. imapflow looks at LOGINDISABLED only for the LOGIN command; a server that says it wants no
+ * password here (RFC 9051 section 6.2.3) gets none by any other command either. Security "None" sends one only on the local
+ * network, judged by the address this connection has; STARTTLS and SSL/TLS send none unless the connection really is encrypted.
+ */
+function guardSignIn(client: ImapFlow, c: ServerConfig) {
+  const conn = client as any;
+  const authenticate = conn.authenticate.bind(client);
+  conn.authenticate = async () => {
+    if (conn.state === conn.states.NOT_AUTHENTICATED) {
+      const refuse = (message: string) => Object.assign(new Error(message), { statusCode: 400 });
+      if (!conn.secureConnection) {
+        if (c.security !== "none") throw refuse("The connection to the mail server could not be encrypted, so the password was not sent.");
+        requireLocalForPlain(conn.socket, "mail server", c.host);
+      }
+      if (client.capabilities.has("LOGINDISABLED")) throw refuse(conn.secureConnection
+        ? "The mail server does not accept sign-ins with a user name and password. Ask your mail provider about another way to sign in."
+        : "The mail server doesn't accept a password on an unencrypted connection. Choose SSL/TLS or STARTTLS for it under Security.");
+    }
+    return authenticate();
+  };
+}
+
+/**
+ * On servers whose own folders sit under a prefix ("INBOX."), imapflow puts that prefix before every path that lacks it, also
+ * before other people's folders ("shared.anna" would become "INBOX.shared.anna"), and lists only what is under it. Paths here
+ * are always whole, as the server lists them, so the prefix is taken out of imapflow's hands and kept aside for making folders.
+ */
+const personalNs = new WeakMap<ImapFlow, { prefix: string; delimiter: string }>();
+function ownFoldersOnly(client: ImapFlow) {
+  const connect = client.connect.bind(client);
+  client.connect = async () => {
+    await connect();
+    const conn = client as any, ns = conn.namespace as { prefix?: string; delimiter?: string } | undefined;
+    personalNs.set(client, { prefix: ns?.prefix ?? "", delimiter: ns?.delimiter || "/" });
+    if (ns?.prefix) conn.namespace = { ...ns, prefix: "" };
+  };
+}
+/** Where the person's own folders are made: what goes before the name ("INBOX." or nothing), and the separator. */
+export const personalNamespace = (client: ImapFlow) => personalNs.get(client) ?? { prefix: "", delimiter: "/" };
+
+/**
+ * imapflow answers a refused MOVE, COPY, STORE or EXPUNGE with false and keeps the reason to itself. The reason is noted here,
+ * so what a person is told can name it (uids.ts).
+ */
+const refusals = new WeakMap<ImapFlow, unknown>();
+function rememberRefusals(client: ImapFlow) {
+  const conn = client as any, exec = conn.exec.bind(client);
+  conn.exec = async (...args: unknown[]) => { try { return await exec(...args); } catch (e) { refusals.set(client, e); throw e; } };
+}
+export const forgetRefusal = (client: ImapFlow) => { refusals.delete(client); };
+export const lastRefusal = (client: ImapFlow) => refusals.get(client);
+
+/** Whether `uid` is in an IMAP sequence set such as "4,7:9,20:*". */
+export const inUidSet = (uid: number, set: string) => set.split(",").some((part) => {
+  const ends = part.split(":").map((x) => (x === "*" ? Infinity : Number(x)));
+  return uid >= Math.min(...ends) && uid <= Math.max(...ends);
+});
+/**
+ * Without UIDPLUS there is only EXPUNGE, which removes every message marked \Deleted, also those another mail app marked. When
+ * there are such messages, these ones are only marked as well (and go at that app's next clean-up); otherwise they are
+ * expunged. imapflow's own way of moving on servers without MOVE goes through here too.
+ */
+function expungeOnlyThese(client: ImapFlow) {
+  const messageDelete = client.messageDelete.bind(client);
+  client.messageDelete = async (range, options) => {
+    if (!options?.uid || typeof range !== "string" || hasCapability(client as any, "UIDPLUS")) return messageDelete(range, options);
+    const marked = await client.search({ deleted: true }, { uid: true });
+    if (!marked) return false;
+    if (!marked.some((u) => !inUidSet(u, range))) return messageDelete(range, options);
+    return client.messageFlagsAdd(range, ["\\Deleted"], options);
+  };
 }
 
 /**
@@ -47,10 +129,15 @@ const DROP_BASE_MS = () => Number(process.env.NCMAIL_RECONNECT_BACKOFF_MS) || 10
 const DROP_MAX_MS = 10 * 60_000;
 const drops = new Map<string, { streak: number; last: number }>();
 const loginKey = (c: ServerConfig) => `${c.host.toLowerCase()}:${c.port}:${c.username.toLowerCase()}`;
-function watchDrops(client: ImapFlow, key: string) {
+/** `account`: the account this sign-in belongs to; not set for settings someone is trying out (a typo there must not hold up the account). */
+function watchDrops(client: ImapFlow, key: string, account?: string) {
   let opened = 0;
   const connect = client.connect.bind(client);
-  client.connect = async () => { await connect(); opened = Date.now(); };
+  client.connect = async () => {
+    try { await connect(); } catch (e) { if (account) noteTurnedAway(key, e, account); throw e; }
+    turnedAway.delete(key);
+    opened = Date.now();
+  };
   client.once("close", () => {
     const now = Date.now();
     if (!opened || client.closedByClient || now - opened > SHORT_LIVED_MS) return;
@@ -58,8 +145,41 @@ function watchDrops(client: ImapFlow, key: string) {
     drops.set(key, { streak: d && now - d.last < DROP_RESET_MS ? d.streak + 1 : 1, last: now });
   });
 }
+
+/**
+ * A server that says it is busy or has too many connections, or that refuses the sign-in, is left alone for a while: trying
+ * again every minute keeps it busy, and may get the account or this service's address locked out. 5 minutes, then twice as long
+ * each time, at most 15. A sign-in refused once without such a reason may be a hiccup: the pause starts at the second in a row.
+ * As above, only what reconnects on its own waits, and the first connection that works ends the pause.
+ */
+const BUSY_PAUSE_MS = () => Number(process.env.NCMAIL_BUSY_PAUSE_MS) || 5 * 60_000;
+const turnedAway = new Map<string, { times: number; until: number }>();
+const BUSY_WORDS = ["unavailable", "too many", "maximum number of connections", "connection limit", "try again later", "server busy", "overquota"];
+/** Whether an error says the server is busy or turns connections away. */
+export function serverBusy(e: any): boolean {
+  const said = [e?.serverResponseCode, e?.responseText, typeof e?.response === "string" ? e.response : "", e?.reason, e?.message].join(" ").toLowerCase();
+  return BUSY_WORDS.some((w) => said.includes(w));
+}
+let onBusy: (accountId: string) => void = () => {};
+/** Told when an account's server says it is busy, to give back the connections it can do without (idle.ts). */
+export const whenBusy = (fn: (accountId: string) => void) => { onBusy = fn; };
+function noteTurnedAway(key: string, e: any, account: string) {
+  const busy = serverBusy(e);
+  if (busy) onBusy(account);
+  if (!busy && !e?.authenticationFailed) return;
+  const times = (turnedAway.get(key)?.times ?? 0) + 1;
+  const steps = busy ? times - 1 : times - 2;
+  turnedAway.set(key, { times, until: steps < 0 ? 0 : Date.now() + Math.min(BUSY_PAUSE_MS() * 2 ** steps, BUSY_PAUSE_MS() * 3) });
+}
+/** The account's settings changed: what the server said to the old ones no longer counts. */
+export const forgetPauses = (c: ServerConfig) => { turnedAway.delete(loginKey(c)); drops.delete(loginKey(c)); };
+
 /** How long to wait before opening another connection for this login, in milliseconds (0: now). */
 export function reconnectDelay(c: ServerConfig): number {
+  const pause = Math.max(0, (turnedAway.get(loginKey(c))?.until ?? 0) - Date.now());
+  return Math.max(pause, dropDelay(c));
+}
+function dropDelay(c: ServerConfig): number {
   const key = loginKey(c), d = drops.get(key);
   if (!d) return 0;
   if (Date.now() - d.last >= DROP_RESET_MS) { drops.delete(key); return 0; }
@@ -74,6 +194,18 @@ export function reconnectDelay(c: ServerConfig): number {
 export async function smtpTransport(c: ServerConfig, what = "outgoing mail server") {
   const addrs = await guardHost(c.host, what, undefined, { kind: "smtp", port: c.port });
   return nodemailer.createTransport({
+    // unencrypted: connected here, so the address it really has can be judged before the password goes over it
+    ...(c.security === "none" ? { getSocket: (_o: unknown, cb: (err: Error | null, opts?: { connection: net.Socket }) => void) => {
+      const sock = net.connect({ host: c.host.replace(/^\[|\]$/g, ""), port: c.port, lookup: pinnedLookup(addrs) });
+      const t = setTimeout(() => sock.destroy(Object.assign(new Error("Connection timeout"), { code: "ETIMEDOUT" })), 10_000);
+      const failed = (e: Error) => { clearTimeout(t); cb(e); };
+      sock.once("error", failed);
+      sock.once("connect", () => {
+        clearTimeout(t); sock.off("error", failed);
+        try { requireLocalForPlain(sock, what, c.host); } catch (e) { sock.destroy(); return cb(e as Error); }
+        cb(null, { connection: sock });
+      });
+    } } : {}),
     host: addrs?.[0]?.address ?? c.host,
     ...(addrs && !net.isIP(c.host.replace(/^\[|\]$/g, "")) ? { servername: c.host } : {}),
     port: c.port,
@@ -89,7 +221,8 @@ export async function smtpTransport(c: ServerConfig, what = "outgoing mail serve
 
 const msg = (e: unknown) => {
   if (isImapRefusal(e)) return describeImapError(e, "sign in");
-  const x = e as { responseText?: string; message?: string };
+  const x = e as { responseText?: string; message?: string; reason?: string };
+  if (x?.reason) return describeImapError(e);
   return x?.responseText || x?.message || String(e);
 };
 
