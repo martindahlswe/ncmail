@@ -4,6 +4,7 @@ import { pool } from "./db.ts";
 import { loadAccount } from "./accounts.ts";
 import { downloadRaw, withImap } from "./mail.ts";
 import { HEADERS_VERSION, parseSource } from "./content.ts";
+import { authOf } from "./authserv.ts";
 import { guardUrl, httpRequest, type PlainResponse } from "./netguard.ts";
 import { resolveIdentity } from "./identities.ts";
 import { sendMail } from "./send.ts";
@@ -31,7 +32,7 @@ export async function unsubscribeRoutes(app: FastifyInstance) {
     const m = await loadMessage(req.params.id, req.owner);
     const h = await headersOf(m);
     const u: Unsubscribe | null = h.unsubscribe ?? null;
-    const offer = unsubscribeOffer(u, h.auth, m.folder_special, m.from_addr ?? "");
+    const offer = unsubscribeOffer(u, await authOf(m.account_id, h), m.folder_special, m.from_addr ?? "");
     if (!offer) throw httpError(400, "This message offers no way to unsubscribe.");
 
     if (offer.method === "one-click") {

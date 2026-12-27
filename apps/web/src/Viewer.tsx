@@ -62,7 +62,7 @@ export function AttachmentPreview({ messageId, items, start, onClose, extra }: {
   return (
     <FloatWindow kind="viewer" width="min(1100px, 100%)" onBackdrop={onClose} layerClassName="float-over" className="preview" label={`Preview ${a.filename}`}>
         <div className="preview-bar">
-          <b className="att-name" style={{ flex: 1 }}>{a.filename}</b><span className="hint">{fmtSize(a.size)}{items.length > 1 ? ` · ${i + 1} of ${items.length}` : ""}</span>
+          <b className="att-name" style={{ flex: 1 }}><bdi>{a.filename}</bdi></b><span className="hint">{fmtSize(a.size)}{items.length > 1 ? ` · ${i + 1} of ${items.length}` : ""}</span>
           {items.length > 1 && <><button className="btn icon sm ghost" aria-label="Previous" disabled={i === 0} onClick={() => setI(i - 1)}><Icon name="chevronLeft" /></button><button className="btn icon sm ghost" aria-label="Next" disabled={i === items.length - 1} onClick={() => setI(i + 1)}><Icon name="chevronRight" /></button></>}
           {extra?.(a)}
           <a className="btn sm" href={url}><Icon name="download" size={14} /> Download</a>

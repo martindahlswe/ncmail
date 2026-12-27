@@ -21,7 +21,7 @@ import type { SieveConfig } from "./sieve/script.ts";
  *    by the sync otherwise). Every decision can be undone.
  *
  * A sender is known when you wrote to them (they are in a Sent folder's To or Cc: `contacts.to_count`), they are in one of
- * your address books, you starred or answered mail from them, they are you, or you said Yes. Decisions are by address, the
+ * your own address books (not one someone shares with you, even when you may change it), you starred or answered mail from them, they are you, or you said Yes. Decisions are by address, the
  * same for every account. No is refused for a sender known by what you did (or a VIP), and a No is forgotten when its
  * sender becomes one (forgiveKnown). A VIP's mail is always Important. Your own mail, and replies in a conversation you took
  * part in, are always from a person: settled when the mail is stored (settle). Mail mirrored before kinds were kept has
@@ -53,7 +53,7 @@ export const knownByYouSql = (a: string, o: string) => `(${a} in (select c.email
   or ${a} in (select lower(i.email) from identities i join accounts ia on ia.id = i.account_id where ia.owner = ${o} union all select lower(email) from accounts where owner = ${o})
   or ${a} in (select lower(e) from nc_contacts nc cross join unnest(nc.emails) e where nc.owner = ${o})
   or ${a} in (select lower(e) from dav_contacts dc join dav_collections col on col.id = dc.collection_id join dav_accounts da on da.id = col.dav_account_id
-              cross join unnest(dc.emails) e where da.owner = ${o} and col.enabled and not col.read_only)
+              cross join unnest(dc.emails) e where da.owner = ${o} and col.enabled and not col.read_only and not coalesce(col.shared, false))
   or ${a} in (select lower(km.from_addr) from messages km join folders kf on kf.id = km.folder_id join accounts ka on ka.id = kf.account_id
               where ka.owner = ${o} and kf.namespace = 'personal' and ('\\Flagged' = any(km.flags) or '\\Answered' = any(km.flags))))`;
 const vipSql = (a: string, o: string) => `(${a} in (select address from vips where owner = ${o}))`;

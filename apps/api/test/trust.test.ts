@@ -15,10 +15,11 @@ const warningsFor = async (subject: string) => {
 
 describe("the pieces", () => {
   it("reads Authentication-Results", () => {
-    expect(parseAuth("mx.x; spf=pass smtp.mailfrom=a@b.com; dkim=pass header.d=b.com; dmarc=pass header.from=b.com", undefined))
+    const trust = { names: ["mx.x"], host: "", hostSeen: false };
+    expect(parseAuth(["mx.x; spf=pass smtp.mailfrom=a@b.com; dkim=pass header.d=b.com; dmarc=pass header.from=b.com"], undefined, trust))
       .toMatchObject({ spf: "pass", dkim: "pass", dmarc: "pass", fromDomain: "b.com", dkimDomain: "b.com", spfDomain: "b.com", present: true });
-    expect(parseAuth(undefined, undefined).present).toBe(false);
-    expect(parseAuth(undefined, "softfail (domain not designated)").spf).toBe("softfail");
+    expect(parseAuth([], undefined, trust).present).toBe(false);
+    expect(parseAuth([], "softfail (domain not designated)", trust).spf).toBe("softfail");
   });
   it("measures similarity the way the eye does", () => {
     expect(lev("paypal", "paypa1")).toBe(1);
@@ -62,7 +63,7 @@ describe("cues on real messages", () => {
       { subject: "spoofed name", from: '"ceo@bigcompany.com" <attacker@evil.example>' },
       { subject: "same name other address", from: "Pat Jones <pat.jones@gmail.example>" },
     ]);
-    acct = await addAccount(U);
+    acct = await addAccount(U, { authserv: "mx.example.test" });
     inbox = (await acct.folder("INBOX")).id;
     await syncFolder(inbox);
     // you have written to Pat Jones, and to a friend
@@ -80,12 +81,12 @@ describe("cues on real messages", () => {
     expect((await warningsFor("dmarc fail")).warnings[0]).toMatchObject({ kind: "auth", level: "bad" });
     expect((await warningsFor("spf fail")).warnings[0]).toMatchObject({ kind: "auth", level: "bad" });
   });
-  it("does not warn about a valid signature from another domain (Microsoft 365, mailing services)", async () => {
-    expect((await warningsFor("third party signer")).warnings).toEqual([]);
+  it("reports no failed check for a valid signature from another domain (Microsoft 365, mailing services)", async () => {
+    expect((await warningsFor("third party signer")).warnings.map((w) => w.kind)).toEqual(["unverified"]); // not a failed check, but nobody vouched for the address
   });
-  it("warns mildly on softfail, and stays quiet when the server added no results", async () => {
+  it("warns mildly on softfail, and reports no failed check when the server added no results", async () => {
     expect((await warningsFor("softfail")).warnings[0]).toMatchObject({ kind: "auth", level: "warn" });
-    expect((await warningsFor("no auth header")).warnings).toEqual([]);
+    expect((await warningsFor("no auth header")).warnings.map((w) => w.kind)).toEqual(["unverified"]);
   });
   it("flags a domain that imitates one you correspond with, or a well-known brand", async () => {
     expect((await warningsFor("lookalike")).warnings.map((w) => w.kind)).toContain("lookalike");
@@ -100,7 +101,7 @@ describe("cues on real messages", () => {
     expect(w!.message).toContain("pat.jones@work.example");
   });
   it("does not second-guess people you have written to", async () => {
-    expect((await warningsFor("from friend lookalike")).warnings).toEqual([]);
+    expect((await warningsFor("from friend lookalike")).warnings.map((w) => w.kind)).toEqual(["unverified"]);
   });
 });
 

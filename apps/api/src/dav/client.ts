@@ -120,13 +120,16 @@ export async function discover(c: DavCreds, address: string): Promise<Discovered
   return { principal, calendarHome: calHome ?? "", addressbookHome: cardHome ?? "" };
 }
 
-export interface Collection { url: string; name: string; color: string; readOnly: boolean; components: string[] }
+/** A principal's address, to compare two of them: absolute, decoded, without the slash at the end. */
+const principal = (href: string, base: string) => { const u = sameOrigin(href, base); if (!u) return null; try { return decodeURIComponent(u).replace(/\/+$/, ""); } catch { return u.replace(/\/+$/, ""); } };
+
+export interface Collection { url: string; name: string; color: string; readOnly: boolean; /** someone else owns it (the server names an owner other than you) */ shared: boolean; components: string[] }
 
 /** The calendars (that can hold events) or address books in a home. */
 export async function listCollections(c: DavCreds, home: string, kind: "calendar" | "addressbook"): Promise<Collection[]> {
   if (!home) return [];
   const r = await davRequest(c, home, { method: "PROPFIND", headers: { depth: "1", "content-type": "application/xml; charset=utf-8" },
-    body: propfind("<d:resourcetype/><d:displayname/><ic:calendar-color/><c:supported-calendar-component-set/><d:current-user-privilege-set/>") });
+    body: propfind("<d:resourcetype/><d:displayname/><ic:calendar-color/><c:supported-calendar-component-set/><d:current-user-privilege-set/><d:owner/><d:current-user-principal/>") });
   if (r.status !== 207) throw httpError(502, `The server answered ${r.status} when listing your ${kind === "calendar" ? "calendars" : "address books"}.`);
   const out: Collection[] = [];
   for (const x of await multistatus(r)) {
@@ -139,9 +142,12 @@ export async function listCollections(c: DavCreds, home: string, kind: "calendar
     const readOnly = granted ? !granted.some((p) => ["write", "write-content", "all", "bind"].includes(p)) : false;
     const url = sameOrigin(x.href, r.url);
     if (!url) continue;
+    // the owner (RFC 3744) against who you are: only when the server says both, else every collection counts as yours
+    const [owner, me] = ["owner", "current-user-principal"].map((p) => principal(hrefOf(x.props[p]), r.url));
+    const shared = !!owner && !!me && owner !== me;
     const color = (text(x.props["calendar-color"]).match(/^#[0-9a-f]{6}/i)?.[0] ?? "").toLowerCase();
     const name = text(x.props.displayname) || decodeURIComponent(url.replace(/\/+$/, "").split("/").pop() ?? "") || (kind === "calendar" ? "Calendar" : "Contacts");
-    out.push({ url, name, color, readOnly, components });
+    out.push({ url, name, color, readOnly, shared, components });
   }
   return out;
 }

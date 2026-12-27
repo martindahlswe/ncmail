@@ -126,7 +126,7 @@ export function RecipientInput({ value, onChange, accountId, label, autoFocus, o
           }}
           onDragEnd={() => { if (dragged) setDragged(null); }}>
           {c.valid && <ChipLock address={c.address} />}
-          <span>{c.label}</span>
+          <bdi>{c.label}</bdi>
           <button type="button" aria-label={`Remove ${c.label}`} onClick={(e) => { e.stopPropagation(); remove(i); }}><Icon name="x" size={12} /></button>
         </span>
       ))}

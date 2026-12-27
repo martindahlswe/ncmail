@@ -103,13 +103,15 @@ export async function createMailbox(u: string, path: string) { await imap(u, (c)
 // ---------------------------------------------------------------- app accounts
 export interface Acct { id: string; email: string; folders: () => Promise<any[]>; folder: (name: string) => Promise<any> }
 
-export async function addAccount(u: string, extra: Record<string, unknown> = {}): Promise<Acct> {
+/** `authserv`: the name the test's mail has its Authentication-Results under, set before the first sync. */
+export async function addAccount(u: string, { authserv, ...extra }: { authserv?: string } & Record<string, unknown> = {}): Promise<Acct> {
   const a = await api("/accounts", { body: {
     name: `Test ${u.split("@")[0]}`, email: u,
     imap: { host: IMAP_HOST, port: IMAP_PORT, security: "none", username: u, password: TEST_PASSWORD },
     smtp: { host: IMAP_HOST, port: SMTP_PORT, security: "none", username: u, password: TEST_PASSWORD },
     ...extra,
   } });
+  if (authserv) await api(`/accounts/${a.id}/authserv`, { method: "PUT", body: { ids: authserv } });
   await api(`/accounts/${a.id}/sync`, { method: "POST" });
   const folders = () => api<any[]>(`/accounts/${a.id}/folders`);
   // the whole folder list, not just INBOX: the first sync writes folders one by one

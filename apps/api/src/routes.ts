@@ -27,7 +27,9 @@ import { putFile } from "./nextcloud/files.ts";
 import { requireNcLink } from "./nextcloud/link.ts";
 import { addrOf, type SecurityInfo } from "./secure/types.ts";
 import { labelsOf } from "./labels.ts";
-import { authWarnings, senderAuthenticated, senderWarnings } from "./phishing.ts";
+import { authWarnings, domainOf, senderAuthenticated, senderWarnings, unverifiedWarning } from "./phishing.ts";
+import { authOf } from "./authserv.ts";
+import { shownName } from "./shown.ts";
 import { unsubscribeOffer } from "./listunsub.ts";
 import { receiptFor } from "./receipts.ts";
 import { imagesTrustable } from "./imagesenders.ts";
@@ -270,6 +272,7 @@ export async function mailRoutes(app: FastifyInstance) {
     const m = await loadMessage(req.params.id, req.owner);
     let { body, raw } = await bodyOf(m);
     let security: SecurityInfo | undefined;
+    const outer = body.headers; // the sender checks are about the message as it arrived, never about what was inside it
     let opened: Buffer | undefined; // the decrypted message, for a key directory's confirmation request
     if (body.headers?.secure) {
       // Signed or encrypted: never cached (what you see is the decrypted text, which must not be kept in the database)
@@ -298,22 +301,26 @@ export async function mailRoutes(app: FastifyInstance) {
     const unverified = security?.encryption?.status === "decrypted" && security.encryption.authenticated === false;
     // a cached body keeps its sanitised HTML (sanitising costs milliseconds per open); decrypted or signed content is never cached
     const safe = security ? (body.html ? sanitizeEmailHtml(body.html, { allowRemote: !unverified }) : null) : await safeHtmlOf(String(m.id), body);
-    const auth = body.headers?.auth ?? null;
-    const fromDomain = String(m.from_addr ?? "").split("@")[1]?.toLowerCase() ?? "";
-    const failedChecks = auth ? authWarnings(auth, fromDomain) : [];
-    const warnings = [...failedChecks, ...(await senderWarnings(req.owner, m.account_id, m.from_name ?? "", m.from_addr ?? "").catch(() => []))];
+    const auth = await authOf(m.account_id, outer);
+    const fromDomain = domainOf(m.from_addr ?? "");
+    const failedChecks = authWarnings(auth, fromDomain), confirmed = senderAuthenticated(auth, fromDomain);
+    // judged unconfirmed when it arrived, but the server's name was set (or shown) since and its results do confirm the sender
+    if (m.unverified && confirmed) { m.unverified = false; await pool.query("update messages set unverified = false where id = $1", [m.id]); }
+    // known or not, a sender that could not be confirmed is said so (a failed check already says worse)
+    const warnings = [...failedChecks, ...(await senderWarnings(req.owner, m.account_id, m.from_name ?? "", m.from_addr ?? "").catch(() => [])),
+      ...(m.unverified && !failedChecks.length ? [unverifiedWarning(m.from_addr ?? "")] : [])];
     return {
       ...listItem(m),
       auth, warnings,
       folderId: m.folder_id, accountId: m.account_id,
       to: m.to_addrs, cc: m.cc_addrs,
       messageId: m.message_id, references: body.headers?.references ?? m.refs, replyTo: body.headers?.replyTo ?? [], deliveredTo: body.headers?.deliveredTo ?? [],
-      unsubscribe: unsubscribeOffer(body.headers?.unsubscribe, auth, m.folder_special, m.from_addr ?? ""),
+      unsubscribe: unsubscribeOffer(outer?.unsubscribe, auth, m.folder_special, m.from_addr ?? ""),
       listPost: body.headers?.listPost ?? null,
       // a request for a read receipt that may be answered (the reader asks first, unless that is switched off)
       receiptTo: await receiptFor(m, body.headers),
       // whether "always show images from this sender" may apply to this message
-      imagesTrustable: imagesTrustable({ folderSpecial: m.folder_special, authWarnings: failedChecks.length, unverified, authenticated: senderAuthenticated(auth, fromDomain) }),
+      imagesTrustable: imagesTrustable({ folderSpecial: m.folder_special, authWarnings: failedChecks.length, unverified, authenticated: confirmed }),
       html: safe?.html ?? null, hasRemoteImages: !unverified && (safe?.hasRemoteImages ?? false), remoteBlocked: unverified && (safe?.hasRemoteImages ?? false),
       text: body.text, attachments: (body.attachments as AttachmentMeta[]).filter((a) => !a.inline).map(({ part: _p, approx: _a, ...a }) => a),
       // the signer's certificate itself stays on the server; the client only needs to know it can be kept
@@ -378,7 +385,7 @@ export async function mailRoutes(app: FastifyInstance) {
     return idxs.map((i) => {
       const a = parsed.attachments[i];
       if (!a) throw Object.assign(new Error("No such attachment"), { statusCode: 404 });
-      return { idx: i, filename: a.filename ?? `attachment-${i + 1}`, contentType: a.contentType, content: a.content };
+      return { idx: i, filename: shownName(a.filename ?? "") || `attachment-${i + 1}`, contentType: a.contentType, content: a.content };
     });
   };
 

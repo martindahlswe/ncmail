@@ -267,6 +267,8 @@ const SCHEMA = `
       unique (dav_account_id, url)
     );
     alter table dav_collections add column if not exists last_error text;
+    -- someone else owns it (a book shared with you); null: not asked yet (dav/routes.ts: learnShared)
+    alter table dav_collections add column if not exists shared boolean;
     -- left by features since removed: the calendar view's copies, and changes waiting while the server was out of reach
     drop table if exists dav_objects, pending_changes, pending_failures, pending_dav_changes, pending_dav_failures, desktop_settings;
     alter table dav_collections drop column if exists calendar_synced_at;
@@ -330,13 +332,13 @@ const SCHEMA = `
     create table if not exists data_migrations (name text primary key, done_at timestamptz not null default now());
     alter table message_bodies add column if not exists sealed bytea;
     -- bodies cached by an older parser are fetched again (v3: protected mail, v4: List-Unsubscribe, v5: DKIM coverage of it,
-    -- v6: List-Post and read-receipt requests); bodies are stored encrypted (bodies.ts), so readable copies from before are
+    -- v6: List-Post and read-receipt requests, v7: the sender checks as the headers say them); bodies are stored encrypted (bodies.ts), so readable copies from before are
     -- dropped too (they are fetched again when opened). Both read the whole table, so only once: storeBody writes neither.
     -- A new parser version (content.ts HEADERS_VERSION) needs a new name here.
     do $$ begin
-      if not exists (select 1 from data_migrations where name = 'bodies-v6-sealed') then
-        delete from message_bodies where coalesce((headers->>'v')::int, 0) < 6 or sealed is null;
-        insert into data_migrations (name) values ('bodies-v6-sealed');
+      if not exists (select 1 from data_migrations where name = 'bodies-v7-sealed') then
+        delete from message_bodies where coalesce((headers->>'v')::int, 0) < 7 or sealed is null;
+        insert into data_migrations (name) values ('bodies-v7-sealed');
       end if;
     end $$;
     -- the body index kept a readable excerpt of each message that nothing showed
@@ -456,6 +458,17 @@ const SCHEMA = `
     alter table messages add column if not exists unverified boolean not null default false;
     -- the account's server has confirmed a sender at least once: until then, missing results are no reason to doubt anyone
     alter table accounts add column if not exists senders_checked boolean not null default false;
+    -- whose Authentication-Results are believed (authserv.ts): the names set for the account, and which name the newest
+    -- Inbox messages had topmost, as [[received (ms), name, sender's domain], ...]; null until that was looked at
+    alter table accounts add column if not exists authserv_ids text[] not null default '{}';
+    alter table accounts add column if not exists authserv_seen jsonb;
+    do $$ begin
+      if not exists (select 1 from data_migrations where name = 'senders-checked-by-name') then
+        -- it was set by results under any name before; the account's own server sets it again with the next Inbox sync
+        update accounts set senders_checked = false where senders_checked;
+        insert into data_migrations (name) values ('senders-checked-by-name');
+      end if;
+    end $$;
     -- the start of a message's text for the list's With preview layout, sealed like cached bodies (crypto.ts, purpose
     -- "preview", bound to the message): written by the body index, or when a message whose text is indexed is opened
     alter table message_text add column if not exists preview_sealed bytea;

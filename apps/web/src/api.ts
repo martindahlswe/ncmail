@@ -1,3 +1,4 @@
+import { isolated, parseAnswer } from "./bidi.ts";
 import { fmtMediumDate, fmtShortDate, fmtTime } from "./format.ts";
 export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   // Only declare JSON when there is a body: Fastify rejects an empty body with a JSON content-type.
@@ -8,7 +9,7 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
     if (r.status === 401 && body.code === "auth") window.dispatchEvent(new Event("ncmail:auth-required"));
     throw new Error(body.error ?? r.statusText);
   }
-  return r.status === 204 ? (undefined as T) : r.json();
+  return r.status === 204 ? (undefined as T) : parseAnswer(await r.text());
 }
 
 /** Whether the server's live updates (/api/events) are flowing: while they are, nothing needs to poll. */
@@ -96,6 +97,8 @@ export const sortFolders = <T extends { path: string; delimiter: string | null; 
     .sort((a, b) => a.r - b.r || folderCollator.compare(a.p, b.p)).map((x) => x.f);
 
 export const fmtAddr = (a: Addr) => (a.name ? `${a.name} <${a.address}>` : a.address);
+/** The same to be shown inside other text (a tooltip, a list): the name keeps its direction to itself. */
+export const shownAddr = (a: Addr) => (a.name ? `${isolated(a.name)} <${a.address}>` : a.address);
 export const fmtSize = (n: number) => (n > 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
 // Dates go through format.ts, which keeps one formatter per shape (one per list row would be slow).
 let today = { from: 0, to: -1, year: 0 }; // today's span in local time, worked out again once it has passed

@@ -22,7 +22,7 @@ beforeAll(async () => {
     m({ subject: "Long one", from: "Writer <writer@bank.test>", headers: ar("dkim=pass header.d=bank.test"), text: "word ".repeat(120) }),
   ]);
   await deliver(U, "Sent", m({ subject: "My own", from: `Me <${U}>`, headers: ar("dmarc=fail header.from=example.test"), text: "Sent by me.", seen: true }));
-  acct = await addAccount(U);
+  acct = await addAccount(U, { authserv: MX });
   inbox = await acct.folder("INBOX");
   await syncFolder(inbox.id);
 });

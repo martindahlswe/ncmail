@@ -93,6 +93,7 @@ async function snapshot() {
       // other people's keys, and (from 0.13) where each came from: an older version knows only imported ones
       keys: (await api<any>(`/accounts/${a.id}/keys`)).contacts.map((k: any) => `${k.kind} ${k.fingerprint} ${k.emails.join(",")} ${k.origin ?? "imported"}`).sort(),
       // the account's encryption choices came in 0.13: an older version has the defaults
+      serverNames: await api<any>(`/accounts/${a.id}/authserv`).then((x) => x.ids, () => []), // (none, where an older version has no such setting)
       encryption: await api<any>(`/accounts/${a.id}/encryption`).then((e) => e.settings, () => ({ lookUpKeys: false, keepAutocryptKeys: true, sendAutocrypt: true, autoEncrypt: false })),
     };
   }
@@ -167,6 +168,7 @@ async function main() {
     { id: "srv-corp", name: "Company mail", domains: ["example.com"], username: "email", imap: { host: "imap.example.com", port: 993, security: "tls" }, smtp: { host: "smtp.example.com", port: 465, security: "tls" } },
   ] } });
   // a VIP, a muted conversation (muting archives it) and a follow-up reminder
+  await api(`/accounts/${acct.id}/authserv`, { method: "PUT", body: { ids: "mx.example.test" } }).catch(() => log("(the mail server name is not available in the old version)"));
   await api("/vips", { body: { addresses: ["s0@example.org"], name: "Sender 0" } }).catch(() => log("(VIPs are not available in the old version)"));
   // an account notifying only for VIPs, the Archive notifying and the Inbox not, and quiet hours
   const archiveBox = (await api<any[]>(`/accounts/${acct.id}/folders`)).find((f) => f.specialUse === "\\Archive");

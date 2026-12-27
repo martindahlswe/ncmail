@@ -10,6 +10,8 @@
  * (sender, subject) in this browser; General settings can turn it off, which also clears it.
  */
 
+import { parseAnswer } from "./bidi.ts";
+
 const PREFIX = "ncmail.cache.";
 const INDEX_KEY = PREFIX + "__keys";
 const MAX_PERSISTED = 60;
@@ -44,7 +46,7 @@ export function peek<T>(path: string): T | undefined {
   if (persistable(path) && persistEnabled()) {
     try {
       const raw = localStorage.getItem(PREFIX + path);
-      if (raw) { const v = JSON.parse(raw); mem.set(path, v); return v as T; }
+      if (raw) { const v = parseAnswer(raw); mem.set(path, v); return v as T; }
     } catch { /* unreadable: treat as a miss */ }
   }
   return undefined;

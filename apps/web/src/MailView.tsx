@@ -131,7 +131,7 @@ const MessageRow = memo(function MessageRow({ m, index, rowKey, start, height, m
   const places = <>{folderChip && m.folderName && <span className="folder-chip">{m.folderName}</span>}{accountChip && accountName && <span className="folder-chip" title="Account">{accountName}</span>}</>;
   const unverified = m.unverified && <span className="unverified-tag" title="Your mail server could not confirm who sent this message">Not verified</span>;
   const vipTag = vip && !many && <span className="vip-tag" title="From one of your VIPs">VIP</span>;
-  const from = <span className="msg-from">{many && <span className="count" title={`${m.count} messages in this conversation`}><Icon name="thread" size={11} />{m.count}</span>}<span>{who}</span>{vipTag}{unverified}</span>;
+  const from = <span className="msg-from">{many && <span className="count" title={`${m.count} messages in this conversation`}><Icon name="thread" size={11} />{m.count}</span>}<bdi>{who}</bdi>{vipTag}{unverified}</span>;
   const mutedIcon = m.muted && <Icon name="bellOff" size={12} className="muted-on" title="Muted: new replies skip the Inbox" />;
   const subject = (many ? stripSubject(m.subject) : m.subject) || "(no subject)";
   return (
@@ -150,7 +150,7 @@ const MessageRow = memo(function MessageRow({ m, index, rowKey, start, height, m
             switch (id) {
               case "attach": return <span key={id} className="tc-icon">{m.hasAttachments && <Icon name="paperclip" size={12} title="Has attachments" />}</span>;
               case "from": return <Fragment key={id}>{from}</Fragment>;
-              case "subject": return <span key={id} className="msg-subject">{mutedIcon}<span>{subject}</span></span>;
+              case "subject": return <span key={id} className="msg-subject">{mutedIcon}<span><bdi>{subject}</bdi></span></span>;
               case "labels": return <span key={id} className="tc-labels">{chips}{places}</span>;
               case "account": return <span key={id} className="tc-text">{accountName}</span>;
               case "folder": return <span key={id} className="tc-text">{m.folderName ?? ""}</span>;
@@ -166,7 +166,7 @@ const MessageRow = memo(function MessageRow({ m, index, rowKey, start, height, m
         <span className="msg-subject">
           {m.flagged && <Icon name="star" size={12} filled className="star-on" />}
           {mutedIcon}
-          <span>{subject}</span>
+          <span><bdi>{subject}</bdi></span>
           {look.layout === "compact" && m.preview ? <span className="msg-snippet">– {m.preview}</span> : null}
           {look.show.attach && m.hasAttachments && <Icon name="paperclip" size={12} title="Has attachments" />}
           {chips}
@@ -244,7 +244,7 @@ function ScreenerList({ senders, activeId, onOpen, onDecide }: {
         <li key={w.address} className={`screener-row${activeId === w.messageId ? " active" : ""}`}>
           <Avatar className="msg-av" name={w.name} address={w.address} />
           <button className={`screener-main${w.unread ? " unseen" : ""}`} onClick={() => onOpen(w)} title="Read their newest message">
-            <span className="screener-who"><b>{w.name || w.address}</b>{w.name && <span className="hint">{w.address}</span>}</span>
+            <span className="screener-who"><b><bdi>{w.name || w.address}</bdi></b>{w.name && <span className="hint"><bdi dir="ltr">{w.address}</bdi></span>}</span>
             <span className="screener-subject">{w.subject || "(no subject)"}{w.count > 1 && <span className="hint"> · {plural(w.count, "message")}</span>}</span>
             <span className="screener-date">{fmtDate(w.date)}</span>
           </button>

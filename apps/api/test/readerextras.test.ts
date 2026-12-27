@@ -33,7 +33,7 @@ beforeAll(async () => {
   await deliver(U, "Junk", [
     { subject: "RX junk", from: "Ann <ann@example.org>", html: img, headers: { ...pass, "Disposition-Notification-To": "ann@example.org", "Return-Path": "<ann@example.org>" } },
   ]);
-  acct = await addAccount(U);
+  acct = await addAccount(U, { authserv: "mx.example.test" });
   inbox = (await acct.folder("INBOX")).id;
   junk = (await acct.folder("Junk")).id;
   await syncFolder(inbox);

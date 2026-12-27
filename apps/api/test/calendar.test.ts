@@ -49,7 +49,7 @@ beforeAll(async () => {
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   base = `http://127.0.0.1:${(server.address() as any).port}`;
   await resetMailbox(U);
-  acct = await addAccount(U);
+  acct = await addAccount(U, { authserv: "mx.test.example" });
 });
 afterAll(async () => { server?.close(); if (acct) await api(`/accounts/${acct.id}`, { method: "DELETE" }); });
 

@@ -13,7 +13,9 @@ import { forgetIndexCounts, kickIndexer } from "./bodyindex.ts";
 import { prefetchRecentBodies } from "./bodies.ts";
 import { recordContacts } from "./contacts.ts";
 import { queueInvites } from "./calendar/auto.ts";
-import { domainOf, isUnverified, senderVerdict } from "./phishing.ts";
+import { domainOf, headerValues, isUnverified, newestSeen, seenOf, senderVerdict } from "./phishing.ts";
+import { learnServerName, TRUST_COLS, trustFrom } from "./authserv.ts";
+import { shownName, shownSubject } from "./shown.ts";
 import { mayHoldInvite } from "./calendar/parts.ts";
 import { QUARANTINE_RIGHTS, QUARANTINE_SQL, droppedOn, isNoPerm, isQuarantined, lacksRead, myRights, namespaceOf, noteDrop, supportsAcl } from "./acl.ts";
 
@@ -146,12 +148,7 @@ function hasInvite(node: any): boolean {
 }
 
 /** The header fields fetched with each message (besides the envelope): threading, the receiving server's sender checks, and its kind (category.ts). */
-const ROW_HEADERS = ["references", "authentication-results", ...CATEGORY_HEADERS];
-/** The values of one header field in a fetched header block (unfolded), in the order they appear (topmost first). */
-export function headerValues(block: string, name: string): string[] {
-  const prefix = `${name.toLowerCase()}:`;
-  return block.replace(/\r?\n[ \t]+/g, " ").split(/\r?\n/).filter((l) => l.toLowerCase().startsWith(prefix)).map((l) => l.slice(prefix.length).trim());
-}
+const ROW_HEADERS = ["references", "from", "authentication-results", ...CATEGORY_HEADERS];
 
 export function toRow(m: any) {
   const env = m.envelope ?? {};
@@ -159,7 +156,7 @@ export function toRow(m: any) {
   const date = env.date instanceof Date && !isNaN(+env.date) ? env.date : m.internalDate;
   const block = m.headers ? m.headers.toString() : "";
   const refs: string[] = headerValues(block, "references").join(" ").match(/<[^>]+>/g) ?? [];
-  const addr = (l?: any[]) => (l ?? []).map((a) => ({ name: clean(a.name), address: clean(a.address) }));
+  const addr = (l?: any[]) => (l ?? []).map((a) => ({ name: shownName(clean(a.name)), address: shownName(clean(a.address)) }));
   const header = (s: unknown) => capBytes(clean(s), MAX_HEADER_BYTES);
   const signals = signalsOf(block);
   return {
@@ -167,9 +164,9 @@ export function toRow(m: any) {
     message_id: msgId(env.messageId),
     in_reply_to: msgId(env.inReplyTo),
     refs: refs.map(msgId).filter((r): r is string => !!r).slice(-MAX_REFS),
-    subject: header(env.subject),
-    from_name: header(from.name),
-    from_addr: header(from.address),
+    subject: header(shownSubject(clean(env.subject))),
+    from_name: header(shownName(clean(from.name))),
+    from_addr: header(shownName(clean(from.address))),
     to_addrs: addr(env.to),
     cc_addrs: addr(env.cc),
     date: (date ?? new Date()).toISOString(),
@@ -177,15 +174,16 @@ export function toRow(m: any) {
     size: m.size ?? 0,
     has_attachments: hasAttachment(m.bodyStructure),
     invite: hasInvite(m.bodyStructure),
-    // what the receiving server's checks say of the sender (insertRows turns it into `unverified`, with the account's facts)
-    sender: senderVerdict(headerValues(block, "authentication-results").slice(0, 20), clean(from.address), (env.from ?? []).length),
+    // the receiving server's checks of the sender, and how many senders it names (judgeSenders turns them into `unverified`)
+    auth_results: headerValues(block, "authentication-results").slice(0, 20),
+    from_count: Math.max((env.from ?? []).length, headerValues(block, "from").length),
     unverified: false,
     // the split inbox's kind (screener.ts), and whether List-Unsubscribe offers a way out
     category: classify(clean(from.address), signals),
     can_unsubscribe: offersUnsubscribe(signals.listUnsubscribe),
     /** when the server received it (not stored: screener.ts tells new mail from a refused sender by it) */
     received: m.internalDate instanceof Date && !isNaN(+m.internalDate) ? m.internalDate.toISOString() : null,
-    search_text: capBytes([header(env.subject), header(from.name), header(from.address), // subject and sender first: from: and subject: search filter on this column
+    search_text: capBytes([header(shownSubject(clean(env.subject))), header(shownName(clean(from.name))), header(shownName(clean(from.address))), // subject and sender first: from: and subject: search filter on this column
       ...addr(env.to).flatMap((a) => [a.name, a.address]), ...addr(env.cc).flatMap((a) => [a.name, a.address])]
       .filter(Boolean).join(" ").toLowerCase(), 16_000),
   };
@@ -221,23 +219,30 @@ async function storeRows(folderId: string, rows: Row[]): Promise<{ id: string; t
 }
 
 /**
- * Sets each row's `unverified` (phishing.ts: isUnverified) from the account's facts: its own domains, whether its server
- * has confirmed a sender before (noted here the first time one of these rows is confirmed), and whether the folder is your own
- * Sent or Drafts.
+ * Sets each row's `unverified` (phishing.ts: isUnverified) from the account's facts: whose results are believed
+ * (authserv.ts; the names Inbox mail came under are noted here), its own domains, whether its server has confirmed a sender
+ * before (noted here the first time one of these rows is confirmed), and whether the folder is your own Sent or Drafts.
  */
 async function judgeSenders(folderId: string, accountId: string, rows: Row[]) {
   const { rows: [a] } = await pool.query(
-    `select a.senders_checked, f.special_use, array(select lower(i.email) from identities i where i.account_id = a.id) || lower(a.email) as emails
+    `select ${TRUST_COLS}, a.senders_checked, f.special_use, array(select lower(i.email) from identities i where i.account_id = a.id) || lower(a.email) as emails
      from accounts a join folders f on f.account_id = a.id where a.id = $1 and f.id = $2`, [accountId, folderId]);
   if (!a) return;
   const ownFolder = a.special_use === "\\Sent" || a.special_use === "\\Drafts";
+  const ownDomains = new Set<string>((a.emails as string[]).map(domainOf));
+  if (a.special_use === "\\Inbox") {
+    a.authserv_seen = newestSeen(a.authserv_seen ?? [], rows.map((r) => seenOf(Date.parse(r.received ?? r.date), r.auth_results, r.from_addr, ownDomains)));
+    await pool.query("update accounts set authserv_seen = $2 where id = $1", [accountId, JSON.stringify(a.authserv_seen)]);
+  }
+  const trust = trustFrom(a), known = trust.names.length > 0 || trust.hostSeen;
+  const verdicts = rows.map((r) => senderVerdict(r.auth_results, r.from_addr, r.from_count, trust));
   let checked: boolean = a.senders_checked;
-  if (!checked && !ownFolder && rows.some((r) => r.sender.confirmed)) {
+  if (!checked && !ownFolder && verdicts.some((v) => v.confirmed)) {
     checked = true;
     await pool.query("update accounts set senders_checked = true where id = $1 and not senders_checked", [accountId]);
   }
-  const ownDomains = new Set<string>((a.emails as string[]).map(domainOf));
-  for (const r of rows) r.unverified = isUnverified(r.sender, r.from_addr, { ownFolder, checked, ownDomains });
+  // (while the server's name isn't known, missing results are no reason to doubt anyone; a failed check is)
+  rows.forEach((r, i) => { r.unverified = isUnverified(verdicts[i]!, r.from_addr, { ownFolder, checked: checked && (known || verdicts[i]!.present), ownDomains }); });
 }
 
 async function insertRows(folderId: string, accountId: string, rows: Row[], inSent = false): Promise<number> {
@@ -272,7 +277,7 @@ async function storeChunk(folderId: string, rows: Row[]) {
             flags jsonb, size int, has_attachments boolean, search_text text, unverified boolean, category text, can_unsubscribe boolean)
      on conflict (folder_id, uid) do update set flags = excluded.flags
      returning id, thread_id, uid, (xmax = 0) as inserted`,
-    [folderId, JSON.stringify(rows.map(({ sender: _s, ...r }) => r))],
+    [folderId, JSON.stringify(rows.map(({ auth_results: _a, from_count: _c, ...r }) => r))],
   );
   return inserted;
 }
@@ -346,6 +351,9 @@ async function syncFolderWith(client: ImapFlow, f: FolderRow) {
     const maxUid = f.uidnext ? Number(f.uidnext) - 1
       : Number((await pool.query("select coalesce(max(uid),0)::bigint as maxuid from messages where folder_id = $1", [f.id])).rows[0].maxuid);
     const hadMessages = had > 0;
+
+    // mail from before the server's name was looked for: once, and before new mail is judged by it
+    await learnServerName(client, f).catch((e) => console.warn(`sync: the mail server's name: ${e?.message ?? e}`));
 
     let inserted = 0, analyzedEarly = false;
     const received = new Map<number, string>(); // new mail: when the server received it (screener.ts)

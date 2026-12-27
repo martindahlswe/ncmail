@@ -64,7 +64,7 @@ describe("invitations by mail into a connected calendar", () => {
   let mail = "", inbox = "", msgId = "";
   it("go into the calendar chosen for the mail account", async () => {
     await resetMailbox(U);
-    const acct = await addAccount(U);
+    const acct = await addAccount(U, { authserv: "mx.test.example" });
     mail = acct.id;
     inbox = (await acct.folder("INBOX")).id;
     // a calendar of someone else (or none) is refused; this user's own is accepted, and the settings say so
@@ -115,7 +115,7 @@ describe("invitations with no calendar chosen for the mail account", () => {
 
   it("go into the first calendar that can be written to", async () => {
     await resetMailbox(U);
-    const acct = await addAccount(U);
+    const acct = await addAccount(U, { authserv: "mx.test.example" });
     mail = acct.id;
     inbox = (await acct.folder("INBOX")).id;
     expect((await call(`/accounts/${mail}/calendar`)).data).toMatchObject({ linked: true, isDefault: true, autoImport: true, collectionId: calendarId, calendarName: "Work" });

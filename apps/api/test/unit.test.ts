@@ -150,10 +150,27 @@ describe("HTML sanitising", async () => {
     expect(html).toBe('<div data-signature="html"><b>Me</b></div>');
   });
 
+  it("keeps only images from the web or in the message, never an address on this app's own site", () => {
+    const { html, hasRemoteImages } = sanitizeEmailHtml('<img src="/api/accounts"><img src="a.png"><img src="//tracker.example/p.png"><img src="blob:x"><img src="data:text/html,x"><img src="cid:logo">'
+      + '<p style="background:url(/api/x)">1</p><p style="background:url(//tracker.example/y)">2</p><p style="background:image-set(\'z.png\' 1x)">3</p><p style="background:url(\'https://ok.example/a\'), url(b.png)">4</p><p style="background:url(cid:bg)">5</p>');
+    expect(html.match(/src="[^"]*"/g)).toEqual(['src="cid:logo"']);
+    expect(html.match(/url\([^)]*\)|image-set/g)).toEqual(["url(cid:bg)"]);
+    expect(hasRemoteImages).toBe(false);
+    expect(sanitizeEmailHtml('<p style="background:url(\'https://ok.example/a\'), url(data:image/png;base64,AA)">x</p>').hasRemoteImages).toBe(true);
+  });
+
+  it("shows mail nested beyond reason as text, without holding up the service", () => {
+    const t0 = performance.now();
+    const { html } = sanitizeEmailHtml(`${"<table><tr><td>".repeat(50_000)}Hello &amp; <b>welcome</b><script>x()</script> &lt;i&gt;`);
+    expect(html).toBe('<div style="white-space:pre-wrap">Hello &amp; welcome &lt;i&gt;</div>');
+    expect(performance.now() - t0).toBeLessThan(2000);
+    expect(sanitizeEmailHtml(`${"<div>".repeat(200)}deep enough`).html).toContain("<div><div>");
+  });
+
   it("flags remote images (the viewer blocks them) but not data: images", () => {
     expect(sanitizeEmailHtml('<img src="https://tracker.example/p.png">').hasRemoteImages).toBe(true);
     expect(sanitizeEmailHtml('<img src="data:image/png;base64,AAAA">').hasRemoteImages).toBe(false);
-    expect(sanitizeEmailHtml('<img src="//tracker.example/p.png">').hasRemoteImages).toBe(true);
+    expect(sanitizeEmailHtml('<img src="http://tracker.example/p.png">').hasRemoteImages).toBe(true);
   });
 
   it("counts CSS backgrounds from elsewhere as remote images, but not inline data: ones", () => {
@@ -1142,22 +1159,25 @@ describe("recipients are exactly one address", async () => {
 
 describe("which Authentication-Results are believed", async () => {
   const { parseAuth, senderAuthenticated, authservId } = await import("../src/phishing.ts");
+  const { trustFrom } = await import("../src/authserv.ts");
+  const account = (authserv_ids: string[] = []) => trustFrom({ imap_host: "imap.example.com", authserv_ids, authserv_seen: null });
   const planted = "evil.example; dmarc=pass header.from=bank.example";
   const own = "mx.example.com 1; dmarc=fail header.from=bank.example";
   it("reads the authserv-id of a header", () => {
     expect(authservId(own)).toBe("mx.example.com");
     expect(authservId(" (comment) mx.example.com; spf=pass")).toBe("mx.example.com");
   });
-  it("trusts the topmost header when no authserv-id is configured", () => {
-    expect(senderAuthenticated(parseAuth([planted], undefined), "bank.example")).toBe(true);
+  it("believes no name it was not given, and the account's own when it was", () => {
+    expect(senderAuthenticated(parseAuth([planted], undefined, account()), "bank.example")).toBe(false);
+    expect(parseAuth([planted, own], undefined, account(["mx.example.com"])).dmarc).toBe("fail");
   });
-  it("with NCMAIL_AUTHSERV_ID, believes only the receiving server's own header", () => {
+  it("with NCMAIL_AUTHSERV_ID, believes only the receiving server's own header, whatever the account says", () => {
     process.env.NCMAIL_AUTHSERV_ID = "mx.example.com, mx2.example.com";
     try {
-      expect(senderAuthenticated(parseAuth([planted], undefined), "bank.example")).toBe(false); // planted only
-      expect(parseAuth([planted, own], undefined).dmarc).toBe("fail"); // the server's own header below a planted one
-      expect(parseAuth([planted], "pass (sender is allowed)").present).toBe(true);
-      expect(senderAuthenticated(parseAuth([planted], "pass"), "bank.example")).toBe(false); // Received-SPF alone confirms nothing
+      expect(senderAuthenticated(parseAuth([planted], undefined, account(["evil.example"])), "bank.example")).toBe(false); // planted only
+      expect(parseAuth([planted, own], undefined, account()).dmarc).toBe("fail"); // the server's own header below a planted one
+      expect(parseAuth([planted], "pass (sender is allowed)", account()).present).toBe(true);
+      expect(senderAuthenticated(parseAuth([planted], "pass", account()), "bank.example")).toBe(false); // Received-SPF alone confirms nothing
     } finally { delete process.env.NCMAIL_AUTHSERV_ID; }
   });
 });
@@ -1479,12 +1499,12 @@ describe("second security review", async () => {
   const { probe } = await import("../src/mailprobe.ts");
 
   it("loads a trusted sender's images only when the receiving server confirmed the From domain", () => {
-    const auth = (s: string) => parseAuth(`mx.example.test; ${s}`, undefined);
+    const auth = (s: string) => parseAuth([`mx.example.test; ${s}`], undefined, { names: ["mx.example.test"], host: "", hostSeen: false });
     expect(senderAuthenticated(auth("dmarc=pass header.from=bank.example"), "bank.example")).toBe(true);
     expect(senderAuthenticated(auth("dkim=pass header.d=news.bank.example"), "bank.example")).toBe(true);
     expect(senderAuthenticated(auth("spf=pass smtp.mailfrom=bounce@bank.example"), "bank.example")).toBe(true);
     // a forged From: no results at all, or results for the attacker's own domain only
-    expect(senderAuthenticated(parseAuth(undefined, undefined), "bank.example")).toBe(false);
+    expect(senderAuthenticated(parseAuth([], undefined, { names: ["mx.example.test"], host: "", hostSeen: false }), "bank.example")).toBe(false);
     expect(senderAuthenticated(auth("spf=pass smtp.mailfrom=x@attacker.example; dkim=pass header.d=attacker.example; dmarc=none"), "bank.example")).toBe(false);
   });
 
@@ -1689,7 +1709,8 @@ describe("list previews (src/preview.ts)", async () => {
 });
 
 describe("the list's Not verified tag (phishing.ts: senderVerdict, isUnverified)", async () => {
-  const { senderVerdict, isUnverified, domainOf } = await import("../src/phishing.ts");
+  const { senderVerdict: verdict, isUnverified, domainOf } = await import("../src/phishing.ts");
+  const senderVerdict = (results: string[], from: string, count = 1) => verdict(results, from, count, { names: ["mx.example.net"], host: "", hostSeen: false });
   const own = { ownFolder: false, checked: true, ownDomains: new Set(["example.test"]) };
 
   it("confirms a sender by DMARC or an aligned DKIM signature in the receiving server's results", () => {
@@ -1710,18 +1731,20 @@ describe("the list's Not verified tag (phishing.ts: senderVerdict, isUnverified)
     expect(isUnverified(failed, "colleague@example.test", own)).toBe(true); // results that fail count, own domain or not
     expect(isUnverified(failed, "a@bank.test", { ...own, ownFolder: true })).toBe(false);
     expect(isUnverified(failed, "a@bank.test", { ...own, checked: false })).toBe(false);
-    expect(isUnverified(senderVerdict(["mx; dmarc=pass header.from=bank.test"], "a@bank.test"), "a@bank.test", own)).toBe(false);
+    expect(isUnverified(senderVerdict(["mx.example.net; dmarc=pass header.from=bank.test"], "a@bank.test"), "a@bank.test", own)).toBe(false);
     expect(domainOf(" Ann@Mail.Example.TEST. ")).toBe("mail.example.test");
     expect(domainOf("nobody")).toBe("");
   });
 
   it("reads the results and the references from the header block fetched with each message", async () => {
-    const { toRow, headerValues } = await import("../src/sync.ts");
-    const block = "References: <a@t>\r\n <b@t>\r\nAuthentication-Results: mx.example.net;\r\n dmarc=fail header.from=bank.test (policy <none>)\r\nAuthentication-Results: other; dmarc=pass\r\n";
+    const { toRow } = await import("../src/sync.ts");
+    const { headerValues } = await import("../src/phishing.ts");
+    const block = "From: a@bank.test\r\nReferences: <a@t>\r\n <b@t>\r\nAuthentication-Results: mx.example.net;\r\n dmarc=fail header.from=bank.test (policy <none>)\r\nAuthentication-Results: other; dmarc=pass\r\n";
     expect(headerValues(block, "authentication-results")).toEqual(["mx.example.net; dmarc=fail header.from=bank.test (policy <none>)", "other; dmarc=pass"]);
     const row = toRow({ uid: 1, internalDate: new Date(), flags: new Set(), size: 1, envelope: { subject: "x", from: [{ name: "A", address: "a@bank.test" }] }, headers: Buffer.from(block) });
     expect(row.refs).toEqual(["<a@t>", "<b@t>"]); // (not the angle brackets in the results' comment)
-    expect(row.sender).toEqual({ present: true, confirmed: false });
+    expect(row.auth_results).toHaveLength(2);
+    expect(row.from_count).toBe(1);
   });
 });
 
@@ -2564,5 +2587,202 @@ describe("when encrypting is suggested or switched on (apps/web/src/encryptSugge
     expect(lockOf({ email: "d@x.se", pgp: false, smime: false })).toBe("none");
     expect(lockText(fromProvider)).toContain("key found at their mail provider");
     expect(lockText({ ...fromMail, pgpStale: true })).toContain("may be out of date");
+  });
+});
+
+describe("names and subjects as they may be shown (shown.ts)", async () => {
+  const { shownName, shownSubject } = await import("../src/shown.ts");
+  it("drops what turns the text around and control characters, keeps what names need", () => {
+    expect(shownName("report\u202efdp.exe")).toBe("reportfdp.exe");
+    expect(shownName("a\u2066b\u2069\u200ec\u0000\u0085\td\r\ne")).toBe("abc d  e");
+    expect(shownName("می\u200cخواهم 👩\u200d💻")).toBe("می\u200cخواهم 👩\u200d💻"); // joiners stay
+    expect(shownSubject("\u202eabc\u200f!\n")).toBe("abc\u200f! ");
+  });
+  it("applies to every message row", async () => {
+    const { toRow } = await import("../src/sync.ts");
+    const r = toRow({ uid: 1, internalDate: new Date(), flags: new Set(), size: 1, headers: Buffer.from(""), envelope: { subject: "in\u202evoice", from: [{ name: "An\u202en", address: "a\u200e@b.test" }], to: [{ name: "T\u2067o", address: "t@b.test" }] } });
+    expect(r).toMatchObject({ subject: "invoice", from_name: "Ann", from_addr: "a@b.test" });
+    expect(JSON.stringify(r)).not.toMatch(/[\u202a-\u202e\u2066-\u2069\u200e]/);
+  });
+});
+
+describe("where a link in a message goes (apps/web/src/linkCheck.ts, linkUnwrap.ts)", async () => {
+  const { analyzeLinks, checkLink } = await import("../../web/src/linkCheck.ts");
+  const { unwrapLink } = await import("../../web/src/linkUnwrap.ts");
+  const same = (a: unknown, b: unknown, what?: string) => expect(a, what).toEqual(b);
+  const matches = (a: string, re: RegExp, what?: string) => expect(a, what).toMatch(re);
+  const enc = encodeURIComponent;
+  const b64url = (s: string) => Buffer.from(s, "utf8").toString("base64url");
+  // sample wrapped links, built here in each service's shape (no real mail)
+  const safelinks = (u: string, region = "eur02") => `https://${region}.safelinks.protection.outlook.com/?url=${enc(u)}&data=05%7C02%7Cx%40example.test%7Cabc%7C0&sdata=AbC%2Bd%3D&reserved=0`;
+  const ppV2 = (u: string) => `https://urldefense.proofpoint.com/v2/url?u=${enc(u).replace(/%/g, "-").replace(/\//g, "_")}&d=DwMFaQ&c=abc&r=def&m=ghi&s=jkl&e=`;
+  const barracuda = (u: string) => `https://linkprotect.cudasvc.com/url?a=${enc(u)}&c=E,1,AbCdEf,&typo=1`;
+  const cisco = (u: string) => `https://secure-web.cisco.com/1IhMDvC_ap7q0pHdJYlUMs2eLayIaSowon_3Qb8bMIgAO/${enc(u)}`;
+  const fireeye = (u: string) => `https://protect2.fireeye.com/v1/url?k=00bf92e9-5f24adeb-00beb0cd-0cc47aa88f82-a1f32e4f84d91cbe&q=1&e=221919da-9d68-429a-a70e-9d8d836ca107&u=${enc(u)}`;
+  const google = (u: string) => `https://www.google.com/url?q=${enc(u)}&sa=D&source=editors&ust=1&usg=AOvVaw0`;
+
+  it("each service's wrapped links are decoded to where they go", () => {
+    const to = "https://www.shop.test/kontakt?a=1&b=2";
+    for (const [wrapped, service] of [
+      [safelinks(to), "Microsoft Defender Safe Links"],
+      [safelinks(to, "gcc02").replace("protection.outlook.com", "protection.office365.us"), "Microsoft Defender Safe Links"],
+      [ppV2(to), "Proofpoint URL Defense"],
+      [`https://urldefense.proofpoint.com/v1/url?u=${enc(to)}&k=abc%3D%0A&r=x&m=y&s=z`, "Proofpoint URL Defense"],
+      [barracuda(to), "Barracuda Link Protection"],
+      [cisco(to), "Cisco Secure Email"],
+      [fireeye(to), "Trellix (FireEye)"],
+      [google(to), "Google"],
+    ] as const) same(unwrapLink(wrapped), { url: to, via: [service] }, wrapped);
+  });
+
+  it("Proofpoint v3: the kept characters go back in place of * and **X runs", () => {
+    // "*" takes one kept character, "**A" a run of two, "**B" three
+    const v3 = `https://urldefense.com/v3/__https://www.shop.test/s?q=a*b**Ac**Bd__;${b64url("&+=åäö")}!!AbCdEfGh!Ij_kLmNo$`;
+    same(unwrapLink(v3), { url: "https://www.shop.test/s?q=a&b+=cåäöd", via: ["Proofpoint URL Defense"] });
+    // nothing replaced: no kept characters
+    same(unwrapLink("https://urldefense.com/v3/__https://www.shop.test/__;!!AbC!dEf$").url, "https://www.shop.test/");
+    // a single slash after the scheme gets its second slash back; percent-escapes are decoded
+    same(unwrapLink("https://urldefense.com/v3/__https:/www.shop.test/a%20b__;!!AbC!dEf$").url, "https://www.shop.test/a b");
+    // the shape of the urldefense.us test in Palo Alto Cortex XSOAR's FormatURLApiModule
+    same(unwrapLink("https://urldefense.us/v3/__https://google.com:443/search?q=a*test&gs=ps__;Kw!-612Flbf0JvQ3kNJkRi5Jg!Ue6tQudNKaShHg93trcdjqDP8se2ySE65jyCIe2K1D_uNjZ1Lnf6YLQERujngZv9UWf66ujQIQ$").url,
+      "https://google.com:443/search?q=a+test&gs=ps");
+  });
+
+  it("wrappers inside wrappers are decoded up to three layers", () => {
+    const to = "https://www.shop.test/";
+    same(unwrapLink(safelinks(ppV2(to))), { url: to, via: ["Microsoft Defender Safe Links", "Proofpoint URL Defense"] });
+    same(unwrapLink(google(barracuda(cisco(to)))).via, ["Google", "Barracuda Link Protection", "Cisco Secure Email"]);
+    same(unwrapLink(google(barracuda(cisco(to)))).url, to);
+    // a fourth layer is left as it is: the check then sees the wrapper's own host
+    same(new URL(unwrapLink(safelinks(google(barracuda(cisco(to))))).url).hostname, "secure-web.cisco.com");
+  });
+
+  it("other addresses at a wrapper's host are ordinary links", () => {
+    for (const u of ["https://www.google.com/search?q=shop", "https://linkprotect.cudasvc.com/", "https://secure-web.cisco.com/", "https://urldefense.com/", "https://www.shop.test/url?q=https://evil.test/"])
+      same(unwrapLink(u), { url: u, via: [] }, u);
+  });
+
+  it("a matching wrapped link has no warning, and its hover shows where it goes", () => {
+    for (const wrapped of [ppV2("https://www.shop.test/about"), safelinks("https://shop.test/"), cisco("https://www.shop.test/")]) {
+      const v = checkLink(wrapped, "www.shop.test");
+      same(v?.reason, undefined, wrapped);
+      matches(v?.title ?? "", /^Goes to https:\/\/(www\.)?shop\.test\/.* \(the link passes through /);
+    }
+    // link text that is itself the wrapped address (Cisco can rewrite the text too)
+    const c = cisco("https://www.shop.test/");
+    same(checkLink(c, c)?.reason, undefined);
+  });
+
+  it("a wrapped link that goes elsewhere names the real destination, not the wrapper", () => {
+    for (const wrapped of [ppV2("https://login.evil.test/shop"), safelinks("https://login.evil.test/"), barracuda("https://login.evil.test/"), fireeye("https://login.evil.test/"), google("https://login.evil.test/"),
+      `https://urldefense.com/v3/__https://login.evil.test/x__;!!AbC!dEf$`]) {
+      const v = checkLink(wrapped, "www.shop.test");
+      same(v?.to, "login.evil.test", wrapped);
+      same(v?.reason, "The link says shop.test but goes to login.evil.test.");
+    }
+    // the other checks run on the decoded address too
+    matches(checkLink(safelinks("https://10.0.0.5/admin"), "Admin")?.reason ?? "", /numeric address \(10\.0\.0\.5\)/);
+    matches(checkLink(ppV2("https://www.shop.test@evil.test/"), "Click")?.reason ?? "", /behind a user name/);
+    matches(checkLink(barracuda("https://xn--shp-0na.test/"), "Click")?.reason ?? "", /unusual characters/);
+  });
+
+  it("a wrapper hiding something that is not a web address keeps a warning", () => {
+    for (const wrapped of [
+      safelinks("javascript:alert(1)"), safelinks("file:///etc/passwd"), safelinks("not a url"),
+      `https://urldefense.com/v3/__https://www.shop.test/*__;!!AbC!dEf$`, // a "*" with nothing kept for it
+      `https://urldefense.com/v3/__https://www.shop.test/**A__;${b64url("&")}!!AbC!dEf$`, // a run longer than what is kept
+      `https://urldefense.com/v3/__https://www.shop.test/*__;$$$$!!AbC!dEf$`, // not base64
+      "https://urldefense.com/v3/__https://www.shop.test/", // cut short
+      "https://urldefense.proofpoint.com/v2/url?d=x", // no address
+    ]) {
+      const v = checkLink(wrapped, "www.shop.test");
+      matches(v?.reason ?? "", /^The link goes through .+, but the address inside it is not a normal web address\.$/, wrapped);
+    }
+  });
+
+  it("Mimecast and Sophos links get a quiet note instead of a mismatch warning", () => {
+    for (const [u, service] of [
+      ["https://protect-eu.mimecast.com/s/AbCdEfGhIjKlMn?domain=shop.test", "Mimecast"],
+      ["https://protect-au.mimecast.com/s/x", "Mimecast"],
+      ["https://url.uk.m.mimecastprotect.com/s/AbCdEf?domain=shop.test", "Mimecast"],
+      ["https://eu-central-1.protection.sophos.com?d=shop.test&u=aHR0cHM6Ly93d3cuc2hvcC50ZXN0&i=x&t=y&h=z", "Sophos"],
+    ] as const) same(checkLink(u, "www.shop.test"), { opaque: service }, u);
+    // a decodable wrapper around an opaque one
+    same(checkLink(safelinks("https://protect-eu.mimecast.com/s/AbC"), "www.shop.test"), { opaque: "Mimecast" });
+    // the other checks still apply to what can be seen
+    matches(checkLink("https://user@protect-eu.mimecast.com/s/AbC", "www.shop.test")?.reason ?? "", /behind a user name/);
+    // look-alike hosts are not wrappers
+    matches(checkLink("https://protect-eu.mimecast.com.evil.test/s/x", "www.shop.test")?.reason ?? "", /goes to protect-eu\.mimecast\.com\.evil\.test/);
+    matches(checkLink("https://evilsafelinks.protection.outlook.com.evil.test/?url=https%3A%2F%2Fwww.shop.test", "www.shop.test")?.reason ?? "", /goes to evilsafelinks/);
+  });
+
+  it("plain links are checked as before", () => {
+    same(checkLink("https://www.shop.test/", "www.shop.test"), null);
+    same(checkLink("https://www.shop.test/", "Read more"), null);
+    same(checkLink("mailto:a@shop.test", "a@shop.test"), null);
+    same(checkLink("/relative", "x"), null);
+    same(checkLink("https://evil.test/", "www.shop.test")?.reason, "The link says shop.test but goes to evil.test.");
+    // however many slashes the address is written with, it is checked as the site it opens
+    for (const scheme of ["https:", "https:/", "https:\\", "https:///", "HTTPS:/", " https:/", "http:/"]) {
+      same(checkLink(`${scheme}evil.test/`, "www.shop.test")?.reason, "The link says shop.test but goes to evil.test.", scheme);
+      same(checkLink(`${scheme}www.shop.test/`, "www.shop.test"), null, scheme);
+    }
+    matches(checkLink("https:/www.shop.test@evil.test/", "Open")?.reason ?? "", /behind a user name/);
+    matches(checkLink("https:10.0.0.5/", "Open")?.reason ?? "", /numeric address/);
+    matches(checkLink("//evil.test/", "www.shop.test")?.reason ?? "", /goes to evil\.test/);
+  });
+
+  /** A small stand-in for the browser's DOMParser: enough for <a href="…">text</a>. */
+  class FakeDOMParser {
+    parseFromString(html: string) {
+      const parts: (string | { href: string | null; text: string; attrs: Record<string, string> })[] = [];
+      let last = 0;
+      for (const m of html.matchAll(/<a href="([^"]*)">([^<]*)<\/a>/g)) {
+        parts.push(html.slice(last, m.index), { href: m[1]!.replace(/&amp;/g, "&"), text: m[2]!, attrs: {} });
+        last = m.index! + m[0].length;
+      }
+      parts.push(html.slice(last));
+      const anchors = parts.filter((p) => typeof p !== "string").map((p) => ({
+        textContent: p.text,
+        getAttribute: (n: string) => (n === "href" ? p.href : p.attrs[n] ?? null),
+        setAttribute: (n: string, v: string) => { p.attrs[n] = v; },
+        removeAttribute: () => { p.href = null; }, // only ever the href
+      }));
+      return {
+        querySelectorAll: () => anchors,
+        body: { get innerHTML() { return parts.map((p) => (typeof p === "string" ? p : `<a${p.href == null ? "" : ` href="${p.href}"`}${Object.entries(p.attrs).map(([k, v]) => ` ${k}="${v}"`).join("")}>${p.text}</a>`)).join(""); } },
+      };
+    }
+  }
+
+  it("the check never goes on the network", () => {
+    const g = globalThis as Record<string, unknown>;
+    const saved = { fetch: g.fetch, XMLHttpRequest: g.XMLHttpRequest, DOMParser: g.DOMParser };
+    let calls = 0;
+    g.fetch = () => { calls++; throw new Error("the link check must never fetch"); };
+    g.XMLHttpRequest = class { constructor() { calls++; throw new Error("the link check must never use XMLHttpRequest"); } };
+    g.DOMParser = FakeDOMParser;
+    try {
+      const html = [ppV2("https://www.shop.test/"), safelinks("https://login.evil.test/"), "https://protect-eu.mimecast.com/s/AbC", safelinks("javascript:alert(1)"), "https://www.shop.test/"]
+        .map((h) => `<p><a href="${h.replace(/&/g, "&amp;")}">www.shop.test</a></p>`).join("");
+      const r = analyzeLinks(html);
+      same(calls, 0);
+      same(r.issues.map((i) => i.to), ["login.evil.test", "javascript:alert(1)"]);
+      same(r.notes, [{ service: "Mimecast" }]);
+      matches(r.html, /title="Goes to https:\/\/www\.shop\.test\/ \(the link passes through Proofpoint URL Defense\)"/);
+      matches(r.html, /data-ncmail-warn="The link says shop\.test but goes to login\.evil\.test\."/);
+    } finally { Object.assign(g, saved); }
+  });
+});
+
+describe("answers with names in them (apps/web/src/bidi.ts)", async () => {
+  const { isolated, parseAnswer } = await import("../../web/src/bidi.ts");
+  it("shows names, addresses and file names without direction characters, and leaves the mail's text alone", () => {
+    const a = { fromName: "A\u202eb", fromAddr: "a\u200e@b.test", subject: "S\u2066x\u200f!", text: "t\u202ex", names: ["n\u202e"], to: [{ name: "T\u202eo", address: "t@b.test" }], attachments: [{ filename: "x\u202egpj.exe" }], name: "F\u202e" };
+    const clean = { fromName: "Ab", fromAddr: "a@b.test", subject: "Sx\u200f!", text: "t\u202ex", names: ["n"], to: [{ name: "To", address: "t@b.test" }], attachments: [{ filename: "xgpj.exe" }], name: "F\u202e" };
+    expect(parseAnswer(JSON.stringify(a))).toEqual(clean);
+    expect(parseAnswer(JSON.stringify(a).replace(/[\u200e-\u2069]/g, (c) => `\\u${c.charCodeAt(0).toString(16)}`))).toEqual(clean);
+    expect(isolated("Ann Ärlig")).toBe("Ann Ärlig");
+    expect(isolated("דנה")).toBe("\u2068דנה\u2069");
   });
 });
