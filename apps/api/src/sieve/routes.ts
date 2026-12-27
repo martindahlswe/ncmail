@@ -64,7 +64,7 @@ export async function changeFilters(accountId: string, owner: string, change: (c
 export async function sieveRoutes(app: FastifyInstance) {
   app.get<{ Params: { id: string } }>("/api/accounts/:id/sieve", async (req) => {
     const c = await conn(req.params.id, req.owner);
-    const connection = { host: c.host, port: c.port, security: c.security, separate: c.separate, username: c.separate ? c.username : "" };
+    const connection = { host: c.host, port: c.port, security: c.security, separate: c.separate, custom: c.custom, username: c.separate ? c.username : "" };
     try {
       return await withSieve(c, async (s) => {
         const scripts = await s.list();

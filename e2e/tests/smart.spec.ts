@@ -96,7 +96,7 @@ test("VIPs: added from a message, tagged in the list, with their own folder, and
 
     await page.getByRole("button", { name: "Account & settings" }).click();
     const settings = page.getByRole("dialog", { name: "Settings" });
-    await settings.getByRole("navigation", { name: "Settings" }).getByRole("button", { name: "Notifications and privacy", exact: true }).click();
+    await settings.getByRole("navigation", { name: "Settings" }).getByRole("button", { name: "Notifications", exact: true }).click();
     await expect(settings.getByRole("heading", { name: "VIPs" })).toBeVisible();
     await expect(settings.getByText("sam@example.org")).toBeVisible();
     await settings.getByRole("textbox", { name: "Email address of a VIP" }).fill("alex@example.org");

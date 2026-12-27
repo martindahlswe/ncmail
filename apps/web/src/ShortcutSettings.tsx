@@ -10,7 +10,7 @@ import { usePref } from "./prefs.ts";
 const NEXT_KEY = 900;
 
 /**
- * Settings › Appearance and keyboard › Keyboard shortcuts: every command with its shortcuts. Change records new keys (a
+ * Settings › Keyboard: every command with its shortcuts. Change records new keys (a
  * sequence too: press them one after the other), which replace the command's; clashes are shown under the command; Reset
  * puts one or all back. Kept in this browser, like the theme (prefs.ts), and used at once by the keys, the command palette
  * and the list of shortcuts.

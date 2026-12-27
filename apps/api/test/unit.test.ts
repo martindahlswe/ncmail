@@ -1,4 +1,5 @@
 import { beforeAll, describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
 import { deselect } from "../src/sync.ts";
 
 // crypto.ts reads the key lazily; set it before the first use.
@@ -1587,6 +1588,87 @@ describe("Talk links in the web app (apps/web/src/talkLink.ts)", async () => {
     expect(isTalkLink("https://cloud.example.com/nc/call/abc123xy", base)).toBe(true);
     expect(isTalkLink("https://evil.example/call/abc123xy", base)).toBe(false);
     expect(isTalkLink("https://cloud.example.com/nc/call/abc123xy?next=https://evil.example", base)).toBe(false);
+  });
+});
+
+describe("people on the user's Nextcloud (src/nextcloud/people.ts)", async () => {
+  const { directRoom, plausible, statusOf, userIn } = await import("../src/nextcloud/people.ts");
+  const user = (id: string, email: string, source = "users") => ({ id, label: id.toUpperCase(), source, shareWithDisplayNameUnique: email });
+  it("counts an address as someone's only on an exact match", () => {
+    const found = [user("anna", "Anna.L@example.com"), user("annab", "anna.b@example.com"), user("team", "anna.l@example.com", "groups")];
+    expect(userIn(found, "anna.l@example.com", "me")).toEqual({ id: "anna", name: "ANNA" });
+    expect(userIn(found, "anna@example.com", "me")).toBeNull();
+    expect(userIn(found, "anna.l@example.com", "anna")).toBeNull(); // never oneself
+    expect(userIn([user("a1", "a@example.com"), user("a2", "a@example.com")], "a@example.com", "me")).toBeNull(); // no guessing between two
+    expect(userIn([user("anna", "anna")], "anna@example.com", "me")).toBeNull(); // a Nextcloud that shows user ids instead
+    expect(userIn(null, "a@example.com", "me")).toBeNull();
+  });
+  it("shows invisible, unknown and missing statuses as offline", () => {
+    for (const s of [{ status: "invisible" }, { status: "something-new", message: "" }, null, []]) expect(statusOf(s)).toEqual({ status: "offline", message: null, icon: null, clearAt: null });
+    expect(statusOf({ status: "busy", message: "x".repeat(500), icon: "🏖️", clearAt: null })).toEqual({ status: "busy", message: "x".repeat(200), icon: "🏖️", clearAt: null });
+  });
+  it("finds the one-to-one conversation by the other person's user id", () => {
+    const rooms = [{ token: "grp12345", type: 2, name: "anna" }, { token: "old12345", type: 1, name: "bo", readOnly: 1 }, { token: "dir12345", type: 1, name: "anna" }];
+    expect(directRoom(rooms, "anna").token).toBe("dir12345");
+    expect(directRoom(rooms, "bo")).toBeUndefined();
+  });
+  it("asks only about addresses", () => {
+    expect(["a@example.com", "a.b+c@example.co.uk"].every(plausible)).toBe(true);
+    expect(["", "a", "a@b", "a@@example.com", "a b@example.com", "a@example.com,b@example.com", `${"x".repeat(250)}@example.com`].some(plausible)).toBe(false);
+  });
+});
+
+describe("searching the settings (apps/web/src/settingsSearch.ts)", async () => {
+  const { SEARCH, SEARCH_PAGES, placeLabel, searchSettings } = await import("../../web/src/settingsSearch.ts");
+  const cards = (q: string, o?: Parameters<typeof searchSettings>[1]) => searchSettings(q, o).map((e) => e.card);
+  /** The settings screens: Settings.tsx and the components it shows, with the titles of their cards. */
+  const src = new URL("../../web/src/", import.meta.url);
+  const read = (f: string) => readFileSync(new URL(f, src), "utf8");
+  const files = ["Settings.tsx"];
+  for (const f of files) for (const m of read(f).matchAll(/from "\.\/(\w+\.tsx)"/g)) if (!files.includes(m[1]!) && /className="card|<(FoldCard|ServerFields) /.test(read(m[1]!))) files.push(m[1]!);
+  const titles = files.flatMap((f) => [
+    ...[...read(f).matchAll(/<h3[^>]*>(?:<Icon[^>]*\/>)?\s*([^<{]*?)\s*[<{]/g)].map((m) => m[1]!),
+    ...[...read(f).matchAll(/<(?:FoldCard|ServerFields) title="([^"]+)"/g)].map((m) => m[1]!),
+  ].filter(Boolean).map((title) => ({ f, title })));
+
+  it("has an entry for every card on the settings pages, and none for a card that is gone", () => {
+    // cards that aren't settings of their own: steps on the way, and what stands in for a card that can't be shown
+    const not = new Set(["Your key is ready", "Connect a CalDAV or CardDAV server", "Calendars and contacts", "Filters are not available"]);
+    expect(files).toEqual(expect.arrayContaining(["AccountForm.tsx", "DavSettings.tsx", "CalendarSettings.tsx", "EncryptionSetup.tsx", "FilterSettings.tsx", "NotifySettings.tsx"]));
+    const known = new Set(SEARCH.map((e) => e.card)), shown = new Set(titles.map((t) => t.title));
+    expect(titles.filter((t) => !known.has(t.title) && !not.has(t.title))).toEqual([]);
+    expect(SEARCH.filter((e) => !shown.has(e.card) || (e.otherwise && !shown.has(e.otherwise)))).toEqual([]);
+    // a card whose title the scan can't read would slip through: every card has one it can (or names it with data-card)
+    const cardsIn = files.reduce((n, f) => n + (read(f).match(/<section className="card|<(FoldCard|ServerFields) title="/g) ?? []).length, 0);
+    const unread = 3; // AccountForm: ServerFields' own card and "Your account" (a new account); DavSettings: a server's, by its name
+    expect(titles.length).toBe(cardsIn - unread);
+  });
+  it("covers every page, and only pages there are", () => {
+    const pages = new Set(SEARCH.map((e) => (e.at.kind === "account" ? `account:${e.at.tab}` : e.at.kind)));
+    expect([...pages].sort()).toEqual([...SEARCH_PAGES].sort());
+  });
+  it("finds by title, by other words, by page and by the start of a word; the title counts most", () => {
+    expect(cards("quiet")[0]).toBe("Quiet hours");
+    expect(cards("do not disturb")[0]).toBe("Quiet hours");
+    expect(cards("dark")[0]).toBe("Theme");
+    expect(cards("imap")[0]).toBe("Incoming mail (IMAP)");
+    expect(cards("vacat")).toContain("Out of office");
+    expect(cards("signature")[0]).toBe("Signatures");
+    expect(cards("signature")).toContain("Sender addresses");
+    expect(cards("E-Mail address")).toContain("Account");
+    expect(cards("privacy images")).toEqual(["Privacy"]);
+    for (const q of ["quiet imap", "   ", "zzzz", "“”"]) expect(cards(q)).toEqual([]);
+  });
+  it("leaves out what isn't there: accounts, Nextcloud, a sign-in", () => {
+    expect(cards("imap", { accounts: false })).toEqual([]);
+    expect(cards("disconnect", { nextcloud: false })).toEqual([]);
+    expect(cards("quiet", { signedIn: false })).toEqual([]);
+    expect(cards("vip", { accounts: false, nextcloud: false, signedIn: false })).toEqual(["VIPs"]);
+  });
+  it("says which page each is on", () => {
+    expect(placeLabel(searchSettings("quiet")[0]!.at)).toBe("Notifications");
+    expect(placeLabel(searchSettings("imap")[0]!.at)).toBe("Account and servers");
+    expect(placeLabel(searchSettings("caldav")[0]!.at)).toBe("Calendars and contacts");
   });
 });
 

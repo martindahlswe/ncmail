@@ -7,13 +7,11 @@ const labels = new Map<string, Label[]>(), saved = new Map<string, Saved[]>();
 const listeners = new Set<() => void>();
 const bump = () => listeners.forEach((l) => l());
 
-export async function refreshLabels(accountId: string) {
-  try {
-    const [l, s] = await Promise.all([api<Label[]>(`/accounts/${accountId}/labels`), api<Saved[]>(`/accounts/${accountId}/saved-searches`)]);
-    labels.set(accountId, l); saved.set(accountId, s);
-  } catch { /* keep what we had */ }
-  bump();
-}
+/** Reads an account's labels, or its saved searches, again (for everyone who shows them); throws when that fails. */
+export const loadLabels = (accountId: string) => api<Label[]>(`/accounts/${accountId}/labels`).then((l) => { labels.set(accountId, l); bump(); });
+export const loadSaved = (accountId: string) => api<Saved[]>(`/accounts/${accountId}/saved-searches`).then((s) => { saved.set(accountId, s); bump(); });
+/** Both; what can't be read stays as it was. */
+export async function refreshLabels(accountId: string) { await Promise.allSettled([loadLabels(accountId), loadSaved(accountId)]); }
 /** The first load: the sidebar, list and reader ask at the same moment, and share one. */
 const firstLoad = new Map<string, Promise<void>>();
 const ensureLabels = (accountId: string) => { if (!firstLoad.has(accountId)) firstLoad.set(accountId, refreshLabels(accountId).finally(() => firstLoad.delete(accountId))); };

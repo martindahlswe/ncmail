@@ -44,7 +44,7 @@ test("a mail server's name is suggested, and once used the reader says which sen
   await page.getByRole("button", { name: "Account & settings" }).click();
   const settings = page.getByRole("dialog", { name: "Settings" });
   await settings.getByRole("button", { name: new RegExp((await account()).name) }).first().click();
-  const card = settings.locator("section.card").filter({ has: page.getByRole("heading", { name: "Mail server name" }) });
+  const card = settings.locator(".fold-card", { hasText: "Mail server name" });
   await expect(card.getByText(/Not confirmed yet/)).toBeVisible();
   await card.getByRole("button", { name: `Use ${MX}` }).click();
   await expect(card.getByLabel(/^Mail server name/)).toHaveValue(MX);

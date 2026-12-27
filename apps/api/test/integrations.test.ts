@@ -18,6 +18,15 @@ const rooms = new Map<string, any>();
 const calls: string[] = [];
 let talkFeatures = ["chat-v2"], talkConfig: Record<string, unknown> = {}, policy = "";
 let failLobby = false;
+/** People on the mock: found by their whole address only, as Nextcloud's autocomplete answers; `asked` counts what was asked. */
+const PEOPLE = [
+  { id: "dana", label: "Dana Director", email: "Dana@example.org" },
+  { id: "bo", label: "Bo Builder", email: "bo@example.org" },
+  { id: NC.user, label: "Tess Tester", email: "tess@example.org" },
+];
+let hasStatus = true, peopleDown = false;
+const asked: string[] = [];
+const direct = new Map<string, any>();
 
 const call = async (path: string, o: { method?: string; body?: unknown } = {}) => {
   const r = await fetch(`${api.url}/api${path}`, { method: o.method ?? (o.body !== undefined ? "POST" : "GET"), headers: o.body !== undefined ? { "content-type": "application/json" } : undefined, body: o.body !== undefined ? JSON.stringify(o.body) : undefined });
@@ -38,10 +47,25 @@ beforeAll(async () => {
       const send = (code: number, b = "", h: Record<string, string> = { "content-type": "application/json" }) => res.writeHead(code, h).end(b);
       if (!authOk(req.headers.authorization)) return send(401);
       if (url === "/ocs/v2.php/cloud/user") return send(200, json({ id: NC.user }));
-      if (url === "/ocs/v1.php/cloud/capabilities") return send(200, json({ capabilities: { core: {}, ...(talk ? { spreed: { features: talkFeatures, config: { conversations: talkConfig } } } : {}) } }));
+      if (url === "/ocs/v1.php/cloud/capabilities") return send(200, json({ capabilities: { core: {}, ...(hasStatus ? { user_status: { enabled: true } } : {}), ...(talk ? { spreed: { features: talkFeatures, config: { conversations: talkConfig } } } : {}) } }));
       if (url === "/remote.php/dav/calendars/tester/" && req.method === "PROPFIND")
         return send(207, `<?xml version="1.0"?><d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:response><d:href>/remote.php/dav/calendars/tester/</d:href><d:propstat><d:status>HTTP/1.1 200 OK</d:status><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop></d:propstat></d:response>${cal("/remote.php/dav/calendars/tester/personal/", "Personal", ["VEVENT"])}${cal("/remote.php/dav/calendars/tester/tasks/", "Tasks", ["VTODO"])}</d:multistatus>`, { "content-type": "application/xml" });
       if (url.startsWith("/remote.php/dav/calendars/tester/") && req.method === "PUT") { objects.set(url, body); return send(201, ""); }
+      if (url === "/ocs/v2.php/core/autocomplete/get") {
+        const search = new URL(req.url!, "http://x").searchParams.get("search")!; asked.push(`who ${search}`);
+        if (peopleDown) return send(503, "");
+        return send(200, json(PEOPLE.filter((p) => p.email.toLowerCase().includes(search)).map((p) => ({ id: p.id, label: p.label, source: "users", shareWithDisplayNameUnique: p.email }))));
+      }
+      if (url.startsWith("/ocs/v2.php/apps/user_status/api/v1/statuses/")) {
+        const id = url.split("/").pop()!; asked.push(`status ${id}`);
+        if (id !== "dana") return send(404, JSON.stringify({ ocs: { meta: { status: "failure", statuscode: 404 }, data: [] } }));
+        return send(200, json({ userId: "dana", status: "dnd", message: " In a meeting ", icon: "📅", clearAt: 1_800_000_000 }));
+      }
+      if (url === "/ocs/v2.php/apps/spreed/api/v4/room" && req.method === "POST" && JSON.parse(body).roomType === 1) {
+        const { invite } = JSON.parse(body), p = PEOPLE.find((x) => x.id === invite)!;
+        if (!direct.has(invite)) direct.set(invite, { token: `dir${invite}1`, name: invite, displayName: p.label, type: 1, readOnly: 0, lastActivity: 0 });
+        return send(200, json(direct.get(invite)));
+      }
       if (url === "/ocs/v2.php/apps/spreed/api/v4/room" && req.method === "POST") {
         const b = JSON.parse(body); created.push(b);
         if (b.password && policy) return send(400, JSON.stringify({ ocs: { meta: { status: "failure", statuscode: 400 }, data: { message: policy } } }));
@@ -69,6 +93,7 @@ beforeAll(async () => {
         { token: "abc123", displayName: "Team", type: 2, readOnly: 0, lastActivity: 2 },
         { token: "ro999", displayName: "Announcements", type: 2, readOnly: 1, lastActivity: 3 },
         { token: "bot777", displayName: "Talk updates", type: 4, readOnly: 0, lastActivity: 1 },
+        ...direct.values(),
       ]));
       const chat = url.match(/^\/ocs\/v2\.php\/apps\/spreed\/api\/v1\/chat\/(\w+)$/);
       if (chat && req.method === "POST") { chats.push({ token: chat[1]!, message: JSON.parse(body).message }); return send(201, json({ id: 1 })); }
@@ -92,14 +117,14 @@ afterAll(async () => { await call(`/accounts/${acctId}`, { method: "DELETE" }).c
 
 describe("Nextcloud apps", () => {
   it("offers nothing until Nextcloud is connected", async () => {
-    expect((await call("/nextcloud/integrations")).data).toEqual({ connected: false, tasks: false, calendar: false, talk: false, talkOptions: null });
+    expect((await call("/nextcloud/integrations")).data).toEqual({ connected: false, tasks: false, calendar: false, talk: false, status: false, talkOptions: null });
     expect((await call(`/messages/${msgId}/task`, { body: { list: `${ncUrl}/remote.php/dav/calendars/tester/tasks/`, title: "x" } })).status).toBe(400);
   });
 
   it("offers what that Nextcloud has: task lists, calendars, Talk", async () => {
     expect((await call("/nextcloud/connect-password", { body: { username: NC.user, password: NC.app } })).status).toBe(200);
     expect((await call("/nextcloud/integrations")).data).toEqual({
-      connected: true, tasks: true, calendar: true, talk: true,
+      connected: true, tasks: true, calendar: true, talk: true, status: true,
       talkOptions: { forcePasswords: false, createWithPassword: false, lobby: false, eventRooms: false, description: 0 },
     });
     expect((await call("/nextcloud/calendars?kind=tasks")).data.map((c: any) => c.name)).toEqual(["Tasks"]);
@@ -219,6 +244,52 @@ describe("Nextcloud apps", () => {
     // the user's own note keeps its mentions
     await call(`/messages/${msgId}/talk`, { body: { token: "abc123", note: "@bo please", includeText: false } });
     expect(chats.at(-1)!.message).toMatch(/^@bo please\n\n/);
+  });
+
+  it("finds who has an account there by the whole address, and asks each only once", async () => {
+    const people = (emails: string[], status = false) => call("/nextcloud/people", { body: { emails, status } });
+    asked.length = 0;
+    // not oneself, not part of an address, not what is no address at all (never asked about)
+    const r = await people(["DANA@example.org ", "tess@example.org", "ana@example.org", "nobody@example.org", "not an address", ""]);
+    expect(r.data).toEqual({ people: { "dana@example.org": { id: "dana", name: "Dana Director" } } });
+    expect(asked.sort()).toEqual(["who ana@example.org", "who dana@example.org", "who nobody@example.org", "who tess@example.org"]);
+    // kept: with the status, only that is asked; without one of their own they count as offline
+    asked.length = 0;
+    expect((await people(["dana@example.org", "nobody@example.org"], true)).data.people).toEqual({
+      "dana@example.org": { id: "dana", name: "Dana Director", status: { status: "dnd", message: "In a meeting", icon: "📅", clearAt: 1_800_000_000 } },
+    });
+    await people(["dana@example.org"], true);
+    expect(asked).toEqual(["status dana"]);
+    expect((await people(["bo@example.org"], true)).data.people["bo@example.org"].status).toEqual({ status: "offline", message: null, icon: null, clearAt: null });
+    // a Nextcloud that can't be asked: nothing, and asked again next time
+    peopleDown = true;
+    expect(await people(["later@example.org"])).toEqual({ status: 200, data: { people: {} } });
+    peopleDown = false; asked.length = 0;
+    await people(["later@example.org"]);
+    expect(asked).toEqual(["who later@example.org"]);
+    expect((await people(Array.from({ length: 51 }, (_, i) => `p${i}@example.org`))).status).toBe(400);
+  });
+
+  it("says whether that Nextcloud has people's status", async () => {
+    hasStatus = false;
+    expect((await call("/nextcloud/integrations")).data.status).toBe(false);
+    hasStatus = true;
+  });
+
+  it("puts the sender's own conversation first in Share to Talk, and starts it when there is none", async () => {
+    expect((await call("/nextcloud/talk/rooms?email=dana@example.org")).data).toEqual([{ token: "", name: "Dana Director", direct: true }, { token: "abc123", name: "Team" }]);
+    expect((await call("/nextcloud/talk/rooms?email=nobody@example.org")).data).toEqual([{ token: "abc123", name: "Team" }]);
+    expect((await call(`/messages/${msgId}/talk`, { body: { email: "dana@example.org", includeText: false } })).data).toMatchObject({ ok: true, conversation: "Dana Director", url: expect.stringMatching(/\/call\/dirdana1#message_\d+$/) });
+    expect(chats.at(-1)!.token).toBe("dirdana1");
+    expect((await call("/nextcloud/talk/rooms?email=dana@example.org")).data).toEqual([{ token: "dirdana1", name: "Dana Director", direct: true }, { token: "abc123", name: "Team" }]);
+    expect((await call("/nextcloud/talk/rooms")).data[0]).toEqual({ token: "abc123", name: "Team" }); // latest first
+    expect((await call(`/messages/${msgId}/talk`, { body: { email: "nobody@example.org" } })).status).toBe(400);
+    expect((await call(`/messages/${msgId}/talk`, { body: { note: "nowhere" } })).status).toBe(400);
+  });
+
+  it("opens the conversation with a person, starting it if there is none", async () => {
+    expect((await call("/nextcloud/talk/direct", { body: { email: "bo@example.org" } })).data).toEqual({ token: "dirbo1", url: `${ncUrl}/call/dirbo1`, name: "Bo Builder" });
+    expect(await call("/nextcloud/talk/direct", { body: { email: "nobody@example.org" } })).toMatchObject({ status: 400, data: { error: "That person has no account on your Nextcloud." } });
   });
 
   it("refuses read-only conversations and ones you are not in", async () => {

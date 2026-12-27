@@ -319,7 +319,7 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
   /** "Make a filter from this message": the message it is made from */
   const [filterFrom, setFilterFrom] = useState<string | null>(null);
   const followUps = useFollowUps();
-  // ---- how the list looks (Settings › Appearance and keyboard › Message list, and the View menu) ----
+  // ---- how the list looks (Settings › Appearance › Message list, and the View menu) ----
   const [layout, setLayout] = usePref("listLayout");
   const [picturesPref, setPictures] = usePref("listPictures");
   const [groupPref, setGroupPref] = usePref("listGroupDates");

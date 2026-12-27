@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 import type { AccountSummary } from "@ncmail/shared";
 import { api } from "./api.ts";
 import { Icon } from "./icons.tsx";
-import { useRun } from "./settingsKit.tsx";
+import { useLoad, useRun } from "./settingsKit.tsx";
 
 interface EncryptionSettings { lookUpKeys: boolean; keepAutocryptKeys: boolean; sendAutocrypt: boolean; autoEncrypt: boolean }
 interface EncryptionState { settings: EncryptionSettings; hasPgpKey: boolean; addresses: string[] }
@@ -38,12 +38,11 @@ export function EncryptionSetup({ account, keys, onChanged }: { account: Account
   const [made, setMade] = useState<{ id: string; emails: string[] } | null>(null);
   const [publish, setPublish] = useState<Publishable[] | null>(null);
 
-  const { setErr } = save;
-  const load = useCallback(() => api<EncryptionState>(`/accounts/${account.id}/encryption`).then(setState).catch((e) => setErr(e.message)), [account.id, setErr]);
+  const load = useCallback(() => api<EncryptionState>(`/accounts/${account.id}/encryption`).then(setState), [account.id]);
   // asks your provider, so it comes after the rest
-  const loadPublish = useCallback(() => api<{ addresses: Publishable[] }>(`/accounts/${account.id}/encryption/publish`).then((r) => setPublish(r.addresses)).catch(() => setPublish([])), [account.id]);
-  useEffect(() => { load(); }, [load, keys]);
-  useEffect(() => { if (state?.hasPgpKey) loadPublish(); else setPublish(null); }, [state?.hasPgpKey, loadPublish]);
+  const loadPublish = useCallback(() => api<{ addresses: Publishable[] }>(`/accounts/${account.id}/encryption/publish`).then((r) => setPublish(r.addresses)), [account.id]);
+  const loaded = useLoad(load, [load, keys]);
+  const published = useLoad(async () => { if (state?.hasPgpKey) await loadPublish(); else setPublish(null); }, [state?.hasPgpKey, loadPublish]);
 
   // shown at once, saved right away (and put back as it was when saving fails)
   const set = (patch: Partial<EncryptionSettings>) => {
@@ -67,7 +66,7 @@ export function EncryptionSetup({ account, keys, onChanged }: { account: Account
     await loadPublish();
   }, `Sent your key to ${p.submissionAddress}`);
 
-  if (!state) return save.note;
+  if (!state) return <section className="card"><h3>Finding and sharing keys</h3>{loaded.view("Loading the encryption settings…")}</section>;
   const s = state.settings;
   const addresses = state.addresses.length ? state.addresses.join(", ") : "this account";
   return (
@@ -112,11 +111,11 @@ export function EncryptionSetup({ account, keys, onChanged }: { account: Account
           )}
         </section>
       )}
-      {state.hasPgpKey && publish && (
+      {state.hasPgpKey && (
         <section className="card" aria-labelledby="key-publish">
           <h3 id="key-publish">Publish your key</h3>
           <p className="hint">Your mail provider can keep a directory of keys. Once yours is in it, anyone can find it and write to you encrypted.</p>
-          <div className="list">
+          {!publish ? published.view("Asking your mail provider…") : <div className="list">
             {publish.map((p) => (
               <div className="list-row" key={p.email}>
                 <div className="list-row-title">
@@ -138,7 +137,7 @@ export function EncryptionSetup({ account, keys, onChanged }: { account: Account
               </div>
             ))}
             {publish.length === 0 && <div className="hint">You have no OpenPGP key for this account's sender addresses.</div>}
-          </div>
+          </div>}
           {pub.note}
         </section>
       )}
