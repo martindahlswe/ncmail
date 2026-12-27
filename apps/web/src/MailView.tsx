@@ -27,7 +27,7 @@ import { nextAfter } from "./nextAfter.ts";
 import { BULK, MESSAGE, startMailDrag, type Dropped } from "./mailDrag.ts";
 import { Resizer } from "./Resizer.tsx";
 import { useContextMenu } from "./ContextMenu.tsx";
-import { forwardAsAttachmentInit, forwardInit, replyInit, replyToListInit } from "./replies.ts";
+import { forwardAsAttachmentInit, forwardInit, readAll, replyInit, replyToListInit } from "./replies.ts";
 import { MakeFilter, PickTime, SourceModal } from "./modals.tsx";
 import { cancelReminder, followUpMenu, followUpOf, remindMe, useFollowUps } from "./followUps.ts";
 import { timeMenu, whenLabel } from "./schedule.tsx";
@@ -818,8 +818,8 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
   };
   /** The original messages attached whole (.eml), not quoted; one message also picks the address it reached. */
   const forwardAsAttachments = async (rows: MessageItem[]) => {
-    const first = rows.length === 1 ? await cload<MessageFull>(`/messages/${rows[0]!.id}`).catch(() => undefined) : undefined;
-    onCompose(forwardAsAttachmentInit(rows, accounts, acctOf(rows[0]!), first));
+    const loaded = await readAll(rows, (id) => cload<MessageFull>(`/messages/${id}`));
+    onCompose(forwardAsAttachmentInit(rows, accounts, acctOf(rows[0]!), loaded));
   };
   /** Labels as on/off switches: checked when every one of `rows` has it, so choosing it adds or removes it for all. */
   const labelItems = (rows: MessageItem[]): MenuItem[] => allLabels.length

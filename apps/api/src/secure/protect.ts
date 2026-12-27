@@ -1,8 +1,7 @@
-import { createRequire } from "node:module";
-const addressparser: (s: string, o?: { flatten?: boolean }) => { address?: string }[] = createRequire(import.meta.url)("nodemailer/lib/addressparser");
-/** The first address of a From header, read the way nodemailer and mailparser read it (a <...> inside a comment does not count). */
-export const fromAddress = (v: string) => addressparser(v, { flatten: true })[0]?.address ?? "";
-import { addrOf, type Protocol, type SecurityInfo, type StoredKey } from "./types.ts";
+import { simpleParser } from "mailparser";
+import { pool } from "../db.ts";
+import { baseSubject } from "../threads.ts";
+import { addrOf, fromAddress, type EncryptionInfo, type Protocol, type SecurityInfo, type SignatureInfo, type SignatureStatus, type StoredKey } from "./types.ts";
 import {
   assemblePgpEncrypted, assembleSigned, assembleSmimeEnveloped, entityOf, headerValue, parseContentType, parseHeaders, partBody,
   secureKindOf, splitMessage, splitMultipart, trimTrailingCrlf, type Header,
@@ -26,10 +25,42 @@ export async function recipientKeys(owner: string, recipients: string[], protoco
   return found;
 }
 
+/** What stands outside for a subject that is only inside the encrypted part ("..." as most mail programs write it, "[...]" in RFC 9788). */
+const HIDDEN = ["...", "[...]"];
+/**
+ * Whether an encrypted message must not show its subject outside: it answers or passes on one whose own subject was only
+ * inside the encryption, or continues a conversation with one. Other mail keeps its subject readable.
+ */
+async function subjectIsSecret(owner: string, raw: Buffer): Promise<boolean> {
+  const hs = parseHeaders(splitMessage(raw).head);
+  const line = hs.find((h) => h.name.toLowerCase() === "subject");
+  const subject = line ? (await simpleParser(Buffer.from(`${line.raw}\r\n\r\n`, "latin1"))).subject?.trim() : "";
+  if (!subject) return false;
+  const ids = ["in-reply-to", "references"].flatMap((n) => (headerValue(hs, n) ?? "").split(/\s+/)).filter(Boolean);
+  const mine = "from messages m join folders f on f.id = m.folder_id join accounts a on a.id = f.account_id where a.owner = $1";
+  const { rowCount: answered } = await pool.query(`select 1 ${mine} and m.message_id = any($2::text[]) and (m.subject_inner or m.subject = any($3::text[])) limit 1`, [owner, ids, HIDDEN]);
+  if (answered) return true;
+  const base = baseSubject(subject);
+  return (await pool.query(`select distinct m.subject ${mine} and m.subject_inner`, [owner])).rows.some((r) => baseSubject(r.subject) === base);
+}
+
+/** The subject put inside, for the part that is encrypted, and "..." outside. */
+function hideSubject(raw: Buffer): { outer: Header[]; entity: Buffer } {
+  const { outer, entity } = entityOf(raw);
+  const subject = outer.find((h) => h.name.toLowerCase() === "subject");
+  if (!subject) return { outer, entity };
+  const { head, body } = splitMessage(entity);
+  const lines = parseHeaders(head).map((h) => (h.name.toLowerCase() === "content-type" ? `${h.raw.trimEnd().replace(/;$/, "")};\r\n protected-headers="v1"` : h.raw));
+  return {
+    outer: outer.map((h) => (h === subject ? { name: "Subject", value: HIDDEN[0]!, raw: `Subject: ${HIDDEN[0]}` } : h)),
+    entity: Buffer.concat([Buffer.from([...lines, subject.raw].join("\r\n") + "\r\n\r\n", "latin1"), body]),
+  };
+}
+
 /**
  * Sign and/or encrypt a finished message. The message's own headers stay readable (a mail server needs them to deliver it);
  * the content is wrapped as multipart/signed, multipart/encrypted (PGP/MIME) or application/pkcs7-mime (S/MIME).
- * Signing happens first, so what gets encrypted is the signed message.
+ * Signing happens first, so what gets encrypted is the signed message. Only a subject that came to you hidden stays hidden.
  */
 export async function protectMessage(owner: string, raw: Buffer, from: string, recipients: string[], req: SecurityRequest): Promise<Buffer> {
   if (!req.sign && !req.encrypt) return raw;
@@ -46,7 +77,7 @@ export async function protectMessage(owner: string, raw: Buffer, from: string, r
     if (self && !targets.some((t) => t.id === self.id)) targets.push(self);
   }
 
-  let { outer, entity } = entityOf(raw);
+  let { outer, entity } = req.encrypt && await subjectIsSecret(owner, raw) ? hideSubject(raw) : entityOf(raw);
   let msg = raw;
   if (own) {
     const bytes = trimTrailingCrlf(entity);
@@ -63,12 +94,12 @@ export async function protectMessage(owner: string, raw: Buffer, from: string, r
 
 /**
  * A draft of a message marked for encryption, encrypted to the sender's own key only, so the copy on the mail server is not
- * readable there. The headers stay readable, as on a sent message. Null when the sender has no own key to decrypt it with again.
+ * readable there. The headers are treated as on a sent message. Null when the sender has no own key to decrypt it with again.
  */
 export async function encryptDraft(owner: string, raw: Buffer, from: string, protocol: Protocol): Promise<Buffer | null> {
   const self = await ownEncryptionKey(owner, addrOf(from), protocol);
   if (!self) return null;
-  const { outer, entity } = entityOf(raw);
+  const { outer, entity } = await subjectIsSecret(owner, raw) ? hideSubject(raw) : entityOf(raw);
   return protocol === "pgp" ? assemblePgpEncrypted(outer, await pgpEncrypt(entity, [self])) : assembleSmimeEnveloped(outer, smimeEncrypt(entity, [self]));
 }
 
@@ -82,7 +113,53 @@ export async function openDraft(owner: string, raw: Buffer): Promise<{ raw: Buff
 }
 
 // ------------------------------------------------------------------ reading
-const join = (outer: Header[], part: Buffer) => Buffer.concat([Buffer.from(outer.map((h) => h.raw).join("\r\n") + "\r\n", "latin1"), part]);
+/**
+ * Header fields that a signed or encrypted part may carry itself, so that they are protected too: these replace the outer
+ * ones, which may only be a placeholder such as "...".
+ */
+const PROTECTED = new Set(["subject", "to", "cc", "reply-to", "date", "message-id", "in-reply-to", "references"]);
+
+/** A header line as every parser reads it: a printable name, and no line that some would take for the empty one that ends the headers. Null when it is none. */
+function plainHeader(h: Header): string | null {
+  if (!/^[!-9;-~]+$/.test(h.name) || !h.raw.startsWith(h.name)) return null;
+  return h.raw.replace(/\r\n/g, "\n").replace(/[\x00-\x08\x0b-\x1f\x7f]/g, " ").split("\n").filter((l, i) => i === 0 || l.trim()).join("\r\n");
+}
+const block = (hs: Header[]) => hs.map(plainHeader).filter((l) => l !== null).map((l) => l + "\r\n").join("");
+
+/**
+ * The outer headers in front of a part opened from inside them, and whether the part carried header fields of its own, which
+ * then replace the outer ones. The part's body stays the body whatever the outer lines are, so what was signed or encrypted
+ * is what is shown, all of it and nothing else. A From inside is not taken: the sender shown stays the outer one, which the
+ * signature, the mail server's checks and the warnings are all judged against.
+ */
+export function joinPart(outerHeaders: Header[], part: Buffer): { message: Buffer; protectedHeaders: boolean } {
+  const { head, body } = splitMessage(part);
+  const inner = parseHeaders(head);
+  const lower = (h: Header) => h.name.toLowerCase();
+  const own = new Set(inner.map(lower).filter((n) => PROTECTED.has(n)));
+  const outer = outerHeaders.filter((h) => !lower(h).startsWith("content-") && !own.has(lower(h)));
+  // (a line of the part's own ends the outer lines, in case the part begins with something that reads as a continuation)
+  const front = block(outer) + (/^[ \t]/.test(head) ? "MIME-Version: 1.0\r\n" : "");
+  if (!own.size) return { message: Buffer.concat([Buffer.from(front, "latin1"), part]), protectedHeaders: false };
+  // the outer headers as the sender sent them (HP-Outer, RFC 9788) are only a record of what was outside
+  const kept = inner.filter((h) => !["from", "hp-outer"].includes(lower(h)));
+  return { message: Buffer.concat([Buffer.from(front + block(kept) + "\r\n", "latin1"), body]), protectedHeaders: true };
+}
+
+/** Of the signatures found in the layers of a message, the one that says the least good about it. */
+const SIGNATURE_RANK: SignatureStatus[] = ["valid", "untrusted", "expired", "mismatch", "unknown-key", "invalid"];
+function worstSignature(a?: SignatureInfo, b?: SignatureInfo): SignatureInfo | undefined {
+  if (!a || !b) return a ?? b;
+  const rank = (s: SignatureInfo) => SIGNATURE_RANK.indexOf(s.status) * 2 + (s.revocationUnchecked ? 1 : 0);
+  return rank(b) > rank(a) ? b : a;
+}
+/** The same for encryption: a layer that could not be opened, or that nothing vouches for, is said of the whole. */
+function worstEncryption(a?: EncryptionInfo, b?: EncryptionInfo): EncryptionInfo | undefined {
+  if (!a || !b) return a ?? b;
+  const rank = (e: EncryptionInfo) => ["decrypted", "no-key", "failed"].indexOf(e.status) * 2 + (e.authenticated === false ? 1 : 0);
+  const worst = rank(b) > rank(a) ? b : a;
+  return a.authenticated === false || b.authenticated === false ? { ...worst, authenticated: false } : worst;
+}
 
 /**
  * Open a protected message: decrypt it if it is encrypted, check any signature, and return the message to show
@@ -100,6 +177,12 @@ export async function inspectSecure(owner: string, raw: Buffer, depth = 0, sende
   const outer = hs.filter((h) => !/^content-/i.test(h.name));
   const from = (sender ?? fromAddress(headerValue(hs, "from") ?? "")).trim().toLowerCase();
   const { params } = parseContentType(headerValue(hs, "content-type"));
+  const inside = async (part: Buffer) => {
+    const { message, protectedHeaders } = joinPart(outer, part);
+    const nested = await inspectSecure(owner, message, depth + 1, from);
+    if (protectedHeaders) nested.security.protectedHeaders = true;
+    return nested;
+  };
 
   try {
     if (kind === "pgp-signed" || kind === "smime-signed") {
@@ -109,34 +192,34 @@ export async function inspectSecure(owner: string, raw: Buffer, depth = 0, sende
       const sigBody = partBody(parts[1]!).body;
       const signature = kind === "pgp-signed" ? await pgpVerify(parts[0]!, sigBody.toString("utf8"), known.filter((k) => k.kind === "pgp"), from)
         : readSigned(sigBody).verify(parts[0]!, known.filter((k) => k.kind === "smime"), from);
-      const nested = await inspectSecure(owner, join(outer, parts[0]!), depth + 1, from);
-      return { inner: nested.inner, security: { ...nested.security, signature } };
+      const nested = await inside(parts[0]!);
+      return { inner: nested.inner, security: { ...nested.security, signature: worstSignature(signature, nested.security.signature) } };
     }
     if (kind === "smime-opaque-signed") {
       const cms = readSigned(partBody(Buffer.concat([Buffer.from(hs.filter((h) => /^content-/i.test(h.name)).map((h) => h.raw).join("\r\n") + "\r\n\r\n", "latin1"), body])).body);
       const known = (await knownKeys(owner)).filter((k) => k.kind === "smime");
       const signature = cms.verify(null, known, from);
-      const nested = await inspectSecure(owner, join(outer, cms.content ?? Buffer.alloc(0)), depth + 1, from);
-      return { inner: nested.inner, security: { ...nested.security, signature } };
+      const nested = await inside(cms.content ?? Buffer.alloc(0));
+      return { inner: nested.inner, security: { ...nested.security, signature: worstSignature(signature, nested.security.signature) } };
     }
     if (kind === "pgp-encrypted") {
       const parts = splitMultipart(body, params.boundary ?? "");
       if (parts.length < 2) throw new Error("the encrypted part is missing");
       const r = await pgpDecrypt(partBody(parts[1]!).body.toString("utf8"), await privateKeys(owner, "pgp"), (await knownKeys(owner)).filter((k) => k.kind === "pgp"), from);
       if (!("data" in r)) return { inner: raw, security: { encryption: r.info } };
-      const nested = await inspectSecure(owner, join(outer, r.data), depth + 1, from);
-      return { inner: nested.inner, security: { encryption: r.info, signature: nested.security.signature ?? r.signature, ...(nested.security.encryption ? {} : {}) } };
+      const nested = await inside(r.data);
+      return { inner: nested.inner, security: { ...nested.security, encryption: worstEncryption(nested.security.encryption, r.info), signature: worstSignature(nested.security.signature, r.signature) } };
     }
     // smime-encrypted
     const der = partBody(Buffer.concat([Buffer.from(hs.filter((h) => /^content-/i.test(h.name)).map((h) => h.raw).join("\r\n") + "\r\n\r\n", "latin1"), body])).body;
     const plain = smimeDecrypt(der, await privateKeys(owner, "smime"));
     if (plain === "no-key") return { inner: raw, security: { encryption: { protocol: "smime", status: "no-key", message: "This message is encrypted for a certificate you do not have." } } };
-    const nested = await inspectSecure(owner, join(outer, plain), depth + 1, from);
+    const nested = await inside(plain);
     // CMS enveloped data carries no integrity check: only a valid signature by the sender vouches for what was decrypted
     const sig = nested.security.signature;
     const authenticated = sig?.status === "valid" && !!from && !!sig.signer?.emails.includes(from);
     const message = authenticated ? "Decrypted with your certificate." : "Decrypted with your certificate, but it is not signed by the sender, so it may have been changed on the way. Remote content is not loaded.";
-    return { inner: nested.inner, security: { encryption: { protocol: "smime", status: "decrypted", message, authenticated }, signature: sig } };
+    return { inner: nested.inner, security: { ...nested.security, encryption: worstEncryption({ protocol: "smime", status: "decrypted", message, authenticated }, nested.security.encryption) } };
   } catch (e: any) {
     const protocol: Protocol = kind.startsWith("pgp") ? "pgp" : "smime";
     const msg = `This ${protocol === "pgp" ? "PGP" : "S/MIME"} message could not be processed (${e.message}).`;

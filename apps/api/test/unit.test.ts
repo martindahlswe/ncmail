@@ -657,7 +657,7 @@ describe("S/MIME key files and signature trust", async () => {
   });
 
   it("reads the sender of a signed message the way the rest of the app does", async () => {
-    const { fromAddress } = await import("../src/secure/protect.ts");
+    const { fromAddress } = await import("../src/secure/types.ts");
     expect(fromAddress("Alice (<mallory@x.example>) <alice@bank.example>")).toBe("alice@bank.example");
     expect(fromAddress("(<mallory@x.example>) alice@bank.example")).toBe("alice@bank.example");
     expect(fromAddress("Alice <alice@bank.example>")).toBe("alice@bank.example");

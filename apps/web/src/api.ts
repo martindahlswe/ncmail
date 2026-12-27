@@ -58,7 +58,7 @@ export interface MessageItem {
 }
 export type SignatureStatus = "valid" | "untrusted" | "mismatch" | "expired" | "invalid" | "unknown-key";
 export interface SecurityInfo {
-  signature?: { protocol: "pgp" | "smime"; status: SignatureStatus; message: string; canSave?: boolean; signer?: { name: string; email: string; fingerprint: string; emails: string[] } };
+  signature?: { protocol: "pgp" | "smime"; status: SignatureStatus; message: string; canSave?: boolean; /** S/MIME: whether the certificate was revoked since was not looked up */ revocationUnchecked?: boolean; signer?: { name: string; email: string; fingerprint: string; emails: string[] } };
   /** authenticated: false when nothing proves the decrypted content is unchanged from the sender (S/MIME without their signature). */
   encryption?: { protocol: "pgp" | "smime"; status: "decrypted" | "no-key" | "failed"; message: string; authenticated?: boolean };
 }

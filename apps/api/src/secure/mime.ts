@@ -11,11 +11,14 @@ const CRLF = "\r\n";
 const crlf = (s: string) => s.replace(/\r?\n/g, CRLF);
 
 export function splitMessage(raw: Buffer): { head: string; body: Buffer } {
-  const crlf2 = raw.indexOf("\r\n\r\n"), lf2 = raw.indexOf("\n\n");
-  const useCr = crlf2 >= 0 && (lf2 < 0 || crlf2 <= lf2);
-  const at = useCr ? crlf2 : lf2;
-  if (at < 0) return { head: raw.toString("latin1"), body: Buffer.alloc(0) };
-  return { head: raw.subarray(0, at).toString("latin1"), body: raw.subarray(at + (useCr ? 4 : 2)) };
+  // the first empty line ends the headers, whatever the line ends before it look like (as the parser of the shown message has it)
+  for (let start = 0; start < raw.length;) {
+    const lf = raw.indexOf(10, start);
+    if (lf < 0) break;
+    if (lf === start || (lf === start + 1 && raw[start] === 13)) return { head: raw.subarray(0, start).toString("latin1").replace(/\r?\n$/, ""), body: raw.subarray(lf + 1) };
+    start = lf + 1;
+  }
+  return { head: raw.toString("latin1"), body: Buffer.alloc(0) };
 }
 
 /** Header block -> list of headers; folded lines are joined into one value, and `raw` keeps the original text for re-emitting. */
