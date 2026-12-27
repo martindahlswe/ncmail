@@ -39,13 +39,26 @@ export function parseUnsubscribe(lines: { key: string; line: string }[] | undefi
   return { http: http && http.length <= 2000 ? http : null, mailto: mailto && mailto.length <= 2000 ? mailto : null, oneClick, signatures };
 }
 
-/** The one address a mailto: link names first; its subject, body and other recipients are not used. */
+/** The one address a mailto: link names first; its body and other recipients are not used. */
 export function mailtoAddress(mailto: string | null | undefined): string | null {
   if (!mailto) return null;
   let to: string;
   try { to = decodeURIComponent(mailto.slice(7).split("?")[0]!); } catch { return null; }
   to = to.split(",")[0]!.trim();
   return /^[^\s@,;:<>()"\\]+@[^\s@,;:<>()"\\]+\.[^\s@,;:<>()"\\]+$/.test(to) ? to : null;
+}
+
+/** The subject a mailto: link asks for (lists tell subscribers apart by it): one plain line of at most 200 characters, else "unsubscribe". Its other fields are not used. */
+export function mailtoSubject(mailto: string | null | undefined): string {
+  for (const p of (mailto ?? "").split("?").slice(1).join("?").split("&")) {
+    const i = p.indexOf("=");
+    if (i < 0 || p.slice(0, i).toLowerCase() !== "subject") continue;
+    let s: string;
+    try { s = decodeURIComponent(p.slice(i + 1)).trim(); } catch { break; }
+    if (s && [...s].length <= 200 && !/[\p{Cc}\u2028\u2029]/u.test(s)) return s;
+    break;
+  }
+  return "unsubscribe";
 }
 
 /** host is domain d or a subdomain of it */

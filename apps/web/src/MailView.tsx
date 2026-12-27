@@ -806,6 +806,7 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
 
   // ---- right-click menus ----
   const acctOf = (r: MessageItem) => r.accountId ?? folders.find((f) => f.id === r.folderId)?.accountId ?? folder.accountId;
+  const placeOf = (r: MessageItem) => folders.find((f) => f.id === r.folderId) ?? folder;
   const compose = async (r: MessageItem, kind: "reply" | "replyAll" | "replyList" | "forward" | "draft") => {
     try {
       if (kind === "draft") {
@@ -813,13 +814,13 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
         return onCompose({ accountId: d.accountId, identityId: d.identityId ?? undefined, to: d.to, cc: d.cc, bcc: d.bcc, subject: d.subject, body: d.text, html: d.html ?? undefined, inReplyTo: d.inReplyTo ?? undefined, references: d.references, attachments: d.attachments, draftUid: d.uid, security: d.security ?? undefined, readReceipt: !!d.readReceipt });
       }
       const m = await cload<MessageFull>(`/messages/${r.id}`);
-      onCompose(kind === "forward" ? forwardInit(m, accounts, acctOf(r)) : kind === "replyList" ? replyToListInit(m, accounts, acctOf(r)) : replyInit(m, accounts, acctOf(r), kind === "replyAll"));
+      onCompose(kind === "forward" ? forwardInit(m, accounts, acctOf(r), placeOf(r)) : kind === "replyList" ? replyToListInit(m, accounts, acctOf(r), placeOf(r)) : replyInit(m, accounts, acctOf(r), kind === "replyAll", placeOf(r)));
     } catch (e: any) { toast({ message: e.message, kind: "error" }); }
   };
   /** The original messages attached whole (.eml), not quoted; one message also picks the address it reached. */
   const forwardAsAttachments = async (rows: MessageItem[]) => {
     const loaded = await readAll(rows, (id) => cload<MessageFull>(`/messages/${id}`));
-    onCompose(forwardAsAttachmentInit(rows, accounts, acctOf(rows[0]!), loaded));
+    onCompose(forwardAsAttachmentInit(rows, accounts, acctOf(rows[0]!), loaded, placeOf(rows[0]!)));
   };
   /** Labels as on/off switches: checked when every one of `rows` has it, so choosing it adds or removes it for all. */
   const labelItems = (rows: MessageItem[]): MenuItem[] => allLabels.length

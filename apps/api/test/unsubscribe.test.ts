@@ -119,10 +119,10 @@ describe("unsubscribe", () => {
     } finally { answer = 200; }
   });
 
-  it("mails one address of the list from the address it writes to, with fixed words", async () => {
+  it("mails one address of the list from the address it writes to, with the subject it asks for and our own text", async () => {
     const r = await unsubscribe("One click, not signed");
     expect(r.data).toEqual({ done: true, method: "mail", target: "leave@news.example.org" });
-    const hit = await waitFor(async () => (await mailpit.recent()).find((m) => m.Subject === "unsubscribe" && m.To?.[0]?.Address === "leave@news.example.org"), { what: "the unsubscribe mail" });
+    const hit = await waitFor(async () => (await mailpit.recent()).find((m) => m.Subject === "remove me" && m.To?.[0]?.Address === "leave@news.example.org"), { what: "the unsubscribe mail" });
     const m = await mailpit.get(hit.ID);
     expect(m.To.map((t: any) => t.Address)).toEqual(["leave@news.example.org"]);
     expect(m.Cc ?? []).toEqual([]);

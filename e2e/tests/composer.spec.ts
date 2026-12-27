@@ -152,7 +152,7 @@ test("offers to encrypt when everyone can get encrypted mail, with a lock on eac
   // someone without a key: no offer, and no lock on their chip
   await to.fill("nokey@example.net"); await to.press("Enter");
   await expect(hint).toHaveCount(0);
-  await expect(composer.locator(".rcpt-chip", { hasText: "nokey@example.net" }).locator(".chip-lock")).toHaveCount(0);
+  await expect(composer.locator(".rcpt-chip", { hasText: "nokey@example.net" }).getByRole("img", { name: "No key for nokey@example.net: they can't get encrypted mail yet" })).toBeVisible(); // an open lock
   await composer.locator(".rcpt-chip", { hasText: "nokey@example.net" }).getByRole("button", { name: /^Remove/ }).click();
 
   await hint.getByRole("button", { name: "Encrypt" }).click();

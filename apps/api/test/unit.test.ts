@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { deselect } from "../src/sync.ts";
 
@@ -3070,5 +3070,175 @@ describe("rights on older mail servers (src/acl.ts)", async () => {
     expect(modernRights("lrd")).toBe("lrtex");
     expect(modernRights("lrkxtecd")).toBe("lrkxtecd"); // a newer server's own summary letters change nothing
     expect(legacyRights("lrswipkxtea")).toBe("lrswipcda");
+  });
+});
+
+describe("what goes into an outgoing message", async () => {
+  const { parseRecipient, recipientText } = await import("../src/recipients.ts");
+  const { cleanMessageId, cleanReferences, checkSubject } = await import("../src/send.ts");
+  const { emlName, fileType, messagePart, shortFilename } = await import("../src/uploads.ts");
+  const { mailtoSubject } = await import("../src/listunsub.ts");
+  const { withDate } = await import("../src/followups.ts");
+
+  it("leaves out a name that only repeats the address, and takes one out of its quotes", () => {
+    for (const s of ['"anna@example.org" <anna@example.org>', "'anna@example.org' <anna@example.org>", "Anna@Example.org <anna@example.org>"]) {
+      expect(parseRecipient(s), s).toEqual({ name: "", address: "anna@example.org" });
+    }
+    expect(parseRecipient('"other@example.org" <anna@example.org>')).toBeNull();
+    expect(parseRecipient('"\\"Doe, Jane\\"" <jane@example.org>')).toEqual({ name: "Doe, Jane", address: "jane@example.org" });
+    expect(parseRecipient('"Doe, Jane" <jane@example.org>')).toEqual({ name: "Doe, Jane", address: "jane@example.org" });
+  });
+  it("reads a draft's recipients as ones that can be sent to", () => {
+    expect(recipientText({ name: "jane@example.org", address: "jane@example.org" })).toBe("jane@example.org");
+    expect(recipientText({ name: '"Doe, Jane"', address: "jane@example.org" })).toBe('"Doe, Jane" <jane@example.org>');
+    expect(recipientText({ name: "x <other@example.org>", address: "jane@example.org" })).toBe("jane@example.org"); // never another address in the name
+    for (const name of ["jane@example.org", 'Jane "JD" Doe', "a <b", "Doe, Jane\\"]) expect(parseRecipient(recipientText({ name, address: "jane@example.org" }))?.address).toBe("jane@example.org");
+  });
+  it("keeps the first and the latest 20 clean ids of a long conversation", () => {
+    const ids = Array.from({ length: 60 }, (_, i) => `<m${i}@x.test>`);
+    expect(cleanReferences(ids)).toEqual([ids[0], ...ids.slice(-20)]);
+    expect(cleanReferences(["<a@x>", "b@x", "", "two words", "<c@x>\r\nBcc: y@z", "<d@x> <e@x>"])).toEqual(["<a@x>", "<b@x>", "<d@x>", "<e@x>"]);
+    expect(cleanMessageId("<a@x")).toBeNull();
+    expect(cleanMessageId(undefined)).toBeNull();
+  });
+  it("says when a subject is too long", () => {
+    expect(() => checkSubject("x".repeat(998))).not.toThrow();
+    expect(() => checkSubject("x".repeat(999))).toThrow(/at most 998 characters/);
+  });
+  it("shortens a long file name but keeps its extension", () => {
+    const long = shortFilename(`${"å".repeat(400)}.pdf`);
+    expect([...long]).toHaveLength(255);
+    expect(long.endsWith("å.pdf")).toBe(true);
+    expect(shortFilename("a\r\nb.txt")).toBe("a  b.txt");
+    expect(shortFilename("x".repeat(300))).toBe("x".repeat(255));
+    expect(emlName(`${"x".repeat(79)} and more`)).toBe(`${"x".repeat(79)}.eml`); // no space before .eml after the cut
+  });
+  it("takes a file's type only when it is one", () => {
+    expect(fileType("Text/Plain; charset=\"utf-8\"; name=x")).toBe("text/plain; charset=utf-8");
+    expect(fileType("application/pdf")).toBe("application/pdf");
+    for (const bad of [undefined, "", "pdf", "text/", "a/b/c", "text/pl ain", "text/x\r\nBcc: a@b"]) expect(fileType(bad), String(bad)).toBe("application/octet-stream");
+  });
+  it("attaches a whole message with CRLF line ends, or as a file when mail can't carry it so", () => {
+    const ok = messagePart("a.eml", Buffer.from("Subject: x\n\nhello\r\nthere\r"));
+    expect([ok.contentType, ok.content.toString()]).toEqual(["message/rfc822", "Subject: x\r\n\r\nhello\r\nthere\r\n"]);
+    expect(messagePart("a.eml", Buffer.from(`Subject: x\r\n\r\n${"y".repeat(998)}\r\n`)).contentType).toBe("message/rfc822");
+    for (const raw of [`Subject: x\r\n\r\n${"y".repeat(999)}\r\n`, "Subject: x\r\n\r\na\0b"]) {
+      const m = messagePart("a", Buffer.from(raw));
+      expect([m.contentType, m.filename, m.content.toString()]).toEqual(["application/octet-stream", "a.eml", raw]);
+    }
+  });
+  it("unsubscribes with the subject the list asks for, when it is a plain line", () => {
+    expect(mailtoSubject("mailto:a@b.test?subject=remove%20me&body=x")).toBe("remove me");
+    expect(mailtoSubject("mailto:a@b.test?body=x&Subject=u-123")).toBe("u-123");
+    for (const m of ["mailto:a@b.test", "mailto:a@b.test?subject=", "mailto:a@b.test?subject=a%0D%0ABcc:x@y.test", `mailto:a@b.test?subject=${"x".repeat(201)}`, "mailto:a@b.test?subject=%E0%A4%A"]) expect(mailtoSubject(m), m).toBe("unsubscribe");
+  });
+  it("dates a message without touching what follows its headers", () => {
+    const inner = Buffer.concat([Buffer.from("\r\n\r\n--b\r\nDate: inside\r\n\r\n"), Buffer.from([0, 200, 255, 10, 10])]);
+    const d = new Date("2026-05-04T10:00:00Z");
+    const out = withDate(Buffer.concat([Buffer.from("Subject: x\r\nDate: Wed, 01 Jan 2020 10:00:00\r\n +0000\r\nTo: a@b.test"), inner]), d);
+    expect(out.subarray(-inner.length).equals(inner)).toBe(true);
+    expect(out.subarray(0, -inner.length).toString()).toBe("Subject: x\r\nDate: Mon, 04 May 2026 10:00:00 +0000\r\nTo: a@b.test");
+  });
+});
+
+describe("trying a queued message again", async () => {
+  const { nextTry } = await import("../src/outbox.ts");
+  const MIN = 60_000;
+  it("waits longer each time, then half an hour", () => {
+    expect([1, 2, 3, 4, 5, 6, 7].map((n) => nextTry(n, 0, 0)! / MIN)).toEqual([1, 2, 5, 10, 30, 30, 30]);
+  });
+  it("stops after a day", () => {
+    let now = 0, n = 0;
+    for (let at; (at = nextTry(n + 1, 0, now)) !== null;) { now = at; n++; }
+    expect(n).toBeGreaterThan(47); expect(n).toBeLessThan(53);
+    expect(now).toBeLessThanOrEqual(24 * 60 * MIN);
+  });
+});
+
+describe("shared mailboxes offered as a sender address", async () => {
+  const { addressesIn, mailboxAddress, sentFolderIn, sharedMailboxes } = await import("../src/sharedSenders.ts");
+  const f = (path: string, kind: "personal" | "other" | "shared", flaggedSent = false) => ({ path, name: path.split("/").pop()!, delimiter: "/", kind, selectable: true, flaggedSent });
+  const list = [f("INBOX", "personal"), f("Sent", "personal", true), f("Shared/support/INBOX", "other"), f("Shared/support/Sent Items", "other"), f("Shared/support/Archive/Sent", "other"),
+    f("Shared/bo/Team", "other"), f("Shared/eva", "other"), f("Public/sales", "shared"), f("Public/sales/Skickat", "shared"), f("Public/news", "shared")];
+  it("are those with an Inbox or a Sent folder", () => {
+    expect(sharedMailboxes(list).map((m) => [m.root, m.inbox, m.name])).toEqual([["Public/sales", "Public/sales", "sales"], ["Shared/eva", "Shared/eva", "eva"], ["Shared/support", "Shared/support/INBOX", "support"]]);
+  });
+  it("keep sent mail in the flagged folder, else one named Sent right under the top", () => {
+    expect(sentFolderIn("Shared/support", list)).toBe("Shared/support/Sent Items");
+    expect(sentFolderIn("Public/sales", list)).toBe("Public/sales/Skickat");
+    expect(sentFolderIn("Shared/support", [...list, f("Shared/support/Sent", "other")])).toBe("Shared/support/Sent");
+    expect(sentFolderIn("Shared/support", [...list, f("Shared/support/Out", "other", true)])).toBe("Shared/support/Out");
+    expect(sentFolderIn("Shared/bo", list)).toBeNull();
+    expect(sentFolderIn("Shared/support", [f("Shared/supporters/Sent", "other")])).toBeNull();
+  });
+  it("have the address most of their mail went to, or none", () => {
+    const own = new Set(["me@example.test"]);
+    const m = (delivered: string[], to: string[]) => ({ delivered, to });
+    const mail = [m(["support@example.test"], ["list@x.test"]), m(["support@example.test"], ["me@example.test", "bo@x.test"]), m([], ["support@example.test", "me@example.test"]), m([], ["Support@example.test"])];
+    expect(mailboxAddress(mail, own)).toBe("support@example.test");
+    expect(mailboxAddress(mail.slice(0, 2), own)).toBeNull(); // too little to tell
+    expect(mailboxAddress(Array(4).fill(m([], ["me@example.test"])), own)).toBeNull();
+    expect(mailboxAddress(Array(4).fill(m([], ["a@x.test", "b@x.test"])), own)).toBeNull();
+    expect(mailboxAddress([...Array(3).fill(m([], ["a@x.test"])), ...Array(2).fill(m([], ["b@x.test"]))], own)).toBeNull();
+    expect(mailboxAddress(Array(5).fill(m(["x@y"], ["undisclosed-recipients:;"])), own)).toBeNull();
+  });
+  it("are told by their delivery headers, however they are written", () => {
+    expect(addressesIn("Delivered-To: <Support@example.test>\r\nX-Other: no@x.test\r\nTo: \"A, B\" <a@x.test>,\r\n b@x.test\r\n", ["delivered-to", "to"])).toEqual(["support@example.test", "a@x.test", "b@x.test"]);
+  });
+});
+
+describe("sending, as the web app words and handles it", async () => {
+  const { inQuotedName, parseRecipients, recipient, emlName } = await import("../../web/src/api.ts");
+  const { sentCopyNote, sentFolderChoices } = await import("../../web/src/sentCopy.ts");
+  const { identityOfFolder } = await import("../../web/src/replies.ts");
+  const { chipLock } = await import("../../web/src/encryptSuggest.ts");
+  const { inOutbox, needsLook, retryLabel } = await import("../../web/src/outbox.ts");
+
+  it("keeps a comma inside a quoted name with its recipient", () => {
+    const list = parseRecipients('"Doe, Jane" <jane@example.org>; bo@example.org, "A \\"B\\" C" <c@example.org>');
+    expect(list.map((r) => [r.label, r.address, r.valid])).toEqual([["Doe, Jane", "jane@example.org", true], ["bo@example.org", "bo@example.org", true], ['A "B" C', "c@example.org", true]]);
+    // a quote nobody closed does not swallow the rest
+    expect(parseRecipients('5" pipe <p@example.org>, bo@example.org').map((r) => r.address)).toEqual(["p@example.org", "bo@example.org"]);
+    expect([inQuotedName('"Doe,'), inQuotedName('"Doe, Jane"'), inQuotedName('"a \\"b,')]).toEqual([true, false, true]);
+  });
+  it("writes a person so that it reads back as the same one", () => {
+    expect(recipient("jane@example.org", "Jane@example.org")).toBe("Jane@example.org");
+    expect(recipient("Jane Doe", "jane@example.org")).toBe("Jane Doe <jane@example.org>");
+    for (const name of ["Doe, Jane", 'Jane "JD" Doe', "a; b\\"]) {
+      expect(parseRecipients(recipient(name, "jane@example.org")).map((r) => [r.label, r.address])).toEqual([[name, "jane@example.org"]]);
+    }
+    expect(emlName(`${"x".repeat(79)} and more`)).toBe(`${"x".repeat(79)}.eml`);
+  });
+  it("says a message went, and where its copy is", () => {
+    const e = { type: "sentCopy" as const, accountId: "1", folder: "Shared/info/Sent", saved: false };
+    expect(sentCopyNote({ ...e, reason: "rights", saved: true }).message).toBe("Sent. The copy is in your own Sent folder, not in Shared/info/Sent: you may not add mail to that folder.");
+    expect(sentCopyNote({ ...e, folder: "Sent", reason: "failed", error: "Over quota.", draftKept: true }).message).toBe("Sent, but the copy could not be saved in Sent. Over quota. Your draft stays in Drafts as a copy.");
+    expect(sentCopyNote({ ...e, reason: "missing" }).message).toBe("Sent, but no copy was saved: that folder isn't on the server (Shared/info/Sent).");
+    expect(sentCopyNote({ ...e, folder: "", reason: "none" }).message).toBe("Sent, but no copy was saved: this account has no Sent folder.");
+  });
+  it("offers the folders sent mail can go to", () => {
+    const f = (path: string, more: object = {}) => ({ path, delimiter: "/", specialUse: null as string | null, selectable: true, namespace: "personal", ...more });
+    const list = [f("INBOX", { specialUse: "\\Inbox" }), f("Sent", { specialUse: "\\Sent" }), f("Work"), f("Shared/info/Sent", { namespace: "other", specialUse: "\\Sent", rights: "lrswi" }), f("Shared/info/Read", { namespace: "other", rights: "lrs" }), f("Top", { selectable: false })];
+    expect(sentFolderChoices(list).map((c) => c.value)).toEqual(["", "Shared/info/Sent", "Work"]);
+    expect(sentFolderChoices(list, "Gone").at(-1)).toEqual({ value: "Gone", label: "Gone (can't be used now)" });
+  });
+  it("answers mail in a shared mailbox as that mailbox", () => {
+    const ids = [{ id: "me", sentFolder: "" }, { id: "info", sentFolder: "Shared/info/Sent" }, { id: "loose", sentFolder: "Shared/Sent" }];
+    const at = (path: string, namespace = "other") => identityOfFolder(ids, { path, delimiter: "/", namespace })?.id;
+    expect([at("Shared/info"), at("Shared/info/INBOX"), at("Shared/information"), at("Shared/bo/INBOX"), at("Shared/info/INBOX", "personal")]).toEqual(["info", "info", undefined, undefined, undefined]);
+  });
+  it("shows an open lock for someone without a key, once encryption is in play", () => {
+    const caps = (pgp: boolean) => ({ from: "me@x.test", sign: { pgp, smime: false }, recipients: [] });
+    const none = { email: "a@x.test", pgp: false, smime: false }, key = { ...none, pgp: true };
+    expect([chipLock(caps(true), none, false), chipLock(caps(false), none, false), chipLock(caps(false), none, true)]).toEqual(["none", null, "none"]);
+    expect([chipLock(caps(true), key, false), chipLock(caps(false), key, true)]).toEqual(["verified", null]); // a key you can't use yourself: no lock, not "no key"
+  });
+  it("shows in the outbox what waits, not what is on its way", () => {
+    const o = (more: object) => ({ id: "1", subject: "", to: [], sendAt: new Date().toISOString(), status: "pending", ...more });
+    expect([o({}), o({ scheduled: true }), o({ retry: "later" }), o({ status: "failed" }), o({ status: "sending" })].map(inOutbox)).toEqual([false, true, true, true, false]);
+    expect([o({ scheduled: true }), o({ retry: "offline" }), o({ status: "failed" })].map(needsLook)).toEqual([false, true, true]);
+    expect(retryLabel(o({ retry: "offline" }))).toBe("Waiting for the connection");
+    vi.stubGlobal("localStorage", { getItem: () => null }); // (the time format is a preference)
+    try { expect(retryLabel(o({ retry: "later" }))).toMatch(/^Will try again at /); } finally { vi.unstubAllGlobals(); }
   });
 });

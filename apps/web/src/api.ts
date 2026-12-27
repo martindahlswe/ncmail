@@ -147,7 +147,7 @@ export interface UploadedFile { id: string; filename: string; contentType: strin
 /** A whole message attached to a new one ("forward as attachment") looks like an upload whose id names the message. */
 export const messageAttachment = (m: { id: string; subject: string; size?: number }): UploadedFile =>
   ({ id: `msg:${m.id}`, filename: emlName(m.subject), contentType: "message/rfc822", size: m.size ?? 0 });
-export const emlName = (subject: string) => `${(subject || "message").replace(/[\\/:*?"<>|\r\n\t]+/g, "_").trim().slice(0, 80) || "message"}.eml`;
+export const emlName = (subject: string) => `${(subject || "message").replace(/[\\/:*?"<>|\r\n\t]+/g, "_").trim().slice(0, 80).trim() || "message"}.eml`;
 /** How the send and draft requests refer to an attachment: an upload, or a message fetched from the mail server. */
 export const attachmentRef = (a: { id: string; filename: string }) =>
   a.id.startsWith("msg:") ? { messageId: a.id.slice(4), filename: a.filename } : { uploadId: a.id, filename: a.filename };
@@ -186,12 +186,37 @@ export async function undoMute(m: Muted) {
 export const undoMove = (token: string) => api<{ restored: number }>(`/undo/${token}`, { method: "POST" });
 
 export const isEmail = (s: string) => /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(s);
-/** "Anna <a@b.c>, d@e.f" -> list of entries; entries that are not an address are flagged invalid. */
+/** A person as an address field holds them: "Name <address>", the name in quotes when it has a comma or the like; the address alone without a name of its own. */
+export function recipient(name: string, address: string): string {
+  const n = name.replace(/[<>\r\n\t]+/g, " ").replace(/\s+/g, " ").trim();
+  if (!n || n.toLowerCase() === address.toLowerCase()) return address;
+  return `${/[",;\\]/.test(n) ? `"${n.replace(/["\\]/g, "\\$&")}"` : n} <${address}>`;
+}
+/** Split at commas and semicolons, except inside a quoted name ("Berg, Anna" <a@b.c>) or angle brackets. `open`: ends inside a quoted name. */
+function splitQuoted(s: string): { parts: string[]; open: boolean } {
+  const parts: string[] = [];
+  let cur = "", quoted = false, angled = false;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i]!;
+    if (quoted && c === "\\" && i + 1 < s.length) { cur += c + s[++i]; continue; }
+    if (c === '"' && !angled) quoted = !quoted;
+    else if (c === "<" && !quoted) angled = true;
+    else if (c === ">" && !quoted) angled = false;
+    else if ((c === "," || c === ";") && !quoted && !angled) { parts.push(cur); cur = ""; continue; }
+    cur += c;
+  }
+  return { parts: [...parts, cur], open: quoted };
+}
+/** Whether the text ends inside a quoted name (a comma typed there belongs to the name). */
+export const inQuotedName = (s: string) => splitQuoted(s).open;
+/** (a quote that is never closed is not one: 5" pipe) */
+const splitRecipients = (s: string) => { const r = splitQuoted(s); return r.open ? s.split(/[,;]/) : r.parts; };
+/** '"Berg, Anna" <a@b.c>, d@e.f' -> list of entries; entries that are not an address are flagged invalid. */
 export function parseRecipients(s: string): { raw: string; label: string; address: string; valid: boolean }[] {
-  return s.split(/[,;]/).map((x) => x.trim()).filter(Boolean).map((raw) => {
+  return splitRecipients(s).map((x) => x.trim()).filter(Boolean).map((raw) => {
     // one <...> at most: with two, the server would deliver to a different one than the chip shows, so it is not an address
     const m = raw.match(/^([^<>]*)<([^<>]+)>$/);
-    const address = (m ? m[2]! : raw).trim(), name = m ? m[1]!.replace(/^"|"$/g, "").trim() : "";
+    const address = (m ? m[2]! : raw).trim(), name = m ? m[1]!.trim().replace(/^"([\s\S]*)"$/, "$1").replace(/\\(.)/g, "$1").trim() : "";
     return { raw, label: name || address, address, valid: isEmail(address) };
   });
 }

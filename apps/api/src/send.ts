@@ -2,7 +2,10 @@ import MailComposer from "nodemailer/lib/mail-composer/index.js";
 import { toPlainText } from "./signature.ts";
 import type { AccountConfig } from "./accounts.ts";
 import { pool } from "./db.ts";
-import { smtpTransport, withImap } from "./mail.ts";
+import { isConnectionLost, withImap } from "./mail.ts";
+import { describeImapError, isImapRefusal } from "./imapError.ts";
+import { isQuarantined, myRights } from "./acl.ts";
+import { offlineOrNot, SendError, sendRaw } from "./smtp.ts";
 import { syncFolder } from "./sync.ts";
 import { resolveAttachments, type AttachmentInput } from "./uploads.ts";
 import type { Identity } from "@ncmail/shared";
@@ -24,10 +27,33 @@ export interface OutgoingMail {
   readReceipt?: boolean;
 }
 
-type Sender =Pick<Identity, "name" | "email"> & Partial<Pick<Identity, "signatureHtml" | "signatureText" | "replyTo">>;
+type Sender = Pick<Identity, "name" | "email"> & Partial<Pick<Identity, "signatureHtml" | "signatureText" | "replyTo">>;
 
 // Providers that file sent mail in Sent automatically; appending ourselves would create duplicates.
 const AUTO_SAVES_SENT = /(gmail\.com|googlemail\.com|office365\.com|outlook\.com)$/i;
+
+const MAX_SUBJECT = 998;
+/** A subject longer than one header line may be is refused with a clear answer. */
+export function checkSubject(subject: string) {
+  if ([...subject].length > MAX_SUBJECT) throw Object.assign(new Error(`The subject can be at most ${MAX_SUBJECT} characters. Shorten it, then send again.`), { statusCode: 400 });
+}
+
+/**
+ * A Message-ID as a header carries it: exactly one <id>, its angle brackets added when it has none. Null for anything else
+ * (empty, white space or a control character in it, more than one id, very long): such an id from a received message is left
+ * out of a reply rather than written into its headers.
+ */
+export function cleanMessageId(id: string | null | undefined): string | null {
+  const s = (id ?? "").trim();
+  const inner = s.startsWith("<") ? (s.endsWith(">") ? s.slice(1, -1) : "") : s;
+  return inner && inner.length <= 900 && !/[\s<>\p{Cc}]/u.test(inner) ? `<${inner}>` : null;
+}
+/** How many of a long conversation's References are kept: the first (its start) and the latest ones. */
+const MAX_REFERENCES = 21;
+export function cleanReferences(list: string[]): string[] {
+  const refs = list.flatMap((r) => r.split(/(?<=>)\s*(?=<)/)).map(cleanMessageId).filter((r): r is string => !!r);
+  return refs.length > MAX_REFERENCES ? [refs[0]!, ...refs.slice(-(MAX_REFERENCES - 1))] : refs;
+}
 
 /** Builds the RFC 5322 message. Drafts keep Bcc; sent mail must not leak it. */
 export async function buildRaw(cfg: AccountConfig, from: Sender, m: OutgoingMail, opts: { keepBcc?: boolean; messageId?: string; /** the Autocrypt header's value (secure/encryption.ts) */ autocrypt?: string | null } = {}): Promise<Buffer> {
@@ -45,7 +71,7 @@ export async function buildRaw(cfg: AccountConfig, from: Sender, m: OutgoingMail
       ? { html: inline.html, text: toPlainText(m.html!, from) } // the signature is compared as stored, with its pictures as data: URLs
       : { text: m.text }),
     messageId: opts.messageId,
-    inReplyTo: m.inReplyTo, references: m.references,
+    inReplyTo: cleanMessageId(m.inReplyTo) ?? undefined, references: cleanReferences(m.references),
     headers: {
       ...(m.readReceipt ? { "Disposition-Notification-To": from.email } : {}),
       // already folded, and plain ASCII: nodemailer must not encode it
@@ -81,24 +107,82 @@ export async function prepareMail(cfg: AccountConfig, from: Sender, m: OutgoingM
   return { raw: await protect(open), envelopeFrom: from.email, envelopeTo: open, copies };
 }
 
-/**
- * SMTP delivery (each Bcc copy in a transaction of its own), then a copy in Sent (unless the provider files it itself).
- * `signal` stops the SMTP conversation; `onDelivered` runs as soon as the server has accepted everything, before the copy in Sent is saved.
- */
-export async function deliverPrepared(cfg: AccountConfig, p: Prepared, opts: { signal?: AbortSignal; onDelivered?: () => Promise<void> } = {}) {
-  const smtp = await smtpTransport(cfg.smtp);
-  if (p.envelopeTo.length) await smtp.sendMail({ envelope: { from: p.envelopeFrom, to: p.envelopeTo }, raw: p.raw, signal: opts.signal });
-  for (const c of p.copies ?? []) await smtp.sendMail({ envelope: { from: p.envelopeFrom, to: [c.to] }, raw: c.raw, signal: opts.signal });
-  await opts.onDelivered?.();
+/** A part of a message that went: the message itself, or one of its Bcc copies (the recipient it was for). */
+export type Part = { main: true } | { copyTo: string };
 
-  if (AUTO_SAVES_SENT.test(cfg.smtp.host)) return;
-  const { rows: [sent] } = await pool.query(
-    "select id, path from folders where account_id = $1 and special_use = '\\Sent'", [cfg.id]);
-  if (!sent) return;
-  await withImap(cfg.imap, (c) => c.append(sent.path, p.raw, ["\\Seen"]));
-  syncFolder(sent.id).catch(() => {});
+/** Why there is no copy of a sent message where it was to be saved. */
+export interface CopyNote {
+  /** The folder it was to be saved in ("": this account has no Sent folder). */
+  folder: string;
+  /** missing: that folder isn't on the server. rights: you may not add mail to it. failed: the server didn't take it. none: no Sent folder at all. */
+  reason: "missing" | "rights" | "failed" | "none";
+  /** Saved in your own Sent instead. */
+  saved: boolean;
+  error?: string;
 }
 
+/**
+ * Delivers a message: the message itself (unless `mainSent`: an earlier try sent it), then each Bcc copy in a transaction of
+ * its own. `before` runs before each of them, `went` after each that went, so a later try sends only what is left.
+ * Throws a SendError (smtp.ts). The copy in Sent is another matter: see saveSentCopy.
+ */
+export async function deliverParts(cfg: AccountConfig, p: Prepared, o: { mainSent?: boolean; before?: () => Promise<void>; went?: (part: Part) => Promise<void> } = {}) {
+  const send = async (to: string[], raw: Buffer, part: Part) => {
+    await o.before?.();
+    try { await sendRaw(cfg.smtp, p.envelopeFrom, to, raw); }
+    catch (e) { throw e instanceof SendError ? await offlineOrNot(e, cfg.imap.host) : e; }
+    await o.went?.(part);
+  };
+  if (p.envelopeTo.length && !o.mainSent) await send(p.envelopeTo, p.raw, { main: true });
+  for (const c of p.copies ?? []) await send([c.to], c.raw, { copyTo: c.to });
+}
+
+/** Saves `raw` in a folder, and brings that folder up to date in the background. */
+async function append(cfg: AccountConfig, f: { id: string; path: string }, raw: Buffer) {
+  await withImap(cfg.imap, (c) => c.append(f.path, raw, ["\\Seen"]));
+  syncFolder(String(f.id)).catch(() => {});
+}
+
+/** The folder a sender address keeps its sent mail in, when a copy may be saved there now; else why not. */
+async function ownSentFolder(cfg: AccountConfig, path: string): Promise<{ id: string; path: string } | "missing" | "rights"> {
+  const { rows: [f] } = await pool.query(
+    `select f.id, f.path, f.selectable, f.rights, f.namespace, f.drops, f.dropped_at, a.supports_acl
+     from folders f join accounts a on a.id = f.account_id where f.account_id = $1 and f.path = $2`, [cfg.id, path]);
+  if (!f?.selectable) return "missing";
+  let rights: string | null = f.rights;
+  // rights in someone else's folder are asked again now; when that can't be asked, the last known ones count
+  if (f.namespace !== "personal" && f.supports_acl && !isQuarantined(f))
+    rights = (await withImap(cfg.imap, (c) => myRights(c, path)).catch(() => null)) ?? rights;
+  return rights != null && !rights.includes("i") ? "rights" : { id: f.id, path: f.path };
+}
+
+/**
+ * The copy of a message that went: in the folder its sender address keeps sent mail in, else in your own Sent (unless the
+ * provider files sent mail itself). Never throws, because the message has gone: null when all is well, else what to tell.
+ */
+export async function saveSentCopy(cfg: AccountConfig, from: string, raw: Buffer): Promise<CopyNote | null> {
+  if (AUTO_SAVES_SENT.test(cfg.smtp.host)) return null;
+  let moved: { folder: string; reason: "missing" | "rights" | "failed" } | null = null;
+  try {
+    const { rows: [own] } = await pool.query("select sent_folder from identities where account_id = $1 and lower(email) = lower($2)", [cfg.id, from]);
+    if (own?.sent_folder) {
+      const f = await ownSentFolder(cfg, own.sent_folder);
+      if (typeof f === "string") moved = { folder: own.sent_folder, reason: f };
+      else {
+        try { await append(cfg, f, raw); return null; }
+        catch (e: any) { moved = { folder: own.sent_folder, reason: String(e?.serverResponseCode).toUpperCase() === "NOPERM" ? "rights" : "failed" }; }
+      }
+    }
+    const { rows: [sent] } = await pool.query("select id, path from folders where account_id = $1 and special_use = '\\Sent'", [cfg.id]);
+    if (!sent) return moved ? { ...moved, saved: false } : { folder: "", reason: "none", saved: false };
+    try { await append(cfg, sent, raw); return moved ? { ...moved, saved: true } : null; }
+    catch (e) { return { ...(moved ?? { folder: sent.path, reason: "failed" as const }), saved: false, error: isConnectionLost(e) ? "The connection to the mail server was lost." : isImapRefusal(e) ? describeImapError(e, "save it") : "The mail server could not be reached." }; }
+  } catch { return { ...(moved ?? { folder: "", reason: "failed" as const }), saved: false }; } // (the database)
+}
+
+/** Sends at once, for mail the app writes itself (unsubscribing). */
 export async function sendMail(cfg: AccountConfig, from: Sender, m: OutgoingMail) {
-  await deliverPrepared(cfg, await prepareMail(cfg, from, m));
+  const p = await prepareMail(cfg, from, m);
+  await deliverParts(cfg, p);
+  await saveSentCopy(cfg, p.envelopeFrom, p.raw);
 }

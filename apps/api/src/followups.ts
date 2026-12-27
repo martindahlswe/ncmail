@@ -62,18 +62,20 @@ export function messageIdOf(raw: Buffer): string {
   return head.match(/^message-id:\s*(<[^>\s]+>)/im)?.[1] ?? "";
 }
 
-/** The raw message with its Date header set to `date` (added when it has none). */
+/**
+ * The raw message with its top-level Date header set to `date` (added when it has none). Only the message's own headers are
+ * touched, never what follows them, so a signature or encryption (which covers what is inside) stays valid.
+ */
 export function withDate(raw: Buffer, date: Date): Buffer {
-  const text = raw.toString("latin1");
-  const m = text.match(/\r?\n\r?\n/);
-  const cut = m?.index ?? text.length;
-  const eol = m?.[0].startsWith("\r") ? "\r\n" : "\n";
-  const head = text.slice(0, cut), rest = text.slice(cut);
+  const ends = [raw.indexOf("\r\n\r\n"), raw.indexOf("\n\n")].filter((i) => i >= 0);
+  const cut = ends.length ? Math.min(...ends) : raw.length;
+  const eol = raw.subarray(cut, cut + 1).toString() === "\n" ? "\n" : "\r\n";
+  const head = raw.subarray(0, cut).toString("latin1");
   const line = `Date: ${date.toUTCString().replace("GMT", "+0000")}`;
   // the header and any folded lines that belong to it
   const re = /^date:[^\r\n]*(\r?\n[ \t][^\r\n]*)*/im;
   const out = re.test(head) ? head.replace(re, line) : `${line}${eol}${head}`;
-  return Buffer.from(out + rest, "latin1");
+  return Buffer.concat([Buffer.from(out, "latin1"), raw.subarray(cut)]);
 }
 
 /**

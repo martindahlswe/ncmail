@@ -22,7 +22,8 @@ import { getPref, setPref, usePref } from "./prefs.ts";
 import { Resizer } from "./Resizer.tsx";
 import { askParentToLink, authCheck, handshake, inFrame, keepSession, onParent, setParentOrigin, tellParentReady } from "./embed.ts";
 import { loadNc, needsRelink, refreshNc } from "./nc.ts";
-import type { ScheduledItem } from "./Scheduled.tsx";
+import { discardUnsent, inOutbox, needsLook, retryLabel, type ScheduledItem } from "./outbox.ts";
+import { sentCopyNote, type SentCopyEvent } from "./sentCopy.ts";
 import { Help, Scheduled, WaitingReply } from "./modals.tsx";
 import { refreshFollowUps, useFollowUps, type FollowUp } from "./followUps.ts";
 import { reloadVips, useVips, vipFolder, VIP_FOLDER } from "./vips.tsx";
@@ -264,19 +265,22 @@ function MailApp() {
   // ---- messages waiting to be sent (undo-send) and ones that failed: a failure is never silent ----
   const reported = useRef(new Set<string>());
   const checkOutbox = useCallback(async () => {
-    const list = await api<{ id: string; subject: string; status: string; error: string | null; to: string[]; sendAt: string; scheduled?: boolean }[]>("/outbox").catch(() => []);
-    setScheduled(list.filter((o) => o.status === "pending" && o.scheduled));
+    const list = await api<ScheduledItem[]>("/outbox").catch(() => null);
+    if (!list) return; // (not reached: what is shown stays)
+    setScheduled(list.filter(inOutbox));
     for (const o of list) {
-      if (o.status !== "failed" || reported.current.has(o.id)) continue;
+      // a first try that failed is said once, not at every new try
+      if (o.status === "pending" && o.retry && !reported.current.has(`retry:${o.id}`)) {
+        reported.current.add(`retry:${o.id}`);
+        toast({ kind: "error", ttl: 12000, message: `“${o.subject || "(no subject)"}” is not sent yet: ${o.error || "The server could not be reached."} ${retryLabel(o)}.`,
+          action: { label: "Outbox", run: () => setSchedOpen(true) } });
+      }
+      if (o.status !== "failed") { reported.current.delete(o.id); continue; } // (tried again: a new failure is said again)
+      if (reported.current.has(o.id)) continue;
       reported.current.add(o.id);
       // (the toast's X only hides the toast; this deletes the message, so it asks first)
-      toast({ kind: "error", ttl: 20000, message: `"${o.subject || "(no subject)"}" to ${o.to[0] ?? "?"} could not be sent: ${o.error ?? "unknown error"}`,
-        action: { label: "Discard…", run: async () => {
-          const ok = await dialog.confirm({ title: "Discard this message?", message: `“${o.subject || "(no subject)"}” is deleted without being sent. This cannot be undone.`, confirmLabel: "Discard message", danger: true });
-          if (!ok) return;
-          try { await api(`/outbox/${o.id}`, { method: "DELETE" }); toast({ message: "Message discarded" }); }
-          catch (e: any) { toast({ kind: "error", message: `Not discarded: ${e.message}` }); }
-        } } });
+      toast({ kind: "error", ttl: 20000, message: `“${o.subject || "(no subject)"}” to ${o.to[0] ?? "?"} could not be sent: ${o.error || "It could not be sent."}`,
+        action: { label: "Discard…", run: async () => { await discardUnsent(o, dialog, toast); live.current.checkOutbox(); } } });
     }
   }, [toast, dialog]);
   useEffect(() => { checkOutbox(); refreshFollowUps(); }, [checkOutbox]);
@@ -315,6 +319,7 @@ function MailApp() {
         const cur = live.current;
         if (e.type === "alert") { showAlert(e); return; }
         if (e.type === "outbox") { cur.checkOutbox(); refreshFollowUps(); return; } // (reminders change with the outbox's event too)
+        if (e.type === "sentCopy") { cur.toast(sentCopyNote(e as unknown as SentCopyEvent)); return; }
         if (e.type === "search") { window.dispatchEvent(new CustomEvent("ncmail:search-done", { detail: e })); return; } // the open results may grow
         // the smart folders' counts and the VIPs' (bursts coalesce)
         clearTimeout(countTimer.current); countTimer.current = setTimeout(() => { setMailTick((t) => t + 1); reloadVips().catch(() => {}); }, 500);
@@ -442,7 +447,7 @@ function MailApp() {
   // ---- sent: with "undo send" the message waits in the outbox for a few seconds ----
   const onSent = (s: SentInfo) => {
     loadFolders();
-    if (s.outboxId) checkOutbox();
+    if (s.outboxId || s.partly) checkOutbox();
     sentToast(toast, s, setCompose);
   };
   // the composer in a window of its own: sent from there, Undo is here (and opens the message here again)
@@ -528,7 +533,7 @@ function MailApp() {
           {(accounts.length > 1 || scheduled.length > 0 || followUps.length > 0 || smartStarred || smartUnread || !!vips?.vips.length) && (
             <div className="nav-views" aria-label="Across all accounts">
               {accounts.length > 1 && <button className={`nav-item${unifiedOn ? " active" : ""}`} onClick={() => openFolder("unified")}><Icon name="inbox" size={16} /><span className="nav-name">All inboxes</span>{unifiedFolder.unseen > 0 && <span className="nav-count">{unifiedFolder.unseen.toLocaleString()}</span>}</button>}
-              {scheduled.length > 0 && <button className="nav-item" onClick={() => { setSchedOpen(true); setNavOpen(false); }}><Icon name="clock" size={16} /><span className="nav-name">Scheduled</span><span className="nav-count">{scheduled.length}</span></button>}
+              {scheduled.length > 0 && <button className="nav-item" onClick={() => { setSchedOpen(true); setNavOpen(false); }}><Icon name={scheduled.some(needsLook) ? "alert" : "clock"} size={16} /><span className="nav-name">{scheduled.some(needsLook) ? "Outbox" : "Scheduled"}</span><span className="nav-count">{scheduled.length}</span></button>}
               {followUps.length > 0 && <button className="nav-item" title="Sent messages that come back to your Inbox if nobody replies" onClick={() => { setWaitingOpen(true); setNavOpen(false); }}><Icon name="bell" size={16} /><span className="nav-name">Waiting for reply</span><span className="nav-count">{followUps.length.toLocaleString()}</span></button>}
               <SmartFolders activeId={folderId} counts={smartCounts} onOpen={openFolder} />
             </div>
