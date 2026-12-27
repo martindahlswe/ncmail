@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { E2E_PORT } from "../fixtures.ts";
 
 /**
  * Signed and encrypted mail in the reader, the composer and Settings: forwards of an encrypted message start encrypted, what
@@ -10,11 +11,27 @@ const signer = { name: "Alex Example", email: "alex@example.org", fingerprint: "
 const list = (page: Page) => page.getByRole("region", { name: "Messages" });
 const row = (page: Page, subject: string) => list(page).getByText(subject, { exact: true });
 
+/** The mailbox is shared with the other files, and opening a message marks it read: afterwards all is as it was. */
+const API = `http://127.0.0.1:${E2E_PORT}/api`;
+let unread: string[] = [];
+const inbox = async (): Promise<any[]> => {
+  const [acct] = await (await fetch(`${API}/accounts`)).json();
+  const folder = (await (await fetch(`${API}/accounts/${acct.id}/folders`)).json()).find((f: any) => f.specialUse === "\\Inbox");
+  return (await (await fetch(`${API}/folders/${folder.id}/messages?threads=0&limit=200`)).json()).items;
+};
+test.beforeEach(async () => { unread = (await inbox()).filter((m) => !m.seen).map((m) => m.id); });
+test.afterEach(async ({ page }) => {
+  await page.goto("about:blank"); // (nothing open that would mark mail read meanwhile)
+  const now = await inbox();
+  const messageIds = unread.filter((id) => now.some((m) => m.id === id && m.seen));
+  if (messageIds.length) await fetch(`${API}/messages/bulk`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "unread", messageIds }) });
+});
+
 /** The messages with these subjects are shown with this security verdict. */
 async function verdicts(page: Page, by: Record<string, unknown>) {
   await page.route("**/api/messages/*", async (route) => {
     if (route.request().method() !== "GET") return route.fallback();
-    const r = await route.fetch();
+    const r = await route.fetch({ headers: { ...route.request().headers(), "accept-encoding": "identity" } });
     const m = await r.json();
     await route.fulfill({ response: r, json: by[m?.subject] ? { ...m, security: by[m.subject] } : m });
   });
@@ -57,7 +74,7 @@ test("the reader says what a signature is worth, and what was not checked", asyn
 
 test("a revoked key is marked in Settings", async ({ page }) => {
   await page.route(/\/api\/accounts\/[^/]+\/keys$/, async (route) => {
-    const r = await route.fetch();
+    const r = await route.fetch({ headers: { ...route.request().headers(), "accept-encoding": "identity" } });
     const j = await r.json();
     await route.fulfill({ response: r, json: { ...j, contacts: [{ id: "00000000-0000-0000-0000-000000000001", kind: "pgp", hasPrivate: false, name: "Rita", emails: ["rita@example.net"], fingerprint: "AB12CD34",
       notBefore: "2026-01-01T00:00:00.000Z", notAfter: null, canSign: false, canEncrypt: false, status: "revoked", info: {}, origin: null, unverified: false, hasBackup: false }] } });
