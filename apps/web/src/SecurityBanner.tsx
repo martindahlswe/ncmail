@@ -11,7 +11,7 @@ const SIG: Record<SignatureStatus, { tone: "ok" | "warn" | "bad"; icon: IconName
   valid: { tone: "ok", icon: "shieldCheck", title: (w) => `Signed by ${w}` },
   untrusted: { tone: "warn", icon: "shieldAlert", title: () => "The signature is correct, but the signer is not trusted" },
   mismatch: { tone: "bad", icon: "shieldAlert", title: () => "Signed by someone other than the sender" },
-  expired: { tone: "warn", icon: "shieldAlert", title: () => "Signed with a certificate that was not valid" },
+  expired: { tone: "warn", icon: "shieldAlert", title: () => "Signed with a key or certificate that is not valid" },
   invalid: { tone: "bad", icon: "shieldAlert", title: () => "The signature is not valid. This message may have been changed" },
   "unknown-key": { tone: "warn", icon: "shield", title: () => "Signed, but you do not have the sender's key" },
 };
@@ -52,7 +52,7 @@ export function SecurityBanner({ message, accountId }: { message: MessageFull; a
           <Icon name={SIG[sig.status].icon} size={17} />
           <div style={{ flex: 1 }}>
             <b>{SIG[sig.status].title(sig.signer ? `${sig.signer.name || sig.signer.email} (${proto(sig.protocol)})` : proto(sig.protocol))}</b>
-            <div className="hint">{sig.message}</div>
+            <div className="hint">{sig.message}{sig.status === "valid" && sig.revocationUnchecked ? " Whether it has been revoked since was not checked: NCMail does not ask its issuer, as that would tell them when you read this sender's mail." : ""}</div>
             {sig.canSave && (sig.status === "untrusted") && !saved && (
               <div style={{ marginTop: 6 }}><button className="btn sm" onClick={keep}><Icon name="key" size={14} /> Trust this certificate for {message.fromAddr}</button></div>
             )}

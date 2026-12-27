@@ -2,12 +2,14 @@ import { contentDisposition } from "./disposition.ts";
 import { formatRecipient, parseRecipient } from "./recipients.ts";
 import type { FastifyInstance } from "fastify";
 import type { ImapFlow } from "imapflow";
+import type { ParsedMail } from "mailparser";
+import { publish } from "./events.ts";
 import { z } from "zod";
 import { pool } from "./db.ts";
 import { READABLE_SQL } from "./acl.ts";
 import { loadAccount } from "./accounts.ts";
 import { downloadRaw, withImap } from "./mail.ts";
-import { defaultSyncMonths, isQueued, isRetrying, isSyncing, loadOlder, syncAccount, syncFolder, syncStatus, withFolderFlags } from "./sync.ts";
+import { defaultSyncMonths, headerText, isQueued, isRetrying, isSyncing, loadOlder, syncAccount, syncFolder, syncStatus, withFolderFlags } from "./sync.ts";
 import { isIdleHealthy } from "./idle.ts";
 import { parseSource, sanitizeEmailHtml, type AttachmentMeta } from "./content.ts";
 import { prepareMail, deliverPrepared } from "./send.ts";
@@ -29,7 +31,7 @@ import { addrOf, type SecurityInfo } from "./secure/types.ts";
 import { labelsOf } from "./labels.ts";
 import { authWarnings, domainOf, senderAuthenticated, senderWarnings, unverifiedWarning } from "./phishing.ts";
 import { authOf } from "./authserv.ts";
-import { shownName } from "./shown.ts";
+import { shownName, shownSubject } from "./shown.ts";
 import { unsubscribeOffer } from "./listunsub.ts";
 import { receiptFor } from "./receipts.ts";
 import { imagesTrustable } from "./imagesenders.ts";
@@ -289,6 +291,23 @@ export async function mailRoutes(app: FastifyInstance) {
     return rowCount ? {} : { forwardedFrom: a };
   };
 
+  /**
+   * The Subject, To, Cc and Date from inside a protected message are shown for it (outside they may be placeholders), and the
+   * list shows the inner subject from now on. What is searched stays what was outside.
+   */
+  const showProtectedHeaders = async (m: any, parsed: ParsedMail, encrypted: boolean) => {
+    const has = (n: string) => parsed.headers.has(n);
+    const people = (v: ParsedMail["to"]) => [v ?? []].flat().flatMap((a) => a.value).flatMap((a) => (a.group ?? [a])).map((a) => ({ name: shownName(a.name ?? ""), address: shownName(a.address ?? "") }));
+    if (has("to")) m.to_addrs = people(parsed.to);
+    if (has("cc")) m.cc_addrs = people(parsed.cc);
+    if (parsed.date && !Number.isNaN(parsed.date.getTime())) m.date = parsed.date;
+    const subject = headerText(shownSubject(parsed.subject ?? ""));
+    if (!subject || subject === m.subject) return;
+    m.subject = subject;
+    await pool.query("update messages set subject = $2, subject_inner = $3 where id = $1", [m.id, subject, encrypted]);
+    publish({ type: "sync", accountId: m.account_id, folderId: String(m.folder_id) });
+  };
+
   app.get<{ Params: { id: string } }>("/api/messages/:id", async (req) => {
     const m = await loadMessage(req.params.id, req.owner);
     let { body, raw } = await bodyOf(m);
@@ -301,16 +320,26 @@ export async function mailRoutes(app: FastifyInstance) {
       const r = await inspectSecure(req.owner, raw, 0, m.from_addr ?? "");
       security = r.security;
       if (r.security.encryption?.status === "decrypted") opened = r.inner;
-      const { cache } = await parseSource(r.inner);
+      const { parsed, cache } = await parseSource(r.inner);
+      // header fields inside the protected part count when it was encrypted, or signed by the sender
+      const believed = security.encryption?.status === "decrypted" || security.signature?.status === "valid";
+      if (security.protectedHeaders && believed) await showProtectedHeaders(m, parsed, security.encryption?.status === "decrypted");
+      if (security.protectedHeaders && !believed) cache.headers = { ...outer, listPost: null };
       body = { html: cache.html, text: cache.text, attachments: cache.attachments, headers: { ...body.headers, ...cache.headers, secure: body.headers.secure,
         // the outer message's headers say who it came through (Return-Path) and which list
         // ...and the list's posting address only comes from the inner part when the sender's signature vouches for it
         listPost: (r.security?.encryption?.status === "decrypted" && r.security.encryption.authenticated === false ? undefined : cache.headers.listPost) ?? body.headers.listPost,
         receipt: body.headers.receipt, forwardedFor: body.headers.forwardedFor } };
     }
+    const auth = await authOf(m.account_id, outer);
+    const fromDomain = domainOf(m.from_addr ?? "");
+    const failedChecks = authWarnings(auth, fromDomain), confirmed = senderAuthenticated(auth, fromDomain);
+    // judged unconfirmed when it arrived, but the server's name was set (or shown) since and its results do confirm the sender
+    if (m.unverified && confirmed) { m.unverified = false; await pool.query("update messages set unverified = false where id = $1", [m.id]); }
     // the sender's key that came along (Autocrypt), kept by the account's choice; in the background, never in the way
     noteAutocrypt({ accountId: m.account_id, owner: req.owner, folderSpecial: m.folder_special, from: m.from_addr ?? "",
-      date: body.headers?.date ? new Date(body.headers.date) : m.date, values: body.headers?.autocrypt ?? [] }).catch(() => {});
+      fromCount: outer?.fromCount ?? 1, unverified: !!m.unverified || failedChecks.length > 0,
+      date: outer?.date ? new Date(outer.date) : m.date, values: outer?.autocrypt ?? [] }).catch(() => {});
     // your provider asking to confirm a key you sent for publishing: answered by itself (only from its submission address)
     if (await awaitsConfirmation(m.account_id)) {
       const wks = opened ?? ((body.attachments as any[]).some((a) => /vnd\.gnupg\.wks/i.test(a.contentType ?? "")) ? (raw ??= await fetchRaw(m)) : undefined);
@@ -322,11 +351,6 @@ export async function mailRoutes(app: FastifyInstance) {
     const unverified = security?.encryption?.status === "decrypted" && security.encryption.authenticated === false;
     // a cached body keeps its sanitised HTML (sanitising costs milliseconds per open); decrypted or signed content is never cached
     const safe = security ? (body.html ? sanitizeEmailHtml(body.html, { allowRemote: !unverified }) : null) : await safeHtmlOf(String(m.id), body);
-    const auth = await authOf(m.account_id, outer);
-    const fromDomain = domainOf(m.from_addr ?? "");
-    const failedChecks = authWarnings(auth, fromDomain), confirmed = senderAuthenticated(auth, fromDomain);
-    // judged unconfirmed when it arrived, but the server's name was set (or shown) since and its results do confirm the sender
-    if (m.unverified && confirmed) { m.unverified = false; await pool.query("update messages set unverified = false where id = $1", [m.id]); }
     // known or not, a sender that could not be confirmed is said so (a failed check already says worse)
     const warnings = [...failedChecks, ...(await senderWarnings(req.owner, m.account_id, m.from_name ?? "", m.from_addr ?? "").catch(() => [])),
       ...(m.unverified && !failedChecks.length ? [unverifiedWarning(m.from_addr ?? "")] : [])];
@@ -347,7 +371,7 @@ export async function mailRoutes(app: FastifyInstance) {
       text: body.text, attachments: (body.attachments as AttachmentMeta[]).filter((a) => !a.inline).map(({ part: _p, approx: _a, ...a }) => a),
       // the signer's certificate itself stays on the server; the client only needs to know it can be kept
       hasInvite: (body.attachments as any[]).some((a) => mayHoldInvite(a.contentType ?? "", a.filename ?? "")),
-      security: security ? { ...security, signature: security.signature ? { ...security.signature, signerData: undefined, canSave: !!security.signature.signerData } : undefined } : null,
+      security: security ? { ...security, protectedHeaders: undefined, signature: security.signature ? { ...security.signature, signerData: undefined, canSave: !!security.signature.signerData } : undefined } : null,
     };
   });
 

@@ -114,6 +114,8 @@ export function capBytes(s: string, max: number): string {
 }
 // Indexed header values must stay well below Postgres' btree entry limit (about 2.7 kB, and lower() can grow a value).
 const MAX_HEADER_BYTES = 1500;
+export const headerText = (s: unknown) => capBytes(clean(s), MAX_HEADER_BYTES);
+const header = headerText;
 /** Message-ID-like tokens longer than this are not real ids; they are left out of threading. */
 export const MAX_MSGID_BYTES = 500;
 const MAX_REFS = 100;
@@ -157,7 +159,6 @@ export function toRow(m: any) {
   const block = m.headers ? m.headers.toString() : "";
   const refs: string[] = headerValues(block, "references").join(" ").match(/<[^>]+>/g) ?? [];
   const addr = (l?: any[]) => (l ?? []).map((a) => ({ name: shownName(clean(a.name)), address: shownName(clean(a.address)) }));
-  const header = (s: unknown) => capBytes(clean(s), MAX_HEADER_BYTES);
   const signals = signalsOf(block);
   return {
     uid: m.uid,
