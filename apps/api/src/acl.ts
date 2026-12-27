@@ -1,5 +1,5 @@
 import type { ImapFlow } from "imapflow";
-import { encodePath } from "imapflow/lib/tools";
+import { decodePath, encodePath } from "imapflow/lib/tools";
 import { pool } from "./db.ts";
 import { isConnectionLost } from "./mail.ts";
 
@@ -12,23 +12,19 @@ export type NamespaceKind = "personal" | "other" | "shared";
 
 export function namespaceOf(client: ImapFlow, path: string): { kind: NamespaceKind; owner: string | null } {
   const ns: any = client.namespaces ?? {};
-  const match = (list: any) => (Array.isArray(list) ? list : []).map((n: any) => String(n.prefix ?? "")).filter((p: string) => p !== "")
+  // the prefixes come as the server writes them, in modified UTF-7 ("Andras l&AOU-dor/"); paths are decoded
+  const prefixOf = (n: any) => decodePath(client, String(n.prefix ?? ""));
+  const match = (list: any) => (Array.isArray(list) ? list : []).map(prefixOf).filter((p: string) => p !== "")
     .sort((a: string, b: string) => b.length - a.length)
     .find((p: string) => path === p.replace(/[./]$/, "") || path.startsWith(p));
   const other = match(ns.other);
   if (other) {
     const rest = path.slice(other.length);
-    const delim = (Array.isArray(ns.other) ? ns.other.find((n: any) => n.prefix === other)?.delimiter : null) || "/";
+    const delim = (Array.isArray(ns.other) ? ns.other.find((n: any) => prefixOf(n) === other)?.delimiter : null) || "/";
     return { kind: "other", owner: path.length > other.length ? rest.split(delim)[0] || null : null };
   }
   if (match(ns.shared)) return { kind: "shared", owner: null };
   return { kind: "personal", owner: null };
-}
-
-/** The prefix the server keeps your own folders under ("INBOX." on Courier, Cyrus and many hosting setups), or "". */
-export function ownPrefix(client: Pick<ImapFlow, "namespace">): string {
-  const p = (client.namespace as any)?.prefix;
-  return typeof p === "string" ? p : "";
 }
 
 /** NCMAIL_NO_ACL turns the ACL commands off (for a server that crashes on them): shared folders then work without rights or sharing. */
@@ -82,8 +78,23 @@ export async function myRights(client: ImapFlow, path: string): Promise<string |
     if (droppedOn(client, e)) throw e;
     return null;
   }
-  return rights;
+  return rights == null ? null : modernRights(rights);
 }
+
+/**
+ * Rights as RFC 4314 has them. Servers from before it (RFC 2086) know "c" (create and delete folders) where it has "k" and "x",
+ * and "d" (delete messages) where it has "t" and "e". Newer servers may add the old letters next to the new ones.
+ */
+export function modernRights(rights: string): string {
+  if (/[kxte]/.test(rights)) return rights;
+  return [...new Set([...rights].flatMap((r) => (r === "c" ? ["k", "x"] : r === "d" ? ["t", "e", "x"] : [r])))].join("");
+}
+/** The same for a server that only knows the old letters. */
+export function legacyRights(rights: string): string {
+  return [...new Set([...rights].map((r) => (r === "k" || r === "x" ? "c" : r === "t" || r === "e" ? "d" : r)))].join("");
+}
+/** RFC 4314 servers list a RIGHTS= capability ("RIGHTS=texk"). */
+const hasModernRights = (client: ImapFlow) => [...client.capabilities.keys()].some((c) => c.toUpperCase().startsWith("RIGHTS="));
 
 export interface AclEntry { identifier: string; rights: string }
 
@@ -93,7 +104,7 @@ export async function getAcl(client: ImapFlow, path: string): Promise<AclEntry[]
     untagged: {
       ACL: async (u: any) => {
         const a = (u.attributes ?? []).slice(1).map((x: any) => String(x?.value ?? ""));
-        for (let i = 0; i + 1 < a.length; i += 2) out.push({ identifier: a[i]!, rights: a[i + 1]! });
+        for (let i = 0; i + 1 < a.length; i += 2) out.push({ identifier: a[i]!, rights: modernRights(a[i + 1]!) });
       },
     },
   });
@@ -103,7 +114,7 @@ export async function getAcl(client: ImapFlow, path: string): Promise<AclEntry[]
 
 export async function setAcl(client: ImapFlow, path: string, identifier: string, rights: string) {
   const r: any = await (client as any).exec("SETACL", [
-    { type: "STRING", value: encodePath(client, path) }, { type: "STRING", value: identifier }, { type: "STRING", value: rights },
+    { type: "STRING", value: encodePath(client, path) }, { type: "STRING", value: identifier }, { type: "STRING", value: hasModernRights(client) ? rights : legacyRights(rights) },
   ]);
   r.next();
 }

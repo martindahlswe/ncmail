@@ -29,7 +29,7 @@ const withField = (c: Cond, field: string): Cond => {
   return { ...c, field, op: ops.includes(c.op) ? c.op : ops[0]!, header: field === "header" ? (c.header ?? "") : undefined };
 };
 const HEADER_NAME = /^[\x21-\x39\x3b-\x7e]{1,100}$/;
-const ACTS: [string, string][] = [["move", "Move to folder"], ["read", "Mark as read"], ["star", "Star it"], ["label", "Add label"], ["forward", "Send a copy to"], ["discard", "Delete it"], ["stop", "Stop here"]];
+const ACTS: [string, string][] = [["move", "Move to folder"], ["copy", "Copy to folder"], ["read", "Mark as read"], ["star", "Star it"], ["label", "Add label"], ["forward", "Send a copy to"], ["discard", "Delete it"], ["stop", "Stop here"]];
 const newRule = (): Rule => ({ id: Math.random().toString(36).slice(2, 10), name: "", enabled: true, match: "all", conditions: [{ field: "from", op: "contains", value: "" }], actions: [{ type: "move", value: "" }] });
 /** A rule as its buttons name it. */
 const ruleName = (r: Rule) => (r.name.trim() ? `“${r.name.trim()}”` : "the rule without a name");
@@ -54,6 +54,8 @@ export function FilterSettings({ account, draft }: { account: AccountSummary; dr
   const [base, setBase] = useState<Config | null>(null); // as saved on the server
   const [folders, setFolders] = useState<Folder[]>([]);
   const [script, setScript] = useState("");
+  // what the server warned about when the filters were last saved (they are saved, but may not do all they seem to)
+  const [warnings, setWarnings] = useState<string[]>([]);
   const [conn, setConn] = useState({ host: "", port: 4190, security: "starttls", separate: false, username: "", password: "" });
   const { run, busy, note, setErr } = useRun();
   const connRun = useRun();
@@ -67,15 +69,16 @@ export function FilterSettings({ account, draft }: { account: AccountSummary; dr
     if (s.config) { setCfg(s.config); setBase(s.config); }
   };
   const loaded = useLoad(load, [account.id]);
-  const foldersLoaded = useLoad(() => cload<Folder[]>(`/accounts/${account.id}/folders`).then(setFolders), [account.id]); // the "Move to folder" choices
+  const foldersLoaded = useLoad(() => cload<Folder[]>(`/accounts/${account.id}/folders`).then(setFolders), [account.id]); // the folder choices
 
   const save = async () => {
     if (cfg) {
-      const bad = cfg.rules.find((r) => r.enabled && (r.conditions.some((c) => (c.op !== "exists" && !c.value.trim()) || (c.field === "header" && !HEADER_NAME.test(c.header ?? ""))) || r.actions.some((a) => (a.type === "move" || a.type === "label" || a.type === "forward") && !a.value.trim())));
+      const bad = cfg.rules.find((r) => r.enabled && (r.conditions.some((c) => (c.op !== "exists" && !c.value.trim()) || (c.field === "header" && !HEADER_NAME.test(c.header ?? ""))) || r.actions.some((a) => (a.type === "move" || a.type === "copy" || a.type === "label" || a.type === "forward") && !a.value.trim())));
       if (bad) { setErr(`The rule “${bad.name || "(unnamed)"}” is not finished: fill in every condition (a header's name has no spaces or colon), and choose the folder, label or address for each action.`); return; }
       if (cfg.vacation.enabled && !cfg.vacation.body.trim()) { setErr("Write the message for the out-of-office reply, or switch it off."); return; }
     }
-    await run(async () => { const r = await api<{ script: string }>(`/accounts/${account.id}/sieve`, { method: "PUT", body: json(cfg) }); if (script) setScript(r.script); await load(); }, "Saved and switched on at your mail server");
+    setWarnings([]);
+    await run(async () => { const r = await api<{ script: string; warnings?: string[] }>(`/accounts/${account.id}/sieve`, { method: "PUT", body: json(cfg) }); setWarnings(r.warnings ?? []); if (script) setScript(r.script); await load(); }, "Saved and switched on at your mail server");
   };
   const switchOff = async () => {
     if (await dialog.confirm({ title: "Switch off your filters?", message: "Your rules and the out-of-office reply stop running on your mail server. They are kept, so you can switch them on again.", confirmLabel: "Switch off", danger: true }))
@@ -186,7 +189,7 @@ export function FilterSettings({ account, draft }: { account: AccountSummary; dr
             {r.actions.map((a, k) => (
               <div className="row" key={k}>
                 <select aria-label="Action" value={a.type} onChange={(e) => setRule(i, { ...r, actions: r.actions.map((x, j) => (j === k ? { type: e.target.value, value: "" } : x)) })}>{ACTS.map(([x, y]) => <option key={x} value={x}>{y}</option>)}</select>
-                {a.type === "move" && <select aria-label="Folder" value={a.value} onChange={(e) => setRule(i, { ...r, actions: r.actions.map((x, j) => (j === k ? { ...x, value: e.target.value } : x)) })}><option value="">Choose a folder…</option>{sortFolders(picks).map((f) => <option key={f.id} value={f.path}>{folderPath(f)}</option>)}</select>}
+                {(a.type === "move" || a.type === "copy") && <select aria-label="Folder" value={a.value} onChange={(e) => setRule(i, { ...r, actions: r.actions.map((x, j) => (j === k ? { ...x, value: e.target.value } : x)) })}><option value="">Choose a folder…</option>{sortFolders(picks).map((f) => <option key={f.id} value={f.path}>{folderPath(f)}</option>)}</select>}
                 {a.type === "label" && <select aria-label="Label" value={a.value} onChange={(e) => setRule(i, { ...r, actions: r.actions.map((x, j) => (j === k ? { ...x, value: e.target.value } : x)) })}><option value="">Choose a label…</option>{labels.map((l) => <option key={l.slug} value={l.slug}>{l.name}</option>)}</select>}
                 {a.type === "forward" && <input className="grow" aria-label="Address" type="email" placeholder="name@example.com" value={a.value} onChange={(e) => setRule(i, { ...r, actions: r.actions.map((x, j) => (j === k ? { ...x, value: e.target.value } : x)) })} />}
                 {r.actions.length > 1 && <IconButton icon="x" label="Remove action" size={14} onClick={() => setRule(i, { ...r, actions: r.actions.filter((_, j) => j !== k) })} />}
@@ -200,10 +203,17 @@ export function FilterSettings({ account, draft }: { account: AccountSummary; dr
       </section>
 
       {note}
+      {warnings.length > 0 && (
+        <div className="note warning" role="status">
+          Your mail server saved the filters, but warns that they may not work as written:
+          <ul>{warnings.map((w, i) => <li key={i}>{w}</li>)}</ul>
+        </div>
+      )}
       {/* saved rules: switch them on (or off) and see the script; edits bring up the bar to save or discard them */}
       {!unsaved.dirty && (
         <div className="row">
-          {!st.oursActive && <button className="btn primary" disabled={busy} onClick={save}>{busy ? "Saving…" : "Switch on"}</button>}
+          {!st.oursActive && <p className="hint full">Your mail server isn't using these rules or the out-of-office reply yet.</p>}
+          {!st.oursActive && <button className="btn primary" disabled={busy} onClick={save}>{busy ? "Saving…" : "Switch on filters"}</button>}
           {st.oursActive && <button className="btn" disabled={busy} onClick={switchOff}>Switch off…</button>}
           <button className="btn link" onClick={toggleScript}>{script ? "Hide the Sieve script" : "Show the Sieve script"}</button>
         </div>

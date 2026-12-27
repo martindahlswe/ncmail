@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { AccountSummary, ServerConfig, TestResult } from "@ncmail/shared";
 import { presets } from "@ncmail/shared/src/presets.ts";
 import { api } from "./api.ts";
@@ -87,6 +87,7 @@ export function AccountForm({ account, mode, onDone, onCancel }: {
   const loginFor = (c: MailPresets["servers"][number], mail: string) => (c.username === "uid" ? pre!.user.uid : c.username === "local" ? mail.split("@")[0]! : mail);
   useEffect(() => {
     if (!chosen) return;
+    lookups.current++; setLookup(null); // an answer still on its way is not for these servers
     setImap((v) => ({ ...v, host: chosen.imap.host, port: chosen.imap.port, security: chosen.imap.security, username: loginFor(chosen, email) }));
     setSmtp((v) => ({ ...v, host: chosen.smtp.host, port: chosen.smtp.port, security: chosen.smtp.security, username: loginFor(chosen, email) }));
   }, [pid, email, pre]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -105,28 +106,68 @@ export function AccountForm({ account, mode, onDone, onCancel }: {
 
   const preset = (k: string) => {
     const p = presets[k]; if (!p) return;
+    lookups.current++; setLookup(null);
+    filled.current = { ...filled.current, imap: "", smtp: "" }; // picked by hand
     setImap({ ...imap, host: p.imap[0], port: p.imap[1], security: "tls" });
     setSmtp({ ...smtp, host: p.smtp[0], port: p.smtp[1], security: p.smtp[1] === 465 ? "tls" : "starttls" });
   };
-  // The servers for the address's domain, looked up as mail apps do (its autoconfig file, its DNS records, Thunderbird's list),
-  // when no server set up by the administrator applies and the servers are still empty.
+  // The servers for the address, looked up as mail apps do (the domain's autoconfig file, Thunderbird's list, its DNS records,
+  // its autodiscover file, then mail servers answering at the usual names), when no server set up by the administrator
+  // applies and the servers are still empty. The password is not sent anywhere for this.
   const [lookup, setLookup] = useState<{ state: "busy" | "found" | "none" | "error"; text: string } | null>(null);
+  // What a lookup or the address filled in, which goes when the address changes: it was for the address before. The count
+  // tells a late answer from the latest one.
+  const filled = useRef({ user: "", imap: "", smtp: "" });
+  const lookups = useRef(0);
+  const changeEmail = (mail: string) => {
+    setEmail(mail);
+    if (mode !== "add" || chosen || mail === email) return;
+    lookups.current++; setLookup(null);
+    const was = filled.current;
+    filled.current = { user: "", imap: "", smtp: "" };
+    // servers and user names entered by hand stay
+    const without = (v: ServerConfig, host: string, empty: ServerConfig): ServerConfig => ({
+      ...v,
+      ...(host && v.host === host ? { host: "", port: empty.port, security: empty.security } : {}),
+      ...(was.user && v.username === was.user ? { username: "" } : {}),
+    });
+    setImap((v) => without(v, was.imap, blank(993, "tls")));
+    setSmtp((v) => without(v, was.smtp, blank(465, "tls")));
+  };
   const lookUp = async (mail = email, force = false) => {
     if (mode !== "add" || chosen || !mail.includes("@") || (pre && !pre.allowCustom)) return;
     if (!force && imap.host) return;
+    const mine = ++lookups.current;
     setLookup({ state: "busy", text: `Looking up the mail servers for ${mail.split("@").pop()}…` });
     try {
-      const r = await api<{ domain: string; found: null | { source: string; from: string; name?: string; username: "email" | "local"; imap: { host: string; port: number; security: ServerConfig["security"] }; smtp: { host: string; port: number; security: ServerConfig["security"] } } }>(`/mail-presets/lookup?email=${encodeURIComponent(mail)}`);
+      const r = await api<{ domain: string; found: null | { source: string; from: string; name?: string; username: "email" | "local"; imap: MailServer; smtp: MailServer } }>(`/mail-presets/lookup?email=${encodeURIComponent(mail)}`);
+      if (mine !== lookups.current) return;
       if (!r.found) { setManual(true); setLookup({ state: "none", text: `No published settings for ${r.domain}. Choose a provider or enter the servers below; your mail provider's help pages list them.` }); return; }
       const f = r.found, login = f.username === "local" ? mail.split("@")[0]! : mail;
+      const where = `${f.imap.host}:${f.imap.port} and ${f.smtp.host}:${f.smtp.port}`;
+      if (f.imap.security === "none" || f.smtp.security === "none") {
+        // unencrypted: never filled in, the password would cross the network readable (the service leaves these out itself)
+        setManual(true);
+        setLookup({ state: "none", text: `The servers found for ${r.domain} (${where}) don't encrypt the connection, so they were not filled in. Enter encrypted servers below; your mail provider's help pages list them.` });
+        return;
+      }
+      filled.current = { user: login, imap: f.imap.host, smtp: f.smtp.host };
       setImap((v) => ({ ...v, host: f.imap.host, port: f.imap.port, security: f.imap.security, username: login }));
       setSmtp((v) => ({ ...v, host: f.smtp.host, port: f.smtp.port, security: f.smtp.security, username: login }));
-      const from = f.source === "autoconfig" ? `its own settings file (${f.from})` : f.source === "srv" ? "its DNS records" : "Thunderbird's list of mail providers";
-      setLookup({ state: "found", text: `Found the servers${f.name ? ` for ${f.name}` : ""} in ${from}.` });
-    } catch (e: any) { setManual(true); setLookup({ state: "error", text: e.message }); }
+      // Not published by the domain itself, or named by an answer that anyone who can change DNS answers could have given:
+      // shown, to be checked before the password goes there.
+      const check = f.source === "guess" ? `No published settings for ${r.domain}, but mail servers answered at ${where}.`
+        : f.source === "srv-elsewhere" ? `The DNS records of ${r.domain} point to servers elsewhere (${where}).`
+        : f.source === "autodiscover-elsewhere" ? `${r.domain} sent the settings lookup to ${f.from}, outside the domain, which named the servers ${where}.` : "";
+      if (check) { setManual(true); setLookup({ state: "found", text: `${check} Check them below before adding the account.` }); return; }
+      const from = f.source === "autoconfig" ? `its own settings file (${f.from})` : f.source === "srv" ? "its DNS records"
+        : f.source === "autodiscover" ? `its Microsoft autodiscover file (${f.from})` : f.from || "Thunderbird's list of mail providers";
+      setLookup({ state: "found", text: `Found the servers${f.name ? ` for ${f.name}` : ""} (${where}) in ${from}.` });
+    } catch (e: any) { if (mine !== lookups.current) return; setManual(true); setLookup({ state: "error", text: e.message }); }
   };
   const autofill = () => {
     if (mode !== "add" || chosen) return;
+    if (!filled.current.user) filled.current.user = email;
     setImap((s) => ({ ...s, username: s.username || email }));
     setSmtp((s) => ({ ...s, username: s.username || email, password: s.password || imap.password }));
     void lookUp();
@@ -201,7 +242,7 @@ export function AccountForm({ account, mode, onDone, onCancel }: {
         <h3>{chosen ? chosen.name : "Your account"}</h3>
         {chosen && <p className="hint">The mail servers are set up for you. Sign in as <b>{imap.username || "…"}</b>.</p>}
         <Field label="Email address" hint="Becomes your first sender address.">
-          <input aria-label="Email address" type="email" placeholder="name@example.com" value={email} onChange={(e) => setEmail(e.target.value)} onBlur={autofill} />
+          <input aria-label="Email address" type="email" placeholder="name@example.com" value={email} onChange={(e) => changeEmail(e.target.value)} onBlur={autofill} />
         </Field>
         <Field label="Password">{password}</Field>
         <div className="form-grid g2">

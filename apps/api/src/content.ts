@@ -5,6 +5,7 @@ import { parseReceiptRequest } from "./mdn.ts";
 import { secureKindOf } from "./secure/mime.ts";
 import { authInputs } from "./phishing.ts";
 import { shownName } from "./shown.ts";
+import { messageStyles, TooMuchStyle } from "./messageStyles.ts";
 
 const STYLE_PROPS = [
   "color", "background-color", "background", "font", "font-family", "font-size", "font-weight", "font-style",
@@ -58,9 +59,14 @@ function plainWords(html: string): string {
 /**
  * Sanitise email HTML. Remote images (img src and CSS url()) are normally NOT stripped here: the viewer's CSP blocks them
  * until allowed, and hasRemoteImages says whether there are any to allow. With `allowRemote: false` they are removed
- * outright, so no viewer (or print) can load them.
+ * outright, so no viewer (or print) can load them. The message's own simple style rules become inline styles (messageStyles.ts) and are
+ * checked like the rest.
  */
 export function sanitizeEmailHtml(html: string, opts: { allowRemote?: boolean } = {}): { html: string; hasRemoteImages: boolean } {
+  try { return clean(html, opts, messageStyles(html)); }
+  catch (e) { if (e instanceof TooMuchStyle) return clean(html, opts, null); throw e; }
+}
+function clean(html: string, opts: { allowRemote?: boolean }, styles: ReturnType<typeof messageStyles>): { html: string; hasRemoteImages: boolean } {
   const allowRemote = opts.allowRemote ?? true;
   let depth = 0, hasRemoteImages = false;
   const run = () => sanitizeHtml(html, {
@@ -79,6 +85,10 @@ export function sanitizeEmailHtml(html: string, opts: { allowRemote?: boolean } 
     allowProtocolRelative: false,
     allowedSchemesByTag: { img: ["http", "https", "data", "cid"] },
     transformTags: {
+      ...(styles ? { "*": (tagName: string, attribs: Record<string, string>) => {
+        const style = styles(tagName, attribs.class, attribs.style);
+        return { tagName, attribs: style ? { ...attribs, style } : attribs };
+      } } : {}),
       // links only with an explicit scheme: a relative ("/api/...") or protocol-relative ("//host") href would point into this
       // app or at a host the link check cannot see, without any warning
       a: (tag, attribs) => {
@@ -103,7 +113,7 @@ export function sanitizeEmailHtml(html: string, opts: { allowRemote?: boolean } 
  * Bumped whenever sanitizeEmailHtml (or anything it uses) changes what it returns: the sanitised HTML kept with a cached body
  * (see safeHtml) is only used while it carries this version, older copies are sanitised again when opened.
  */
-export const SANITIZE_VERSION = 2;
+export const SANITIZE_VERSION = 3;
 export interface SafeHtml { v: number; html: string; hasRemoteImages: boolean }
 /** The reader's sanitised HTML for a cached body (which is never signed or encrypted, so remote images are kept for the CSP to hold back). */
 export const safeHtml = (html: string): SafeHtml => ({ v: SANITIZE_VERSION, ...sanitizeEmailHtml(html, { allowRemote: true }) });

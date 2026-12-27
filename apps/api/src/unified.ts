@@ -1,6 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import { READABLE_SQL } from "./acl.ts";
 import { pool } from "./db.ts";
+import { SNOOZED } from "./snooze.ts";
 import { LIST_COLS, listItem } from "./routes.ts";
 import { markMuted } from "./mute.ts";
 import { parseTab, tabSql } from "./screener.ts";
@@ -16,7 +17,7 @@ import { parseTab, tabSql } from "./screener.ts";
  */
 export type SmartScope = "inbox" | "starred" | "unread";
 
-const NOT_SNOOZED = "lower(f.path) <> 'snoozed'";
+const NOT_SNOOZED = `not ${SNOOZED}`;
 /** The folders a list covers (SQL on `f`). */
 export const SCOPE_FOLDERS: Record<SmartScope, string> = {
   inbox: "f.special_use = '\\Inbox'",

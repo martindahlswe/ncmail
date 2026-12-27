@@ -11,11 +11,11 @@ let state: { online: boolean; failing: Set<string> } = { online: navigator.onLin
 const listeners = new Set<() => void>();
 const emit = () => listeners.forEach((l) => l());
 let timer: ReturnType<typeof setInterval> | null = null;
-const CONNECTION_ERROR = /greeting|timed? ?out|ECONN|ENOTFOUND|EHOSTUNREACH|ENETUNREACH|EAI_AGAIN|socket|closed|connect/i;
+const CONNECTION_ERROR = /greeting|timed? ?out|in time|too many|ECONN|ENOTFOUND|EHOSTUNREACH|ENETUNREACH|EAI_AGAIN|socket|closed|connect/i;
 async function poll() {
   try {
     const list = await api<{ accountId: string; state: string }[]>("/idle");
-    state = { ...state, failing: new Set(list.filter((w) => w.state.startsWith("error") && CONNECTION_ERROR.test(w.state)).map((w) => w.accountId)) };
+    state = { ...state, failing: new Set(list.filter((w) => /^(error|waiting)/.test(w.state) && CONNECTION_ERROR.test(w.state)).map((w) => w.accountId)) };
     emit();
   } catch { /* the service itself did not answer: leave it */ }
 }

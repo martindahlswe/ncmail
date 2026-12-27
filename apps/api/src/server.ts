@@ -16,7 +16,7 @@ import { startHeartbeat } from "./instances.ts";
 import { countRequests, startMetrics } from "./metrics.ts";
 import { bgPool, migrate, pool, retryOnDeadlock } from "./db.ts";
 import { encrypt } from "./crypto.ts";
-import { testConnections } from "./mail.ts";
+import { forgetPauses, testConnections } from "./mail.ts";
 import { themeRoutes } from "./theme.ts";
 import { mailRoutes } from "./routes.ts";
 import { identityRoutes, identityOut } from "./identities.ts";
@@ -33,6 +33,7 @@ import { draftRoutes } from "./drafts.ts";
 import { indexRoutes, startBodyIndexer } from "./bodyindex.ts";
 import { bulkRoutes } from "./bulk.ts";
 import { eventRoutes } from "./events.ts";
+import { alertRoutes, forgetAlerts } from "./alerts.ts";
 import { backfillThreads } from "./threads.ts";
 import { backfillSearchText, searchRoutes } from "./search.ts";
 import { backfillContacts, contactRoutes } from "./contacts.ts";
@@ -41,7 +42,7 @@ import { outboxRoutes, startOutbox } from "./outbox.ts";
 import { undoRoutes } from "./undo.ts";
 import { secureRoutes } from "./secure/routes.ts";
 import { calendarRoutes, startCalendarSync } from "./calendar/auto.ts";
-import { idleStatus, isIdleHealthy, reconcileIdle, restartIdle, startIdle } from "./idle.ts";
+import { idleStatus, isIdleHealthy, reconcileIdle, restartIdle, startIdle, watchRoutes } from "./idle.ts";
 import { loadAccount } from "./accounts.ts";
 import { checkAuthConfig, installAuth, isApiRequest, trustProxySetting } from "./auth.ts";
 import { keyFetchAllowed } from "./handoff.ts";
@@ -160,6 +161,8 @@ await app.register(integrationRoutes);
 await app.register(peopleRoutes);
 await app.register(draftRoutes);
 await app.register(eventRoutes);
+await app.register(alertRoutes);
+await app.register(watchRoutes);
 await app.register(searchRoutes);
 await app.register(indexRoutes);
 await app.register(bulkRoutes);
@@ -325,6 +328,9 @@ app.patch<{ Params: { id: string } }>("/api/accounts/:id", async (req) => {
           [id, a.name, a.email]);
       }
     }
+    // a separate login for filters with no server of its own meant the mail server so far, and stays with that one
+    if (a.imap.host.toLowerCase() !== cur.imap_host.toLowerCase())
+      await client.query("update sieve_settings set host = $2 where account_id = $1 and host = '' and username <> ''", [req.params.id, cur.imap_host]);
     if (mailboxChanged) {
       await client.query("set local statement_timeout = 0"); // dropping a big mirror may take longer than the request limit
       await client.query("delete from folders where account_id = $1", [req.params.id]); // messages cascade
@@ -339,6 +345,7 @@ app.patch<{ Params: { id: string } }>("/api/accounts/:id", async (req) => {
   } finally {
     client.release();
   }
+  forgetPauses((await loadAccount(req.params.id)).imap); forgetAlerts(req.params.id);
   await restartIdle(req.params.id, app.log);
   if (mailboxChanged) syncAccount(req.params.id).catch((e) => app.log.error(e, "resync after account edit failed"));
   const { rows: ids } = await pool.query("select * from identities where account_id = $1 order by is_default desc, created_at", [req.params.id]);

@@ -79,6 +79,30 @@ export function isPrivateIp(raw: string): boolean {
     || (g0 === 0x100 && ip.startsWith("100:0:0:0:")); // 100::/64 discard
 }
 
+/**
+ * Whether a password may go to this address over a connection without encryption (security "None"): only to this machine and
+ * the local network (private, link-local and shared address space, 100.64.0.0/10). Anywhere else it could be read on the way.
+ * Judged by the address the connection really has (socket.remoteAddress), not by the name. Narrower than isPrivateIp, which
+ * also counts addresses that are not local at all (6to4, multicast) because it answers "is this safe to connect to?".
+ */
+export function passwordMayGoPlain(ip: string | undefined): boolean {
+  if (!ip) return false;
+  const v4ok = (a: string) => ["127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "100.64.0.0/10"].some((c) => inCidr(a, c));
+  if (net.isIPv4(ip)) return v4ok(ip);
+  const b = v6Bytes(ip);
+  if (!b) return false;
+  const zero = (n: number) => b.slice(0, n).every((x) => x === 0);
+  if (zero(10) && b[10] === 255 && b[11] === 255) return v4ok(b.slice(12).join(".")); // an IPv4 address as IPv6 sockets show it
+  return (zero(15) && b[15] === 1) || (b[0]! & 0xfe) === 0xfc || (b[0] === 0xfe && (b[1]! & 0xc0) === 0x80);
+}
+/** Said when a password would go unencrypted to a server on the internet. */
+export const plainPasswordRefused = (what: string, host: string) => httpError(400,
+  `Your password is not sent unencrypted to the ${what} ${host}: it is on the internet, where it could be read on the way. Choose SSL/TLS or STARTTLS for it under Security ("None" is only for servers on the local network).`);
+/** Throws unless a password may go over this unencrypted connection. */
+export function requireLocalForPlain(sock: { remoteAddress?: string | undefined } | null | undefined, what: string, host: string) {
+  if (!passwordMayGoPlain(sock?.remoteAddress)) throw plainPasswordRefused(what, host);
+}
+
 type Policy = { mode: "allow" } | { mode: "block"; allow: string[] };
 const policy = (): Policy => {
   const v = (process.env.NCMAIL_PRIVATE_HOSTS ?? "").trim().toLowerCase();

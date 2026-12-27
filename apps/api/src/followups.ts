@@ -4,6 +4,7 @@ import { pool } from "./db.ts";
 import { loadAccount } from "./accounts.ts";
 import { downloadRaw, withDeadline, withImap } from "./mail.ts";
 import { syncFolder } from "./sync.ts";
+import { deleteUids, inKeptFolder } from "./uids.ts";
 import { publish } from "./events.ts";
 
 /**
@@ -114,14 +115,14 @@ export async function followUpsAfterNewMail(accountId: string) {
 /** Where the account's own copy of the sent message `key` is: Sent first, then the Inbox (a message sent to yourself). */
 async function copyOf(accountId: string, key: string) {
   const { rows: [r] } = await pool.query(
-    `select f.id, f.path, m.uid, coalesce(f.special_use, '') = '\\Inbox' as in_inbox
+    `select f.id, f.path, f.uidvalidity, m.uid, coalesce(f.special_use, '') = '\\Inbox' as in_inbox
      from thread_keys k join messages m on m.thread_id = k.thread_id join folders f on f.id = m.folder_id
      where k.account_id = $1 and k.msgid = $2 and f.account_id = $1 and lower(trim(m.message_id)) = $2 and m.uid > 0
        and coalesce(f.special_use, '') not in ('\\Trash', '\\Junk', '\\Drafts')
        and (coalesce(f.special_use, '') = '\\Sent'
             or lower(m.from_addr) in (select lower(email) from identities where account_id = $1 union select lower(email) from accounts where id = $1))
      order by coalesce(f.special_use, '') = '\\Sent' desc, coalesce(f.special_use, '') = '\\Inbox' desc, m.id limit 1`, [accountId, key]);
-  return r ? { folderId: String(r.id), path: r.path as string, uid: Number(r.uid), inInbox: !!r.in_inbox } : null;
+  return r ? { id: String(r.id), uidvalidity: r.uidvalidity as string | null, path: r.path as string, uid: Number(r.uid), inInbox: !!r.in_inbox } : null;
 }
 
 /** Puts the sent message `key` back at the top of the account's Inbox, unread, as a copy dated now. */
@@ -132,13 +133,10 @@ async function bringBack(accountId: string, key: string) {
   if (!inbox) throw new Error("This account has no Inbox");
   const cfg = await loadAccount(accountId);
   await withImap(cfg.imap, (c) => withDeadline(c, 60_000, async () => {
-    let raw: Buffer;
-    const lock = await c.getMailboxLock(copy.path);
-    try { raw = await downloadRaw(c, copy.uid); } finally { lock.release(); }
+    const raw = await inKeptFolder(c, copy, [copy.uid], () => downloadRaw(c, copy.uid));
     await c.append(inbox.path, withDate(raw, new Date()), []);
     if (copy.inInbox) { // sent to yourself with no copy in Sent: the new one takes its place
-      const l2 = await c.getMailboxLock(copy.path);
-      try { await c.messageDelete(String(copy.uid), { uid: true }); } finally { l2.release(); }
+      await inKeptFolder(c, copy, [copy.uid], () => deleteUids(c, String(copy.uid)));
     }
   }, "Bringing back the message took too long"));
   syncFolder(String(inbox.id)).catch(() => {});

@@ -5,9 +5,12 @@ import { loadAccount } from "../accounts.ts";
 import { decrypt, encrypt } from "../crypto.ts";
 import { safePresets } from "../presets.ts";
 import { withSieve, type SieveConn } from "./managesieve.ts";
-import { MAX_ACTION_VALUE, SCRIPT_NAME, buildScript, configSchema, emptyConfig, readConfig, usesBody, type SieveConfig } from "./script.ts";
+import { MAX_ACTION_VALUE, SCRIPT_NAME, buildScript, configSchema, emptyConfig, readConfig, unsupported, type SieveConfig } from "./script.ts";
 
 /** Filters and the out-of-office reply, kept as a Sieve script on the mail server (so they work while this app is closed). */
+
+/** The Sieve server the administrator listed for this mail server, if any. */
+const listedSieve = (imapHost: string) => safePresets().servers.find((x) => x.imap.host.toLowerCase() === imapHost.toLowerCase() && x.sieve)?.sieve;
 
 /** Where and how to reach the Sieve service: the IMAP login by default, or a separate login when one is saved. */
 async function conn(accountId: string, owner: string): Promise<SieveConn & { custom: boolean; separate: boolean }> {
@@ -15,12 +18,22 @@ async function conn(accountId: string, owner: string): Promise<SieveConn & { cus
   const { rows: [s] } = await pool.query("select host, port, security, username, password_enc from sieve_settings where account_id = $1", [accountId]);
   const separate = !!(s?.username && s?.password_enc);
   // an administrator's mail-server list can say where Sieve is for these servers
-  const listed = s ? undefined : safePresets().servers.find((x) => x.imap.host.toLowerCase() === cfg.imap.host.toLowerCase() && x.sieve)?.sieve;
+  const listed = listedSieve(cfg.imap.host);
+  const host = s?.host || listed?.host || cfg.imap.host;
+  // the mail login goes only to the mail server it is for, or to the Sieve server listed for it: a server saved before the
+  // account moved to another one is not used with it (a separate login keeps the server it was saved with)
+  const known = [cfg.imap.host, listed?.host].some((h) => h?.trim().toLowerCase() === host.trim().toLowerCase());
   return {
-    host: s?.host || listed?.host || cfg.imap.host, port: s?.port ?? listed?.port ?? 4190,
+    ...(separate || known ? {} : { refused: `Filters are set up on ${host}, but this account's mail server is now ${cfg.imap.host}, and your mail password only goes to your own mail server. Under Connection to the Sieve service, leave the server empty to use ${listed?.host ?? cfg.imap.host}, or enter a separate login for ${host}.` }),
+    host, port: s?.port ?? listed?.port ?? 4190,
     security: s?.security ?? listed?.security ?? (cfg.imap.security === "none" ? "none" : "starttls"),
     username: separate ? s.username : cfg.imap.username, password: separate ? decrypt(s.password_enc) : cfg.imap.password, custom: !!s, separate,
   };
+}
+/** Before a script is saved: says in plain words what the server's filters can't do, rather than its own "unknown extension". */
+function refuseUnsupported(script: string, extensions: string[]) {
+  const message = unsupported(script, extensions);
+  if (message) throw Object.assign(new Error(message), { statusCode: 400 });
 }
 const ownAddresses = async (accountId: string) => (await pool.query("select email from identities where account_id = $1", [accountId])).rows.map((r) => r.email as string);
 
@@ -54,6 +67,7 @@ export async function changeFilters(accountId: string, owner: string, change: (c
     else return false; // another script is in charge, or the filters were switched off
     if (!cfg || !change(cfg)) return false;
     const script = buildScript(cfg, await ownAddresses(accountId));
+    refuseUnsupported(script, s.extensions);
     await s.check(script);
     await s.put(SCRIPT_NAME, script);
     if (!active) await s.setActive(SCRIPT_NAME);
@@ -83,12 +97,14 @@ export async function sieveRoutes(app: FastifyInstance) {
     const cfg = configSchema.parse(req.body);
     const script = buildScript(cfg, await ownAddresses(req.params.id));
     const c = await conn(req.params.id, req.owner);
-    await oneAtATime(req.params.id, () => withSieve(c, async (s) => {
-      if (usesBody(cfg) && s.extensions.length && !s.extensions.includes("body"))
-        throw Object.assign(new Error("Your mail server's filters can't look at the message text. Remove the conditions on the message text."), { statusCode: 400 });
-      await s.check(script); await s.put(SCRIPT_NAME, script); await s.setActive(SCRIPT_NAME);
+    const warnings = await oneAtATime(req.params.id, () => withSieve(c, async (s) => {
+      refuseUnsupported(script, s.extensions);
+      // the script is saved all the same, but may not do all it seems to: said to the person, each thing once
+      const said = [await s.check(script), await s.put(SCRIPT_NAME, script)].filter((w) => w !== null);
+      await s.setActive(SCRIPT_NAME);
+      return [...new Set(said)];
     }));
-    return { ok: true, script };
+    return { ok: true, script, ...(warnings.length ? { warnings } : {}) };
   });
 
   app.post<{ Params: { id: string } }>("/api/accounts/:id/sieve/disable", async (req) => {
@@ -109,21 +125,22 @@ export async function sieveRoutes(app: FastifyInstance) {
     if (b.useImapLogin) {
       // the mail password goes only to the mail server itself or to the Sieve server an administrator listed for it;
       // any other server gets a login of its own (entered here), so the mail password is never sent somewhere new
-      const listed = safePresets().servers.find((x) => x.imap.host.toLowerCase() === cfg.imap.host.toLowerCase() && x.sieve)?.sieve?.host.toLowerCase();
+      const listed = listedSieve(cfg.imap.host)?.host.toLowerCase();
       if (host && host !== cfg.imap.host.toLowerCase() && host !== listed)
         throw Object.assign(new Error("To use another server for filters, enter its own user name and password."), { statusCode: 400 });
     } else {
       if (!b.username.trim()) throw Object.assign(new Error("Enter the user name for the Sieve service."), { statusCode: 400 });
       user = b.username.trim();
       // a blank password keeps the saved one only for the same server, port and login
-      const same = old && old.username === user && String(old.host ?? "").toLowerCase() === host && Number(old.port) === b.port;
+      const server = (h: unknown) => (String(h ?? "") || cfg.imap.host).toLowerCase(); // (left empty: the mail server)
+      const same = old && old.username === user && server(old.host) === server(host) && Number(old.port) === b.port;
       pw = b.password ? encrypt(b.password) : same ? old.password_enc : null;
       if (!pw) throw Object.assign(new Error("Enter the password for the Sieve service."), { statusCode: 400 });
     }
     await pool.query(
       `insert into sieve_settings (account_id, host, port, security, username, password_enc) values ($1,$2,$3,$4,$5,$6)
        on conflict (account_id) do update set host = excluded.host, port = excluded.port, security = excluded.security, username = excluded.username, password_enc = excluded.password_enc`,
-      [req.params.id, b.host, b.port, b.security, user, pw]);
+      [req.params.id, b.useImapLogin ? b.host.trim() : b.host.trim() || cfg.imap.host, b.port, b.security, user, pw]);
     return { ok: true };
   });
 
@@ -151,7 +168,7 @@ export async function renameInFilters(accountId: string, owner: string, from: st
       if (!cfg) return none;
       let updated = 0, skipped = 0;
       for (const r of cfg.rules) for (const a of r.actions) {
-        if (a.type !== "move" || !within(a.value, from, delim)) continue;
+        if ((a.type !== "move" && a.type !== "copy") || !within(a.value, from, delim)) continue;
         const next = to + a.value.slice(from.length);
         // a folder path longer than a filter may hold would make the saved filters unreadable: leave that rule as it is
         if (next.length > MAX_ACTION_VALUE) { skipped++; continue; }
@@ -172,13 +189,13 @@ export async function renameInFilters(accountId: string, owner: string, from: st
   }
 }
 
-/** How many filter rules file mail into `path` or a folder inside it (0 when the Sieve service cannot be reached). */
+/** How many filter rules file mail (or a copy) into `path` or a folder inside it (0 when the Sieve service cannot be reached). */
 export async function filtersUsing(accountId: string, owner: string, path: string, delim: string): Promise<number> {
   try {
     return await withSieve(await conn(accountId, owner), async (s) => {
       if (!(await s.list()).some((x) => x.name === SCRIPT_NAME)) return 0;
       const cfg = readConfig(await s.get(SCRIPT_NAME));
-      return (cfg?.rules ?? []).filter((r) => r.enabled && r.actions.some((a) => a.type === "move" && within(a.value, path, delim))).length;
+      return (cfg?.rules ?? []).filter((r) => r.enabled && r.actions.some((a) => (a.type === "move" || a.type === "copy") && within(a.value, path, delim))).length;
     });
   } catch { return 0; }
 }

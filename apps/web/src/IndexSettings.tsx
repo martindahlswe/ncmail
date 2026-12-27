@@ -42,6 +42,38 @@ function SyncWindow({ account }: { account: AccountSummary }) {
   );
 }
 
+/** New mail in folders other than the Inbox: a few extra connections listen to the busiest ones (apps/api/src/idle.ts). */
+function OtherFolders({ account }: { account: AccountSummary }) {
+  const [st, setSt] = useState<{ extra: number; max: number; mode: string; paused: boolean; folders: string[] } | null>(null);
+  const { run, busy, note } = useRun();
+  const url = `/accounts/${account.id}/watch`;
+  const load = () => api<NonNullable<typeof st>>(url).then(setSt);
+  const loaded = useLoad(load, [url]);
+  useEffect(() => { const t = setInterval(() => { load().catch(() => {}); }, 5000); return () => clearInterval(t); }, [url]); // eslint-disable-line react-hooks/exhaustive-deps -- (the connections come and go)
+  const save = (extra: number) => run(async () => { setSt(await api(url, { method: "PUT", body: JSON.stringify({ extra }) })); }, "Saved");
+  if (st?.max === 0) return null; // switched off by the administrator: nothing to choose
+  const now = !st ? "" : st.mode === "poll" ? "This mail server cannot announce new mail; folders are checked every few minutes."
+    : st.paused ? "Your mail server doesn't allow more connections right now, so the other folders are checked every few minutes."
+    : st.folders.length ? `Watched now: ${st.folders.join(", ")}.` : "";
+  return (
+    <section className="card">
+      <h3>New mail in other folders</h3>
+      <p className="hint">
+        New mail in the Inbox shows up at once. For mail that filters put in other folders, the app can keep extra connections open to the
+        folders that got the most mail lately; the rest are checked every few minutes.
+      </p>
+      {loaded.view("Loading the watched folders")}
+      {st && <Field label="Extra connections" hint={now || undefined}>
+        <select className="w-medium" aria-label="Extra connections" value={st.extra} disabled={busy} onChange={(e) => save(Number(e.target.value))}>
+          {Array.from({ length: st.max }, (_, i) => st.max - i).map((n) => <option key={n} value={n}>{n === st.max ? `Up to ${n} (recommended)` : n}</option>)}
+          <option value={0}>None (check other folders every few minutes)</option>
+        </select>
+      </Field>}
+      {note}
+    </section>
+  );
+}
+
 /** Opt-in local index of message text: toggle, progress, and what it does. */
 export function IndexSettings({ account, onChanged }: { account: AccountSummary; onChanged: () => void }) {
   const dialog = useDialog();
@@ -62,6 +94,7 @@ export function IndexSettings({ account, onChanged }: { account: AccountSummary;
   return (
     <div className="stack">
       <SyncWindow account={account} />
+      <OtherFolders account={account} />
       <section className="card">
         <h3>Search inside message text</h3>
         <p className="hint">

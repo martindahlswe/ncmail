@@ -1,6 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AccountSummary } from "@ncmail/shared";
 import { api, fmtAddr, folderPath, liveEvents, refreshSoon, sortFolders, undoMove, type Folder } from "./api.ts";
+import { firstSeen } from "./alerts.ts";
 import { load as cload, peek, lastView, rememberView } from "./cache.ts";
 import { setDark } from "./theme.ts";
 import type { SettingsPage } from "./Settings.tsx";
@@ -289,18 +290,30 @@ function MailApp() {
     setAllFolders((prev) => { const next = lists.flat(); return sameFolders(prev, next) ? prev : next; });
   }, [accounts]);
   useEffect(() => { loadAll(); }, [loadAll]);
-  const live = useRef({ accountId, folderId, loadFolders, checkOutbox, loadAll });
-  live.current = { accountId, folderId, loadFolders, checkOutbox, loadAll };
+  const live = useRef({ accountId, folderId, loadFolders, checkOutbox, loadAll, accounts, toast });
+  live.current = { accountId, folderId, loadFolders, checkOutbox, loadAll, accounts, toast };
   const reconnectEvents = useRef(() => {});
+  const checkAlerts = useRef(() => {});
+  const haveAccounts = accounts.length > 0;
+  useEffect(() => { checkAlerts.current(); }, [haveAccounts]);
   useEffect(() => {
     let es: EventSource, retry: ReturnType<typeof setTimeout> | undefined, wasDown = false;
+    // words the mail server wants you to read (an outage, a full mailbox, a password about to expire), in its own words:
+    // each once (alerts.ts), whether it came live or before the window was listening
+    const showAlert = (e: { accountId: string; text?: string }) => {
+      const cur = live.current, account = cur.accounts.find((a) => a.id === e.accountId);
+      if (!e.text || !account || !firstSeen(e.accountId, e.text)) return; // (accounts still loading: asked for again below)
+      cur.toast({ kind: "info", ttl: 60000, message: `The mail server of ${account.name || account.email} says: ${e.text}` });
+    };
     // coming back to the tab: a stream the browser gave up on is opened again now, not at the next 60-second retry
     reconnectEvents.current = () => { if (es?.readyState === EventSource.CLOSED) { clearTimeout(retry); connect(); } };
+    checkAlerts.current = () => { if (live.current.accounts.length) api<{ accountId: string; text?: string }[]>("/alerts").then((list) => list.forEach(showAlert), () => {}); };
     const connect = () => {
       es = new EventSource("/api/events");
       es.onmessage = (m) => {
-        const e = JSON.parse(m.data) as { type?: string; accountId: string; folderId?: string };
+        const e = JSON.parse(m.data) as { type?: string; accountId: string; folderId?: string; text?: string };
         const cur = live.current;
+        if (e.type === "alert") { showAlert(e); return; }
         if (e.type === "outbox") { cur.checkOutbox(); refreshFollowUps(); return; } // (reminders change with the outbox's event too)
         if (e.type === "search") { window.dispatchEvent(new CustomEvent("ncmail:search-done", { detail: e })); return; } // the open results may grow
         // the smart folders' counts and the VIPs' (bursts coalesce)
@@ -316,7 +329,7 @@ function MailApp() {
         // The browser gives up on a refused stream (for example 429: too many open windows); try again later ourselves.
         if (es.readyState === EventSource.CLOSED) { clearTimeout(retry); retry = setTimeout(connect, 60_000); }
       };
-      es.onopen = () => { liveEvents.open = true; if (wasDown) { wasDown = false; live.current.loadFolders(); refreshSoon(); } };
+      es.onopen = () => { liveEvents.open = true; checkAlerts.current(); if (wasDown) { wasDown = false; live.current.loadFolders(); refreshSoon(); } };
     };
     connect();
     return () => { clearTimeout(retry); es.close(); liveEvents.open = false; };
