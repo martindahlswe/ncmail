@@ -4,7 +4,7 @@ import { ADMIN, APP_VERSION, CONTAINER, NC_VERSION, SERVICE_URL } from "./env.ts
 
 /** The Nextcloud app in a real Nextcloud of the version under test: install, menu entry and sign-in, admin page, sign-out. */
 /** The add-account form's button: what a new user sees once the frame is signed in. */
-const addAccount = (page: Page) => page.frameLocator(`iframe[src^="${SERVICE_URL}"]`).locator("button.btn.primary", { hasText: /^Add account$/ });
+const addAccount = (page: Page) => page.frameLocator(`iframe[src^="${SERVICE_URL}"]`).locator("button.btn.primary", { hasText: /^Add account$/ }).first(); // (on the empty page, and in the form that opens over it)
 const occ = (...args: string[]) => execFileSync("docker", ["exec", "-u", "www-data", CONTAINER, "php", "occ", ...args], { encoding: "utf8" });
 
 async function signIn(page: Page, who: { user: string; password: string } = ADMIN) {

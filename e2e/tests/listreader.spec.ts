@@ -67,8 +67,9 @@ test("opens the next message when the open one is deleted, and the one above whe
 });
 
 test("Sent shows who a message went to, in every layout and in a search", async ({ page }) => {
+  // dated now: the list only draws the rows in view, and other tests have sent mail before this one
   const sent = await folderOf("\\Sent");
-  await put(sent, [{ subject: "Minutes [lr]", from: `Me <${E2E_USER}>`, to: "Ada Lovelace <ada@example.org>, grace@example.org", text: "Here they are.", date: at(9), seen: true }]);
+  await put(sent, [{ subject: "Minutes [lr]", from: `Me <${E2E_USER}>`, to: "Ada Lovelace <ada@example.org>, grace@example.org", text: "Here they are.", date: new Date(), seen: true }]);
   try {
     await page.goto("/");
     await folderButton(page, "Sent").click();
