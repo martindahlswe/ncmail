@@ -160,7 +160,7 @@ test("deletes a whole conversation from the reader, and Undo brings it back", as
   const convo = page.getByRole("region", { name: "Messages" }).getByText(/Team offsite/);
   await expect(convo).toHaveCount(1, { timeout: 20_000 });
   await convo.click();
-  await expect(page.getByText("Conversation", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Collapse all" }).or(page.getByRole("button", { name: "Expand all" }))).toBeVisible();
   await page.getByRole("button", { name: "Delete conversation" }).click();
   await expect(convo).toHaveCount(0);
   await expect.poll(async () => (await inboxMessages()).filter((m) => /Team offsite/.test(m.subject)).length).toBe(0);

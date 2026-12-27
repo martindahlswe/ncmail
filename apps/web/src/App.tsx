@@ -13,7 +13,7 @@ import { Palette, type PaletteFolder } from "./Palette.tsx";
 import { FolderTree } from "./FolderTree.tsx";
 import { SearchBox, type SearchHandle } from "./SearchBox.tsx";
 import { Icon, folderIcon } from "./icons.tsx";
-import { IconButton, isTyping, Skeleton, useDialog, useToast } from "./ui.tsx";
+import { EmptyState, IconButton, isTyping, Skeleton, useDialog, useToast } from "./ui.tsx";
 import { useHints } from "./commands.ts";
 import { confirmDiscard } from "./settingsKit.tsx";
 import { runLastUndo, setLastUndo, clearLastUndo } from "./undoStack.ts";
@@ -57,7 +57,7 @@ function usePreload() {
 
 /** Keep the old array (and so skip re-rendering a long folder tree) when nothing visible changed. */
 const sameFolders = (a: Folder[], b: Folder[]) =>
-  a.length === b.length && a.every((x, i) => { const y = b[i]!; return x.id === y.id && x.path === y.path && x.name === y.name && x.rights === y.rights && x.total === y.total && x.unseen === y.unseen && x.syncing === y.syncing && x.syncError === y.syncError && x.selectable === y.selectable; });
+  a.length === b.length && a.every((x, i) => { const y = b[i]!; return x.id === y.id && x.path === y.path && x.prefix === y.prefix && x.name === y.name && x.rights === y.rights && x.total === y.total && x.unseen === y.unseen && x.syncing === y.syncing && x.syncError === y.syncError && x.selectable === y.selectable; });
 
 const typing = isTyping;
 
@@ -205,9 +205,13 @@ function MailApp() {
 
   const wantFolder = useRef<string | null>(null); // a link asked for this folder: select it as soon as the folder list is there
   const [focus, setFocus] = useState<any>(null);
+  // after a switch of account, the folder list asked for the one before is let go: only the newest shows
+  const foldersAsked = useRef(0);
   const loadFolders = useCallback(async () => {
+    const n = ++foldersAsked.current;
     if (!accountId) { setFolders([]); return; }
     const f = await cload<Folder[]>(`/accounts/${accountId}/folders`).catch(() => [] as Folder[]);
+    if (n !== foldersAsked.current) return;
     setFolders((prev) => (sameFolders(prev, f) ? prev : f));
     const want = wantFolder.current && f.some((x) => x.id === wantFolder.current) ? wantFolder.current : null;
     if (want) wantFolder.current = null;
@@ -544,7 +548,13 @@ function MailApp() {
         </nav>
         <Resizer cssVar="--nav-w" storageKey="ncmail.w.nav" min={200} max={440} label="Resize folder column" />
         <div className="scrim" onClick={() => setNavOpen(false)} />
-        {!folder ? (
+        {loaded && accounts.length === 0 ? (
+          // setup was closed before an account was added: say so, rather than a list that never loads
+          <main className="content"><div className="content-inner no-account">
+            <EmptyState icon="mail" title="No mail account yet" text="Add your mail account to read and send mail here. Calendars and contacts can be connected on their own, under Calendars and contacts."
+              action={<button className="btn primary" onClick={() => { setSettingsPage({ kind: "add" }); setView("settings"); }}>Add account</button>} />
+          </div></main>
+        ) : !folder ? (
           <main className="content"><div className="content-inner"><Skeleton label={loaded ? "Loading folders" : "Loading"} lines={4} /></div></main>
         ) : (
           <MailView key={folder.id} rechecking={rechecking} focus={focus} onFocused={clearFocus} folder={folder} folders={(unifiedOn || ((vipOn || smartFolder) && accounts.length > 1)) ? allFolders : folders} accounts={accounts} onFolderUpdate={loadFolders} onUnseen={adjustUnseen} onCompose={openCompose} search={search} tools={viewTools} />

@@ -108,7 +108,7 @@ export interface SafeHtml { v: number; html: string; hasRemoteImages: boolean }
 /** The reader's sanitised HTML for a cached body (which is never signed or encrypted, so remote images are kept for the CSP to hold back). */
 export const safeHtml = (html: string): SafeHtml => ({ v: SANITIZE_VERSION, ...sanitizeEmailHtml(html, { allowRemote: true }) });
 
-/** Bumped when the cached headers gain something (v7: the sender checks as the headers say them, judged when the message is opened); older bodies are fetched again. */
+/** Bumped when the cached headers gain something (v7: the sender checks as the headers say them, judged when the message is opened, and who a rule forwarded it from); older bodies are fetched again. */
 export const HEADERS_VERSION = 7;
 
 /**
@@ -156,6 +156,12 @@ export async function parseSource(source: NodeJS.ReadableStream | Buffer) {
     : v && typeof v === "object" ? ("address" in v ? emailsIn((v as any).address) : "value" in v ? emailsIn((v as any).value) : "text" in v ? emailsIn((v as any).text) : [])
     : [];
   const deliveredTo = [...new Set(["delivered-to", "x-original-to", "envelope-to"].flatMap((h) => emailsIn(p.headers.get(h))).map((a) => a.toLowerCase()))];
+  // The address a server forwarded or redirected this message from, when its headers say so: the newest Resent-From (RFC 5322
+  // §3.6.6, which Exchange adds when a rule passes mail on), else the mailbox whose rule sent it, else X-Forwarded-For
+  // (Gmail and others put the forwarding address first). Mailing lists pass mail on too, but say so with List-Id: none for them.
+  const lineValues = (key: string) => (p.headerLines as { key: string; line: string }[] ?? []).filter((l) => l.key === key).map((l) => l.line.replace(/^[^:]*:/, ""));
+  const forwardedFor = lineValues("list-id").some((v) => v.trim()) ? null
+    : ["resent-from", "x-ms-exchange-inbox-rules-loop", "x-forwarded-for"].flatMap((k) => lineValues(k).flatMap(emailsIn))[0]?.toLowerCase() ?? null;
   return {
     parsed: p,
     cache: {
@@ -167,6 +173,7 @@ export async function parseSource(source: NodeJS.ReadableStream | Buffer) {
         references: Array.isArray(p.references) ? p.references : p.references ? [p.references] : [],
         replyTo: addr(p.replyTo),
         deliveredTo,
+        forwardedFor,
         unsubscribe: parseUnsubscribe(p.headerLines as any),
         listPost: parseListPost(p.headerLines as any),
         receipt: parseReceiptRequest(p.headerLines as any),

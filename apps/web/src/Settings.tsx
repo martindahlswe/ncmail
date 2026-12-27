@@ -216,6 +216,7 @@ function SplitInboxSetting() {
 
 function Reading() {
   const [threads, setThreads] = useSavedPref("threads");
+  const [order, setOrder] = useSavedPref("threadOrder");
   const [smartStarred, setSmartStarred] = useSavedPref("smartStarred");
   const [smartUnread, setSmartUnread] = useSavedPref("smartUnread");
   return (
@@ -226,6 +227,12 @@ function Reading() {
           <input type="checkbox" checked={threads} onChange={(e) => setThreads(e.target.checked)} />
           <span><b>Group messages into conversations</b><span className="field-hint">Replies are shown together as one row. You can switch this from the list header too.</span></span>
         </label>
+        <Field label="In an opened conversation" hint="Where the newest message is when you open a conversation. You can switch this above a conversation too.">
+          <select className="w-narrow" value={order} onChange={(e) => setOrder(e.target.value as "oldest" | "newest")}>
+            <option value="oldest">Oldest first, newest at the bottom</option>
+            <option value="newest">Newest first, at the top</option>
+          </select>
+        </Field>
         <SplitInboxSetting />
         <ReadReceipts />
       </section>

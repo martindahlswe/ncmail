@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api, type Folder } from "./api.ts";
+import { api, folderName, type Folder } from "./api.ts";
 import { Icon } from "./icons.tsx";
 
 type Entry = { user: string; access: "read" | "write" | "other"; rights: string };
@@ -29,8 +29,8 @@ export function ShareFolder({ folder, onClose }: { folder: Folder; onClose: () =
 
   return (
     <div className="modal-backdrop" style={{ zIndex: 130 }} onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <form className="modal sm" role="dialog" aria-label={`Share ${folder.name}`} onSubmit={(e) => { e.preventDefault(); if (user.trim()) share(); }}>
-        <div className="modal-head"><b>Share “{folder.name}”</b><span style={{ flex: 1 }} /><button type="button" className="btn icon sm ghost" aria-label="Close" onClick={onClose}><Icon name="x" /></button></div>
+      <form className="modal sm" role="dialog" aria-label={`Share ${folderName(folder)}`} onSubmit={(e) => { e.preventDefault(); if (user.trim()) share(); }}>
+        <div className="modal-head"><b>Share “{folderName(folder)}”</b><span style={{ flex: 1 }} /><button type="button" className="btn icon sm ghost" aria-label="Close" onClick={onClose}><Icon name="x" /></button></div>
         <div className="modal-body">
           <p className="hint" style={{ margin: 0 }}>The people you add, on the same mail server, see this folder in their sidebar. Use their user name on the mail server (usually their email address).</p>
           {list === null && <span className="hint">Loading…</span>}

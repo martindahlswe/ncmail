@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 /**
  * Contact cards (vCard 3.0, RFC 2426, and 4.0, RFC 6350) read into their fields: what the copy of an address book keeps of
  * each card for recipient suggestions and contact groups.
@@ -161,11 +162,12 @@ export function parseCard(text: string): Card {
   return c;
 }
 
-export interface Summary { name: string; emails: string[]; org: string; phones: string[]; uid: string; categories: string[]; kind: string; members: string[] }
+export interface Summary { name: string; emails: string[]; org: string; phones: string[]; uid: string; categories: string[]; kind: string; members: string[]; /** a fingerprint of the photo; "" without one */ photo: string }
 /** What the copy of an address book keeps of a card besides the card itself: for the list, suggestions and groups. */
 export function summaryOf(text: string): Summary {
   const c = parseCard(text);
   // the preferred address first: it is the one "Write to group" uses
   const emails = [c.preferredEmail, ...c.emails.map((e) => e.value)].map((e) => e.toLowerCase()).filter((e) => e.includes("@"));
-  return { name: c.name, emails: [...new Set(emails)], org: c.org, phones: c.phones.map((p) => p.value), uid: c.uid, categories: c.categories, kind: c.kind, members: c.members };
+  return { name: c.name, emails: [...new Set(emails)], org: c.org, phones: c.phones.map((p) => p.value), uid: c.uid, categories: c.categories, kind: c.kind, members: c.members,
+    photo: c.photo && c.kind !== "group" ? createHash("sha256").update(c.photo).digest("hex").slice(0, 16) : "" };
 }

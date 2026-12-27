@@ -52,7 +52,7 @@ export function SearchBox({ ref: handle, onQuery, onEdit }: { ref?: Ref<SearchHa
         <div className="search-tips" role="group" aria-label="Search operators">
           <div className="hint search-tips-intro">Search narrows with operators. Click one to add it:</div>
           {TIPS.map((t) => (
-            <button key={t.token} className="tip" onMouseDown={(e) => e.preventDefault()} onClick={() => insert(t.token)}>
+            <button key={t.token} tabIndex={-1} className="tip" onMouseDown={(e) => e.preventDefault()} onClick={() => insert(t.token)}>
               <code>{t.token}</code><span className="hint">{t.text}</span>
             </button>
           ))}
