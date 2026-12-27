@@ -148,12 +148,12 @@ export function IdentityEditor({ account, onChanged }: { account: AccountSummary
                 </div>
                 {i.replyTo && <div className="hint">Replies go to {i.replyTo}</div>}
                 <div className="row list-row-actions">
-                  <button className="btn sm" aria-expanded={open?.id === i.id && open.what === "details"} onClick={() => toggle(i.id, "details")}>Edit name and address</button>
-                  <button className="btn sm" aria-expanded={open?.id === i.id && open.what === "signature"} onClick={() => toggle(i.id, "signature")}>
+                  <button className="btn sm" aria-label={`Edit name and address of ${i.email}`} aria-expanded={open?.id === i.id && open.what === "details"} onClick={() => toggle(i.id, "details")}>Edit name and address</button>
+                  <button className="btn sm" aria-label={`${i.signatureHtml || i.signatureText ? "Edit" : "Add"} signature of ${i.email}`} aria-expanded={open?.id === i.id && open.what === "signature"} onClick={() => toggle(i.id, "signature")}>
                     {i.signatureHtml || i.signatureText ? "Edit signature" : "Add signature"}
                   </button>
-                  {!i.isDefault && <button className="btn sm" disabled={busy} onClick={() => act(() => api(`${base}/${i.id}`, { method: "PATCH", body: JSON.stringify({ isDefault: true }) }), `${i.email} is the default now`)}>Make default</button>}
-                  {account.identities.length > 1 && <button className="btn sm danger" disabled={busy} onClick={() => remove(i)}>Remove…</button>}
+                  {!i.isDefault && <button className="btn sm" disabled={busy} aria-label={`Make default: ${i.email}`} onClick={() => act(() => api(`${base}/${i.id}`, { method: "PATCH", body: JSON.stringify({ isDefault: true }) }), `${i.email} is the default now`)}>Make default</button>}
+                  {account.identities.length > 1 && <button className="btn sm danger" disabled={busy} aria-label={`Remove ${i.email}…`} onClick={() => remove(i)}>Remove…</button>}
                 </div>
                 {open?.id === i.id && open.what === "details" && <IdentityDetails identity={i} base={base} onSaved={done} onCancel={() => setOpen(null)} />}
                 {open?.id === i.id && open.what === "signature" && <SignatureEditor identity={i} base={base} onSaved={done} onCancel={() => setOpen(null)} />}

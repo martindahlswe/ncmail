@@ -1,8 +1,8 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import type { AccountSummary } from "@ncmail/shared";
 import { api } from "./api.ts";
 import { useDialog } from "./ui.tsx";
-import { Field, SaveBar, useRun, useUnsaved } from "./settingsKit.tsx";
+import { Field, SaveBar, useLoad, useRun, useUnsaved } from "./settingsKit.tsx";
 
 interface State { linked: boolean; isDefault: boolean; collectionId: string | null; legacy: boolean; baseUrl: string; username: string; calendarName: string; autoImport: boolean }
 interface Cal { id: string; name: string; color: string; enabled: boolean; readOnly: boolean; account: string }
@@ -15,9 +15,8 @@ interface Cal { id: string; name: string; color: string; enabled: boolean; readO
  */
 export function InvitationSettings({ accounts, version }: { accounts: AccountSummary[]; version: number }) {
   const [cals, setCals] = useState<Cal[] | null>(null);
-  const [err, setErr] = useState("");
-  useEffect(() => { api<Cal[]>("/calendar/calendars").then((l) => { setErr(""); setCals(l.filter((c) => !c.readOnly)); }).catch((e) => { setErr(e.message); setCals([]); }); }, [version]);
-  if (err) return <section className="card"><h3>Invitations</h3><div className="note error" role="alert">{err}</div></section>;
+  const loaded = useLoad(() => api<Cal[]>("/calendar/calendars").then((l) => setCals(l.filter((c) => !c.readOnly))), [version]);
+  if (loaded.error) return <section className="card"><h3>Invitations</h3>{loaded.view("")}</section>;
   if (!accounts.length || !cals?.length) return null; // nothing to choose from yet: the page says to connect a calendar
   return (
     <section className="card">
@@ -46,7 +45,7 @@ function AccountInvitations({ account, cals, version }: { account: AccountSummar
     const c = x.collectionId ?? cals.find((k) => x.isDefault && k.name === x.calendarName)?.id ?? cals[0]?.id ?? "";
     setS(x); setAuto(x.autoImport); setCal(c); setStored({ cal: c, auto: x.autoImport });
   };
-  useEffect(() => { load().catch((e) => setErr(e.message)); }, [account.id, version]); // eslint-disable-line react-hooks/exhaustive-deps
+  const loaded = useLoad(load, [account.id, version]);
   const dirty = !!s && (cal !== stored.cal || auto !== stored.auto);
   useUnsaved(dirty, `the invitations for ${account.name}`, "You changed where its invitations go but haven't saved it.");
 
@@ -58,7 +57,7 @@ function AccountInvitations({ account, cals, version }: { account: AccountSummar
     if (await dialog.confirm({ title: `Stop adding invitations to ${account.name}?`, message: "New invitations are no longer added to a calendar. Entries already added stay, and you can still add one yourself from the message.", confirmLabel: "Stop adding", danger: true }))
       await run(async () => { await api(`/accounts/${account.id}/calendar`, { method: "DELETE" }); await load(); }, "Invitations are no longer added");
   };
-  if (!s) return note;
+  if (!s) return <div className="invite-account"><h4 className="settings-subhead">{account.name}</h4>{loaded.view(`Loading the invitations of ${account.name}…`)}</div>;
   // not chosen here yet (the default calendar, or a link from before): one click makes the choice
   const unchosen = !s.linked || s.isDefault || s.legacy;
 

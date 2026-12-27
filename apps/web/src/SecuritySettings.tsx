@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import type { AccountSummary } from "@ncmail/shared";
 import { api } from "./api.ts";
 import { Icon } from "./icons.tsx";
-import { EmptyState, Skeleton, useDialog, useToast } from "./ui.tsx";
-import { useRun } from "./settingsKit.tsx";
+import { EmptyState, useDialog, useToast } from "./ui.tsx";
+import { useLoad, useRun } from "./settingsKit.tsx";
 import { fmtMediumDate } from "./format.ts";
 import { EncryptionSetup, saveKeyBackup } from "./EncryptionSetup.tsx";
 
@@ -46,7 +46,7 @@ function KeyRow({ k, busy, onDelete }: { k: KeyView; busy: boolean; onDelete: ()
       {limits.map((l) => <div key={l} className="note warning">{l}</div>)}
       <div className="row list-row-actions">
         {k.hasBackup && <button type="button" className="btn sm ghost" onClick={() => saveKeyBackup(k.id)}><Icon name="download" size={14} /> Save backup file…</button>}
-        <button className="btn sm ghost danger" disabled={busy} onClick={onDelete}><Icon name="trash" size={14} /> Remove…</button>
+        <button className="btn sm ghost danger" disabled={busy} aria-label={`Remove ${k.kind === "pgp" ? "PGP key" : "S/MIME certificate"} of ${k.emails[0] ?? k.name}…`} onClick={onDelete}><Icon name="trash" size={14} /> Remove…</button>
       </div>
     </div>
   );
@@ -66,8 +66,9 @@ export function SecuritySettings({ account }: { account: AccountSummary }) {
   const input = useRef<HTMLInputElement>(null);
 
   const { setErr } = keys;
-  const reload = useCallback(() => api<KeyList>(`/accounts/${account.id}/keys`).then(setList).catch((e) => setErr(e.message)), [account.id, setErr]);
-  useEffect(() => { reload(); }, [reload]);
+  const load = () => api<KeyList>(`/accounts/${account.id}/keys`).then(setList);
+  const loaded = useLoad(load, [account.id]);
+  const reload = useCallback(() => load().catch((e) => setErr(e.message)), [account.id, setErr]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const run = async (fs: File[], pw?: string) => {
     if (!fs.length) return;
@@ -106,7 +107,7 @@ export function SecuritySettings({ account }: { account: AccountSummary }) {
           Used to sign your mail (so people know it is from you) and to read mail encrypted for you. Each sender address lists only the keys and certificates
           that were issued for exactly that address.
         </p>
-        {!list ? <Skeleton label="Loading keys and certificates…" /> : list.identities.map((i) => (
+        {!list ? loaded.view("Loading keys and certificates…") : list.identities.map((i) => (
           <div className="subcard" key={i.identityId}>
             <b>{i.name} <span className="hint">&lt;{i.email}&gt;</span></b>
             {i.keys.length === 0
@@ -150,6 +151,7 @@ export function SecuritySettings({ account }: { account: AccountSummary }) {
       <section className="card">
         <h3>Other people's keys</h3>
         <p className="hint">Public keys and certificates of the people you write to. They let you encrypt to them and check their signatures. A certificate in a signed message can be kept with one click when you open that message; keys that come with mail or are found at a mail provider are added by themselves (see Finding and sharing keys).</p>
+        {!list && loaded.view("Loading other people's keys…")}
         {list && list.contacts.length === 0 && <EmptyState small icon="shield" title="No keys of other people yet" text="Add a public key or certificate above, or keep one from a signed message." />}
         {list && list.contacts.length > 0 && <div className="list">{list.contacts.map((k) => <KeyRow key={k.id} k={k} busy={keys.busy} onDelete={() => remove(k)} />)}</div>}
       </section>

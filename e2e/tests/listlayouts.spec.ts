@@ -205,12 +205,12 @@ test("the Filter menu filters the list and is highlighted while it does", async 
   await expect(row(page, "Holiday plans")).toBeVisible();
 });
 
-test("More in Settings opens Appearance and keyboard, with the same choices", async ({ page }) => {
+test("More in Settings opens Appearance, with the same choices", async ({ page }) => {
   await page.goto("/");
   await expect(row(page, "Holiday plans")).toBeVisible();
   await view(page, "More in Settings…");
   const settings = page.getByRole("dialog", { name: "Settings" });
-  await expect(settings.getByRole("heading", { level: 2, name: "Appearance and keyboard" })).toBeVisible();
+  await expect(settings.getByRole("heading", { level: 2, name: "Appearance" })).toBeVisible();
   await expect(settings.getByRole("heading", { name: "Message list" })).toBeVisible();
   await settings.getByRole("button", { name: /^Compact/ }).click();
   await expect(settings.getByRole("button", { name: /^Compact/ })).toHaveAttribute("aria-pressed", "true");

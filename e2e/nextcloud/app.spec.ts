@@ -71,6 +71,40 @@ test("disabling a user in Nextcloud ends their Mail session", async ({ page }) =
   } finally { occ("user:delete", dora.user); }
 });
 
+test("people: who an address is, their status, and a Talk conversation with them", async ({ page }) => {
+  test.setTimeout(240_000);
+  const pat = { user: "pat", password: ["ncmail", "e2e", "pat", "pw"].join("-"), email: "pat@example.org" };
+  execFileSync("docker", ["exec", "-u", "www-data", "-e", `OC_PASS=${pat.password}`, CONTAINER, "php", "occ", "user:add", "--password-from-env", "--display-name=Pat Person", `--email=${pat.email}`, pat.user], { encoding: "utf8" });
+  // Talk comes from the app store: without network, or a release for this Nextcloud, the rest is still checked
+  let talk = true;
+  try { occ("app:install", "spreed"); } catch (e: any) { talk = false; console.log(`[nextcloud] Talk could not be installed, so it isn't tested: ${String(e.stdout || e.message).trim().slice(0, 200)}`); }
+  if (talk) console.log(`[nextcloud] Talk ${JSON.parse(occ("app:list", "--output=json")).enabled.spreed}`);
+  try {
+    const asPat = { Authorization: `Basic ${Buffer.from(`${pat.user}:${pat.password}`).toString("base64")}`, "OCS-APIRequest": "true", "Content-Type": "application/json", Accept: "application/json" };
+    const set = await fetch("http://127.0.0.1:8099/ocs/v2.php/apps/user_status/api/v1/user_status/message/custom", { method: "PUT", headers: asPat, body: JSON.stringify({ statusIcon: "📅", message: "In a meeting", clearAt: null }) });
+    expect(set.status).toBe(200);
+    expect((await fetch("http://127.0.0.1:8099/ocs/v2.php/apps/user_status/api/v1/user_status/status", { method: "PUT", headers: asPat, body: JSON.stringify({ statusType: "dnd" }) })).status).toBe(200);
+
+    await signIn(page);
+    await page.goto("/apps/ncmail/");
+    await expect(addAccount(page)).toBeVisible({ timeout: 30_000 });
+    const get = async (path: string) => (await page.request.get(`${SERVICE_URL}/api${path}`)).json();
+    const post = (path: string, data: object) => page.request.post(`${SERVICE_URL}/api${path}`, { data });
+    await expect.poll(async () => (await get("/nextcloud")).connected, { timeout: 30_000 }).toBe(true);
+    expect(await get("/nextcloud/integrations")).toMatchObject({ status: true, talk });
+    const people = await (await post("/nextcloud/people", { emails: ["Pat@Example.org", "nobody@example.org", "pat@example"], status: true })).json();
+    expect(people).toEqual({ people: { "pat@example.org": { id: "pat", name: "Pat Person", status: { status: "dnd", message: "In a meeting", icon: "📅", clearAt: null } } } });
+    if (talk) {
+      expect((await get(`/nextcloud/talk/rooms?email=${encodeURIComponent(pat.email)}`))[0]).toEqual({ token: "", name: "Pat Person", direct: true });
+      const first = await (await post("/nextcloud/talk/direct", { email: pat.email })).json();
+      expect(first).toMatchObject({ name: "Pat Person", url: expect.stringMatching(/\/call\/\w+$/) });
+      expect((await (await post("/nextcloud/talk/direct", { email: pat.email })).json()).token).toBe(first.token); // the same one, not another
+      expect((await get(`/nextcloud/talk/rooms?email=${encodeURIComponent(pat.email)}`))[0]).toEqual({ token: first.token, name: "Pat Person", direct: true });
+      expect((await post("/nextcloud/talk/direct", { email: "nobody@example.org" })).status()).toBe(400);
+    }
+  } finally { occ("user:delete", pat.user); if (talk) occ("app:remove", "spreed"); }
+});
+
 test("Open in new window: Nextcloud's page opens the message alone, and its frame signs in there too", async ({ page, context }) => {
   await signIn(page);
   await page.goto("/apps/ncmail/");

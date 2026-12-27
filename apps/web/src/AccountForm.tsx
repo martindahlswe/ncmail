@@ -3,7 +3,7 @@ import type { AccountSummary, ServerConfig, TestResult } from "@ncmail/shared";
 import { presets } from "@ncmail/shared/src/presets.ts";
 import { api } from "./api.ts";
 import { Icon } from "./icons.tsx";
-import { Field, SECURITY_OPTIONS, SaveBar, useSaved, useUnsaved } from "./settingsKit.tsx";
+import { Field, Fold, SECURITY_OPTIONS, SaveBar, useSaved, useUnsaved } from "./settingsKit.tsx";
 
 interface MailServer { host: string; port: number; security: ServerConfig["security"] }
 interface MailPresets {
@@ -17,19 +17,27 @@ const fromSummary = (s: AccountSummary["imap"]): ServerConfig => ({ ...s, passwo
 function ServerFields({ title, help, v, set, keepPassword }: { title: string; help: string; v: ServerConfig; set: (s: ServerConfig) => void; keepPassword?: boolean }) {
   const f = (k: keyof ServerConfig) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) =>
     set({ ...v, [k]: k === "port" ? Number(e.target.value) : e.target.value });
+  const serverField = <Field label="Server"><input aria-label={`${title} server`} placeholder="mail.example.com" value={v.host} onChange={f("host")} /></Field>;
+  const portField = <Field label="Port"><input aria-label={`${title} port`} type="number" value={v.port} onChange={f("port")} /></Field>;
+  const securityField = (
+    <Field label="Security">
+      <select aria-label={`${title} security`} value={v.security} onChange={f("security")}>
+        {SECURITY_OPTIONS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+      </select>
+    </Field>
+  );
   return (
     <section className="card">
       <h3>{title}</h3>
       <p className="hint">{help}</p>
-      <div className="form-grid g3 servers">
-        <Field label="Server"><input aria-label={`${title} server`} placeholder="mail.example.com" value={v.host} onChange={f("host")} /></Field>
-        <Field label="Port"><input aria-label={`${title} port`} type="number" value={v.port} onChange={f("port")} /></Field>
-        <Field label="Security">
-          <select aria-label={`${title} security`} value={v.security} onChange={f("security")}>
-            {SECURITY_OPTIONS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
-          </select>
-        </Field>
-      </div>
+      {/* an account's servers (keepPassword): the port and security are folded away, as they rarely change, unless the
+          connection isn't encrypted; a new account's are entered with the server */}
+      {keepPassword ? <>
+        {serverField}
+        <Fold title="Port and security" summary={`${v.port} · ${SECURITY_OPTIONS.find(([k]) => k === v.security)?.[1] ?? v.security}`} open={v.security === "none"}>
+          <div className="form-grid g2">{portField}{securityField}</div>
+        </Fold>
+      </> : <div className="form-grid g3 servers">{serverField}{portField}{securityField}</div>}
       <div className="form-grid g2">
         <Field label="User name"><input aria-label={`${title} user name`} value={v.username} onChange={f("username")} autoComplete="off" /></Field>
         <Field label="Password" hint={keepPassword ? "Leave blank to keep the current password" : undefined}>
@@ -40,13 +48,13 @@ function ServerFields({ title, help, v, set, keepPassword }: { title: string; he
   );
 }
 
-export type AccountFormMode = "add" | "details" | "servers";
+export type AccountFormMode = "add" | "edit";
 
 /**
- * One form, three jobs:
- *  - add:      everything, for a new account
- *  - details:  the account's label and primary address
- *  - servers:  IMAP/SMTP settings (blank passwords keep the stored ones; changes must be tested before saving)
+ * One form, two jobs:
+ *  - add:   everything, for a new account
+ *  - edit:  the account's label, its primary address and its IMAP/SMTP settings, with one bar to save or discard them (blank
+ *           passwords keep the stored ones; changed servers must be tested before saving)
  */
 export function AccountForm({ account, mode, onDone, onCancel }: {
   account?: AccountSummary; mode: AccountFormMode; onDone: (a: AccountSummary) => void; onCancel?: () => void;
@@ -83,19 +91,17 @@ export function AccountForm({ account, mode, onDone, onCancel }: {
     setSmtp((v) => ({ ...v, host: chosen.smtp.host, port: chosen.smtp.port, security: chosen.smtp.security, username: loginFor(chosen, email) }));
   }, [pid, email, pre]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const showServers = mode !== "details";
-  const showIdentity = mode !== "servers";
   // A test result only describes the settings it was run with.
   useEffect(() => setResult(null), [imap, smtp]);
 
   const connChanged = mode === "add" || (!!account && (["host", "port", "security", "username"] as const).some((k) => imap[k] !== account.imap[k] || smtp[k] !== account.smtp[k])) || !!imap.password || !!smtp.password;
   const tested = !!result?.imap.ok && !!result?.smtp.ok;
   const dirty = mode === "add" || label !== account?.name || email !== account?.email || connChanged;
-  const canSave = !!label && !!email && (!showServers || !connChanged || tested) && dirty;
+  const canSave = !!label && !!email && (!connChanged || tested) && dirty;
   // adding takes the address, a password and a name: the servers come from the lookup (or are entered by hand), and the
   // connection is tested on the way
   const canAdd = !!email.includes("@") && !!senderName.trim() && !!imap.password && !!imap.host && !!smtp.host && !!imap.username && !!smtp.username;
-  const mailboxWillReset = mode === "servers" && account && (imap.host.toLowerCase() !== account.imap.host.toLowerCase() || imap.username.toLowerCase() !== account.imap.username.toLowerCase());
+  const mailboxWillReset = mode === "edit" && account && (imap.host.toLowerCase() !== account.imap.host.toLowerCase() || imap.username.toLowerCase() !== account.imap.username.toLowerCase());
 
   const preset = (k: string) => {
     const p = presets[k]; if (!p) return;
@@ -132,7 +138,7 @@ export function AccountForm({ account, mode, onDone, onCancel }: {
   const run = async (fn: () => Promise<void>) => { setBusy(true); setErr(""); try { await fn(); } catch (e: any) { setErr(e.message); } setBusy(false); };
   // leaving with edits asks first (Settings > confirmDiscard)
   useUnsaved(mode === "add" ? !!imap.password : dirty,
-    mode === "add" ? "the new account" : mode === "details" ? "the account details" : "the server settings",
+    mode === "add" ? "the new account" : "the account settings",
     mode === "add" ? "You started adding an account but haven't added it." : "You changed them but haven't saved them.");
 
   const test = () => run(async () => setResult(await api<TestResult>("/accounts/test", { method: "POST", body: JSON.stringify({ accountId: account?.id, imap, smtp }) })));
@@ -146,11 +152,9 @@ export function AccountForm({ account, mode, onDone, onCancel }: {
       await api(`/accounts/${a.id}/sync`, { method: "POST" });
       onDone(a);
     } else {
-      const a = await api<AccountSummary>(`/accounts/${account!.id}`, { method: "PATCH", body: JSON.stringify({
-        name: label, email,
-        imap: showServers ? imap : fromSummary(account!.imap), smtp: showServers ? smtp : fromSummary(account!.smtp),
-      }) });
-      saved(mode === "servers" ? "Server settings saved" : "Account details saved"); setResult(null); setImap((s) => ({ ...s, password: "" })); setSmtp((s) => ({ ...s, password: "" }));
+      const a = await api<AccountSummary>(`/accounts/${account!.id}`, { method: "PATCH", body: JSON.stringify({ name: label, email, imap, smtp }) });
+      const detailsChanged = label !== account!.name || email !== account!.email;
+      saved(!detailsChanged ? "Server settings saved" : connChanged ? "Account saved" : "Account details saved"); setResult(null); setImap((s) => ({ ...s, password: "" })); setSmtp((s) => ({ ...s, password: "" }));
       onDone(a);
     }
   });
@@ -167,7 +171,7 @@ export function AccountForm({ account, mode, onDone, onCancel }: {
       </select>
     </Field>
   );
-  const servers = showServers && !chosen && (
+  const servers = !chosen && (
     <>
       <ServerFields title="Incoming mail (IMAP)" help="Where your mail is read from." v={imap} set={setImap} keepPassword={mode !== "add"} />
       <ServerFields title="Outgoing mail (SMTP)" help="Where your mail is sent through." v={smtp} set={setSmtp} keepPassword={mode !== "add"} />
@@ -236,25 +240,21 @@ export function AccountForm({ account, mode, onDone, onCancel }: {
         {!canAdd && email.includes("@") && !imap.host && lookup?.state !== "busy" && <span className="hint">Enter the servers under Set up servers manually.</span>}
       </div>
       {results}
-      {err && <div className="note error">{err}</div>}
+      {err && <div className="note error" role="alert">{err}</div>}
     </div>
   );
 
   return (
     <div className="stack">
-      {showIdentity && (
-        <section className="card">
-          <h3>Account</h3>
-          <div className="form-grid g1">
-            <Field label="Account name" hint="Only for you: how this account is labelled in the sidebar and in settings, e.g. “Work”.">
-              <input aria-label="Account name" placeholder="Work" value={label} onChange={(e) => setLabel(e.target.value)} />
-            </Field>
-          </div>
-          <Field label="Email address" hint="The address you log in with. A matching sender address is updated too.">
-            <input aria-label="Email address" type="email" placeholder="name@example.com" value={email} onChange={(e) => setEmail(e.target.value)} />
-          </Field>
-        </section>
-      )}
+      <section className="card">
+        <h3>Account</h3>
+        <Field label="Account name" hint="Only for you: how this account is labelled in the sidebar and in settings, e.g. “Work”.">
+          <input aria-label="Account name" placeholder="Work" value={label} onChange={(e) => setLabel(e.target.value)} />
+        </Field>
+        <Field label="Email address" hint="The address you log in with. A matching sender address is updated too.">
+          <input aria-label="Email address" type="email" placeholder="name@example.com" value={email} onChange={(e) => setEmail(e.target.value)} />
+        </Field>
+      </section>
       {servers}
       {mailboxWillReset && (
         <div className="note warning">
@@ -264,16 +264,16 @@ export function AccountForm({ account, mode, onDone, onCancel }: {
       {/* nothing to save, nothing shown (but testing the servers); changes bring up the bar to save or discard them */}
       {dirty ? (
         <SaveBar busy={busy} canSave={canSave} onDiscard={reset} onSave={save}
-          text={showServers && connChanged && !tested ? "Test the new connection settings, then save" : "You have unsaved changes"}>
-          {showServers && <button type="button" className="btn" disabled={busy} onClick={test}>Test connection</button>}
+          text={connChanged && !tested ? "Test the new connection settings, then save" : "You have unsaved changes"}>
+          <button type="button" className="btn" disabled={busy} onClick={test}>Test connection</button>
         </SaveBar>
-      ) : showServers && (
+      ) : (
         <div className="row">
           <button className="btn" disabled={busy} onClick={test}>{busy ? "Working…" : "Test connection"}</button>
         </div>
       )}
       {results}
-      {err && <div className="note error">{err}</div>}
+      {err && <div className="note error" role="alert">{err}</div>}
     </div>
   );
 }

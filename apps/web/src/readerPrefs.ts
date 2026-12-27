@@ -11,11 +11,14 @@ let loading: Promise<void> | null = null;
 const listeners = new Set<() => void>();
 const set = (patch: Partial<State>) => { state = { ...state, ...patch }; listeners.forEach((l) => l()); };
 
+const askImageSenders = () => api<string[]>("/image-senders").then((imageSenders) => set({ imageSenders }));
+const askReadReceipts = () => api<{ readReceipts?: "ask" | "never" }>("/prefs").then((p) => set({ readReceipts: p.readReceipts ?? "ask" }));
+/** For the settings cards: asks unless it is known, and throws when that fails (it stays null then). */
+export const loadImageSenders = async () => { if (!state.imageSenders) await askImageSenders(); };
+export const loadReadReceipts = async () => { if (!state.readReceipts) await askReadReceipts(); };
+
 function load() {
-  loading ??= Promise.all([
-    api<string[]>("/image-senders").then((imageSenders) => set({ imageSenders })).catch(() => set({ imageSenders: [] })),
-    api<{ readReceipts?: "ask" | "never" }>("/prefs").then((p) => set({ readReceipts: p.readReceipts ?? "ask" })).catch(() => set({ readReceipts: "ask" })),
-  ]).then(() => {});
+  loading ??= Promise.allSettled([askImageSenders(), askReadReceipts()]).then(() => {});
   return loading;
 }
 

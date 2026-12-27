@@ -2,7 +2,8 @@ import { useEffect, useMemo, useState } from "react";
 import type { AccountSummary } from "@ncmail/shared";
 import { api, folderPath, isShared, sortFolders, type Folder } from "./api.ts";
 import { fmtTime, fmtWeekday, fmtWith } from "./format.ts";
-import { Field, SaveBar, useRun, useUnsaved } from "./settingsKit.tsx";
+import { Field, SaveBar, useLoad, useRun, useUnsaved } from "./settingsKit.tsx";
+import { askMe } from "./nc.ts";
 
 /**
  * New mail as Nextcloud notifications, and the rules for which mail notifies (the service applies them where the
@@ -36,8 +37,8 @@ const NEVER = new Set(["\\Sent", "\\Drafts", "\\Trash", "\\Junk", "\\All"]);
 /** Which of an account's folders notify: the Inbox unless switched off, any other (filtered into, or shared) when switched on. */
 function FolderChoices({ account, rules, change }: { account: AccountSummary; rules: NotifyRules; change: (folders: Record<string, boolean | null>) => void }) {
   const [folders, setFolders] = useState<Folder[] | null>(null);
-  useEffect(() => { api<Folder[]>(`/accounts/${account.id}/folders`).then(setFolders).catch(() => setFolders([])); }, [account.id]);
-  if (!folders) return <p className="hint">Loading folders…</p>;
+  const loaded = useLoad(() => api<Folder[]>(`/accounts/${account.id}/folders`).then(setFolders), [account.id]);
+  if (!folders) return loaded.view("Loading folders…");
   const list = sortFolders(folders.filter((f) => f.selectable && !NEVER.has(f.specialUse ?? "")));
   if (!list.length) return <p className="hint">No folders yet.</p>;
   return (
@@ -156,13 +157,11 @@ export function Notifications({ accounts }: { accounts: AccountSummary[] }) {
   const [me, setMe] = useState<{ authRequired: boolean } | null>(null);
   const [on, setOn] = useState<boolean | null>(null);
   const [rules, setRules] = useState<NotifyRules | null>(null);
-  const { run, note, setErr } = useRun();
-  useEffect(() => {
-    fetch("/api/auth/me").then((r) => r.json()).then(setMe).catch(() => {});
-    api<{ notifyNewMail: boolean }>("/prefs").then((p) => setOn(p.notifyNewMail)).catch((e) => setErr(e.message));
-    api<NotifyRules>("/notify-rules").then(setRules).catch((e) => setErr(e.message));
-  }, [setErr]);
-  if (!me?.authRequired || on === null) return null;
+  const { run, note } = useRun();
+  const loaded = useLoad(() => Promise.all([askMe().then(setMe), api<{ notifyNewMail: boolean }>("/prefs").then((p) => setOn(p.notifyNewMail))]), []);
+  const rulesLoaded = useLoad(() => api<NotifyRules>("/notify-rules").then(setRules), []);
+  if (me && !me.authRequired) return null; // nobody is signed in through Nextcloud: nowhere to notify
+  if (!me || on === null) return <section className="card"><h3>Notifications</h3>{loaded.view("Loading the notification settings…")}</section>;
   const change = async (v: boolean) => {
     setOn(v);
     if (!(await run(() => api("/prefs", { method: "PATCH", body: JSON.stringify({ notifyNewMail: v }) }), "Saved"))) setOn(!v);
@@ -185,6 +184,7 @@ export function Notifications({ accounts }: { accounts: AccountSummary[] }) {
           <span><b>Notify me in Nextcloud about new mail</b>
             <span className="field-hint">New unread mail in your inboxes appears in Nextcloud's notifications, with the sender and subject. It goes away once you read the message.</span></span>
         </label>
+        {on && !rules && rulesLoaded.view("Loading which mail notifies…")}
         {on && rules && accounts.length > 0 && (
           <Field group label="New mail from these accounts"
             hint="With the split inbox on, only Important mail in the Inbox notifies; mail from VIPs always does. Switch on a folder to hear about mail that a filter files there, or that arrives in a folder shared with you.">

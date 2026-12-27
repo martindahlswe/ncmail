@@ -149,7 +149,7 @@ export function Palette({ onClose, folders, labels, saved, accountId, onFolder, 
           {!shown.length && <li className="palette-empty hint" role="presentation">Nothing to do here yet. Open a message to act on it.</li>}
         </ul>
         <div className="sr-only" aria-live="polite">{shown.length === 1 ? "1 result" : `${shown.length} results`}</div>
-        <div className="palette-foot hint"><span><kbd>↑</kbd> <kbd>↓</kbd> to move</span><span><kbd>Enter</kbd> to choose</span><span>Shortcuts can be changed in {settingsPath("Appearance and keyboard")}</span></div>
+        <div className="palette-foot hint"><span><kbd>↑</kbd> <kbd>↓</kbd> to move</span><span><kbd>Enter</kbd> to choose</span><span>Shortcuts can be changed in {settingsPath("Keyboard")}</span></div>
       </div>
     </div>
   );

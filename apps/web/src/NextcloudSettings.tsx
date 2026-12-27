@@ -1,13 +1,15 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "./api.ts";
-import { refreshNc, useNc } from "./nc.ts";
+import { askMe, refreshNc, requireNc, useNc, type Me } from "./nc.ts";
+import { useIntegrations } from "./integrations.ts";
 import { Icon } from "./icons.tsx";
 import { useDialog, useToast } from "./ui.tsx";
-import { Field, useRun } from "./settingsKit.tsx";
+import { Field, useLoad, useRun, useSavedPref } from "./settingsKit.tsx";
 
 function SignedIn() {
-  const [me, setMe] = useState<{ authRequired: boolean; user: string | null } | null>(null);
-  useEffect(() => { fetch("/api/auth/me").then((r) => r.json()).then(setMe).catch(() => {}); }, []);
+  const [me, setMe] = useState<Me | null>(null);
+  const loaded = useLoad(() => askMe().then(setMe), []);
+  if (loaded.error) return <section className="card"><h3>Signed in</h3>{loaded.view("")}</section>;
   if (!me?.authRequired || !me.user) return null;
   return (
     <section className="card">
@@ -18,9 +20,24 @@ function SignedIn() {
   );
 }
 
+/** Whether people's status is shown, where this Nextcloud has it (its User status app). */
+function StatusSetting() {
+  const has = useIntegrations(useNc().connected)?.status;
+  const [show, setShow] = useSavedPref("ncStatus");
+  if (!has) return null;
+  return (
+    <label className="check-row">
+      <input type="checkbox" checked={show} onChange={(e) => setShow(e.target.checked)} />
+      <span><b>Show people's status from Nextcloud</b>
+        <span className="field-hint">A dot on the picture of people who have an account on your Nextcloud (online, away, do not disturb), with their status message. Their own Nextcloud settings decide what you see.</span></span>
+    </label>
+  );
+}
+
 /** Settings > Nextcloud: the connection (made with Nextcloud's login flow), and what Mail uses it for. */
 export function NextcloudSettings({ onCalendars }: { onCalendars: () => void }) {
   const nc = useNc();
+  const loaded = useLoad(requireNc, []);
   const toast = useToast();
   const dialog = useDialog();
   const [busy, setBusy] = useState(false), [err, setErr] = useState(""), [waiting, setWaiting] = useState(false);
@@ -74,6 +91,7 @@ export function NextcloudSettings({ onCalendars }: { onCalendars: () => void }) 
   return (
     <div className="stack">
       <SignedIn />
+      {!nc.available && (loaded.loading || loaded.error) && <section className="card"><h3>Connection</h3>{loaded.view("Asking about your Nextcloud…")}</section>}
       {nc.available && <section className="card">
         <h3 className="icon-label">Connection {nc.connected && (revoked ? <span className="chip warn">Needs reconnecting</span> : <span className="chip ok">Connected as {nc.user}</span>)}</h3>
         <p className="hint">
@@ -98,8 +116,9 @@ export function NextcloudSettings({ onCalendars }: { onCalendars: () => void }) 
           <dt><Icon name="calendar" size={16} /> Calendars and contacts</dt>
           <dd>Your Nextcloud calendars for invitations, and your contacts as recipient suggestions (and "Add to contacts").{" "}
             <button className="btn link inline" onClick={onCalendars}>Choose calendars and address books</button></dd>
-          <dt><Icon name="video" size={16} /> Talk</dt><dd>Join meeting links in mail and invitations.</dd>
+          <dt><Icon name="video" size={16} /> Talk</dt><dd>Join meeting links in mail and invitations, share a message to a conversation, and message people who have an account there.</dd>
         </dl>
+        <StatusSetting />
       </section>}
     </div>
   );

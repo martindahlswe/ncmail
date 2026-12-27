@@ -15,7 +15,9 @@ import { PhishingBanner } from "./PhishingBanner.tsx";
 import { analyzeLinks, type LinkIssue, type LinkNote } from "./linkCheck.ts";
 import { isolated } from "./bidi.ts";
 import { isKnownContact, setKnownContact, useNc } from "./nc.ts";
-import { openTalk } from "./talk.ts";
+import { messageInTalk, openTalk } from "./talk.ts";
+import { askPeople, personNow } from "./people.ts";
+import { WithStatus } from "./PersonStatus.tsx";
 import { useContextMenu } from "./ContextMenu.tsx";
 import { timeMenu, whenLabel } from "./schedule.tsx";
 import { cancelReminder, followUpMenu, followUpOf, remindMe, useFollowUps } from "./followUps.ts";
@@ -153,6 +155,9 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
   const [receiptDone, setReceiptDone] = useState(false);
   useEffect(() => { setUnsubscribed(false); setReceiptDone(false); }, [m?.id]);
   useEffect(() => { setKnown(null); if (expanded && m?.fromAddr && nc.connected) isKnownContact(m.fromAddr).then(setKnown).catch(() => {}); }, [expanded, m?.id, nc.connected]);
+  // who in the header has an account on the user's Nextcloud, so their menus can offer Message in Talk at once
+  const talk = !!integrations?.talk && nc.connected && nc.valid !== false;
+  useEffect(() => { if (expanded && m && talk) askPeople([m.fromAddr, ...m.to.map((a) => a.address), ...m.cc.map((a) => a.address)]); }, [expanded, m?.id, talk]);
   useEffect(() => setSeen(item.seen), [item.seen]);
 
   useEffect(() => {
@@ -264,6 +269,7 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
     return [
       { label: `Write to ${who}`, icon: "compose", onClick: () => c.onCompose({ accountId: folder.accountId, to: fmtAddr(p) }) },
       ...(sender && !isDraft ? [{ label: "Reply", icon: "reply" as const, hint: hint("reply"), onClick: () => reply(false) }] : []),
+      ...(talk && personNow(p.address) ? [{ label: `Message ${who} in Talk`, icon: "chat" as const, onClick: () => messageInTalk(p.address, toast) }] : []),
       { divider: true, label: "" },
       { label: "Copy email address", icon: "copy", onClick: () => copy(p.address) },
       ...(p.name ? [{ label: "Copy name and address", icon: "copy" as const, onClick: () => copy(fmtAddr(p)) }] : []),
@@ -342,7 +348,7 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
 
   const fromDomain = m.fromAddr.split("@")[1]?.toLowerCase() ?? "";
   const alwaysImages = async (sender: string) => {
-    try { await allowImagesFrom(sender); setAllowImages(true); toast({ kind: "success", message: `Images from ${sender.startsWith("@") ? `everyone at ${sender.slice(1)}` : sender} will load automatically. You can change this in ${settingsPath("Notifications and privacy")}.` }); }
+    try { await allowImagesFrom(sender); setAllowImages(true); toast({ kind: "success", message: `Images from ${sender.startsWith("@") ? `everyone at ${sender.slice(1)}` : sender} will load automatically. You can change this in ${settingsPath("Privacy")}.` }); }
     catch (e: any) { toast({ kind: "error", message: e.message }); }
   };
   // a read receipt is sent or declined once; either way it is not asked again
@@ -357,7 +363,7 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
 
   return (
     <article className={`thread-card${standalone ? " standalone" : ""}${inThread ? " in-thread" : ""}`}>
-      {inThread && <div className="gutter"><Avatar name={m.fromName} address={m.fromAddr} small /></div>}
+      {inThread && <div className="gutter"><WithStatus email={m.fromAddr}><Avatar name={m.fromName} address={m.fromAddr} small /></WithStatus></div>}
       <div className="card-main">
         <div className="reader-toolbar" role="toolbar" aria-label="Message actions" ref={toolbar}>
           <IconButton icon="chevronLeft" label="Back to the list" className="back" onClick={c.onBack} />
@@ -421,7 +427,7 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
         <div className="reader-head">
           {standalone && <h2>{m.subject || "(no subject)"}</h2>}
           <div className="sender">
-            {!inThread && <Avatar name={m.fromName} address={m.fromAddr} />}
+            {!inThread && <WithStatus email={m.fromAddr}><Avatar name={m.fromName} address={m.fromAddr} /></WithStatus>}
             <div className="sender-main" onContextMenu={(e) => ctxMenu(e, personMenu({ name: m.fromName, address: m.fromAddr }, true))} onClick={onToggle} style={{ cursor: onToggle ? "pointer" : undefined }}>
               <div><bdi className="sender-name">{m.fromName || m.fromAddr}</bdi>{isVip(vips, m.fromAddr) && <> <span className="vip-tag" title="One of your VIPs">VIP</span></>} <span className="sender-meta"><bdi dir="ltr">&lt;{m.fromAddr}&gt;</bdi></span></div>
               <div className="sender-meta">

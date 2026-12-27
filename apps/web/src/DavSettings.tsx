@@ -1,11 +1,11 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { api } from "./api.ts";
 import { useNc } from "./nc.ts";
 import { Icon } from "./icons.tsx";
 import { EmptyState, useDialog, useToast } from "./ui.tsx";
 import type { AccountSummary } from "@ncmail/shared";
 import { InvitationSettings } from "./CalendarSettings.tsx";
-import { Field, useRun } from "./settingsKit.tsx";
+import { Field, useLoad, useRun } from "./settingsKit.tsx";
 
 /**
  * Settings > Calendars and contacts: the CalDAV and CardDAV servers whose calendars take invitations and whose contacts
@@ -30,7 +30,7 @@ export function DavSettings({ accounts }: { accounts: AccountSummary[] }) {
   const [version, setVersion] = useState(0);
   const { run, busy, note, setErr } = useRun();
   const load = () => api<DavAccount[]>("/dav/accounts").then((l) => { setList(l); setVersion((v) => v + 1); });
-  useEffect(() => { load().catch((e) => setErr(e.message)); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const loaded = useLoad(load, []);
   const hasNc = list?.some((a) => a.useNextcloud);
   const reload = () => { load().catch((e) => setErr(e.message)); };
 
@@ -39,6 +39,7 @@ export function DavSettings({ accounts }: { accounts: AccountSummary[] }) {
   const ncAccounts = list?.filter((a) => a.useNextcloud) ?? [], others = list?.filter((a) => !a.useNextcloud) ?? [];
   return (
     <div className="stack">
+      {!list && <section className="card"><h3>Calendars and contacts</h3>{loaded.view("Loading calendars and address books…")}</section>}
       {note}
       {ncAccounts.map((a) => <AccountCard key={a.id} account={a} onChanged={reload} />)}
       {nc.connected && list && !hasNc && (
@@ -52,10 +53,14 @@ export function DavSettings({ accounts }: { accounts: AccountSummary[] }) {
         <EmptyState small icon="calendar" title="Nothing connected yet" text="Connect a calendar server to see your calendars next to your mail, and an address book to get its people suggested when you write." />
       )}
       {list && <InvitationSettings accounts={accounts} version={version} />}
-      <h3 className="settings-subhead">Other servers</h3>
       {others.map((a) => <AccountCard key={a.id} account={a} onChanged={reload} />)}
-      {adding ? <AddServer onDone={() => { setAdding(false); reload(); }} onCancel={() => setAdding(false)} />
-        : <div className="row"><button className="btn" onClick={() => setAdding(true)}><Icon name="plus" size={16} /> Connect a CalDAV or CardDAV server</button></div>}
+      {adding ? <AddServer onDone={() => { setAdding(false); reload(); }} onCancel={() => setAdding(false)} /> : (
+        <section className="card">
+          <h3>Other servers</h3>
+          <p className="hint">Calendars and address books from any CalDAV or CardDAV server, for example Fastmail, iCloud, mailbox.org or Posteo.</p>
+          <div className="row"><button className="btn" onClick={() => setAdding(true)}><Icon name="plus" size={16} /> Connect a CalDAV or CardDAV server</button></div>
+        </section>
+      )}
     </div>
   );
 }
@@ -109,17 +114,17 @@ function AccountCard({ account: a, onChanged }: { account: DavAccount; onChanged
       run(() => api(`/dav/accounts/${a.id}`, { method: "DELETE" }), `Disconnected ${a.name}`);
   };
   return (
-    <section className="card">
+    <section className="card" data-card={a.useNextcloud ? "Your Nextcloud" : undefined}>
       <div className="row spread">
         <div className="shrink">
           <h3>{a.name}</h3>
           <span className="hint sm">{a.useNextcloud ? `Your Nextcloud connection (${a.username})` : `${a.username} · ${a.url}`}</span>
         </div>
         <div className="row">
-          <button className="btn sm" disabled={busy} onClick={refresh}><Icon name="refresh" size={14} /> Refresh</button>
-          <button className="btn sm" disabled={busy} onClick={rename}>Rename…</button>
-          {!a.useNextcloud && <button className="btn sm" disabled={busy} onClick={password}>New password…</button>}
-          <button className="btn sm danger" disabled={busy} onClick={remove}>Disconnect…</button>
+          <button className="btn sm" disabled={busy} aria-label={`Refresh ${a.name}`} onClick={refresh}><Icon name="refresh" size={14} /> Refresh</button>
+          <button className="btn sm" disabled={busy} aria-label={`Rename ${a.name}…`} onClick={rename}>Rename…</button>
+          {!a.useNextcloud && <button className="btn sm" disabled={busy} aria-label={`New password… for ${a.name}`} onClick={password}>New password…</button>}
+          <button className="btn sm danger" disabled={busy} aria-label={`Disconnect ${a.name}…`} onClick={remove}>Disconnect…</button>
         </div>
       </div>
       {a.calendars.length > 0 && <h4 className="settings-subhead">Calendars</h4>}

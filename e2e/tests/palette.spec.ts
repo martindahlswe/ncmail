@@ -80,7 +80,7 @@ test("the command palette finds folders, commands with their keys, and people, w
 test("a shortcut changed in Settings works at once, shows in the list of shortcuts, and can be reset", async ({ page }) => {
   await page.getByRole("button", { name: "Account & settings" }).click();
   const settings = page.getByRole("dialog", { name: "Settings" });
-  await settings.getByRole("navigation", { name: "Settings" }).getByRole("button", { name: "Appearance and keyboard", exact: true }).click();
+  await settings.getByRole("navigation", { name: "Settings" }).getByRole("button", { name: "Keyboard", exact: true }).click();
   await expect(settings.getByRole("heading", { name: "Keyboard shortcuts" })).toBeVisible();
   const archive = settings.locator('[data-command="archive"]');
   await archive.getByRole("button", { name: "Change the shortcut for Archive" }).click();
@@ -125,7 +125,7 @@ test("a shortcut changed in Settings works at once, shows in the list of shortcu
 
   // Reset all asks first, then puts every shortcut back
   await page.getByRole("button", { name: "Account & settings" }).click();
-  await settings.getByRole("navigation", { name: "Settings" }).getByRole("button", { name: "Appearance and keyboard", exact: true }).click();
+  await settings.getByRole("navigation", { name: "Settings" }).getByRole("button", { name: "Keyboard", exact: true }).click();
   await settings.getByRole("button", { name: "Reset all…" }).click();
   const ask = page.getByRole("dialog", { name: "Reset every shortcut?" });
   await expect(ask.getByText("All commands get their original shortcuts back.")).toBeVisible();

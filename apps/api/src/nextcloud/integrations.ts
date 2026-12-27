@@ -4,7 +4,9 @@ import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { pool } from "../db.ts";
 import { discoverCalendars, putObject, type DavCfg } from "../calendar/caldav.ts";
-import { davFetch, escText, getNcLink, requireNcLink, type NcLink } from "./link.ts";
+import { escText, getNcLink, httpError, requireNcLink, type NcLink } from "./link.ts";
+import { TALK, ocs, roomToken } from "./ocs.ts";
+import { directRoom, directTokenFor, ncUser } from "./people.ts";
 import { loadMessage } from "../routes.ts";
 
 /**
@@ -12,28 +14,11 @@ import { loadMessage } from "../routes.ts";
  * (Tasks: a VTODO in a task list) or an event (Calendar: a VEVENT), or share it to a Talk conversation. Each is offered only
  * when that Nextcloud has it. Tasks and events link back to the message.
  */
-const httpError = (statusCode: number, message: string) => Object.assign(new Error(message), { statusCode });
 const cfgOf = (l: NcLink): DavCfg => ({ baseUrl: l.baseUrl, username: l.username, password: l.password });
 const base = (l: NcLink) => l.baseUrl.replace(/\/$/, "");
 const messageLink = (l: NcLink, id: string) => `${base(l)}/index.php/apps/ncmail/?message=${encodeURIComponent(id)}`;
 
-async function ocs(l: NcLink, method: string, path: string, body?: unknown) {
-  const r = await davFetch(l, `${base(l)}${path}${path.includes("?") ? "&" : "?"}format=json`, {
-    method, headers: { "OCS-APIRequest": "true", accept: "application/json", ...(body ? { "content-type": "application/json" } : {}) },
-    ...(body ? { body: JSON.stringify(body) } : {}),
-  });
-  const j: any = await r.json().catch(() => null);
-  if (!r.ok) {
-    // Talk says what was wrong in data.message (a password its policy refuses, say): pass that on, and a refusal stays a refusal
-    const said = typeof j?.ocs?.data?.message === "string" && j.ocs.data.message ? j.ocs.data.message : j?.ocs?.meta?.message;
-    throw httpError([400, 403, 404].includes(r.status) ? r.status : 502, said || `Nextcloud answered ${r.status}`);
-  }
-  return j?.ocs?.data;
-}
-
 // ---- Talk meetings ----
-const TALK = "/ocs/v2.php/apps/spreed/api/v4";
-const roomToken = z.string().regex(/^[a-z0-9]{4,64}$/i);
 /** What this Talk can do for a meeting, from its capabilities (Talk 21 and later have most of it). */
 export function talkOptions(caps: any) {
   const s = caps?.capabilities?.spreed;
@@ -90,13 +75,13 @@ export async function integrationRoutes(app: FastifyInstance) {
   // What this Nextcloud offers (checked once per visit by the web app)
   app.get("/api/nextcloud/integrations", async (req) => {
     const l = await getNcLink(req.owner);
-    if (!l) return { connected: false, tasks: false, calendar: false, talk: false, talkOptions: null };
+    if (!l) return { connected: false, tasks: false, calendar: false, talk: false, status: false, talkOptions: null };
     const [caps, events, tasks] = await Promise.all([
       ocs(l, "GET", "/ocs/v1.php/cloud/capabilities").catch(() => null),
       discoverCalendars(cfgOf(l), "VEVENT").catch(() => []),
       discoverCalendars(cfgOf(l), "VTODO").catch(() => []),
     ]);
-    return { connected: true, tasks: tasks.length > 0, calendar: events.length > 0, talk: !!caps?.capabilities?.spreed, talkOptions: talkOptions(caps) };
+    return { connected: true, tasks: tasks.length > 0, calendar: events.length > 0, talk: !!caps?.capabilities?.spreed, status: caps?.capabilities?.user_status?.enabled === true, talkOptions: talkOptions(caps) };
   });
 
   app.get<{ Querystring: { kind?: string } }>("/api/nextcloud/calendars", async (req) => {
@@ -105,13 +90,23 @@ export async function integrationRoutes(app: FastifyInstance) {
     return (await discoverCalendars(cfgOf(l), kind)).map((c) => ({ url: c.url, name: c.name }));
   });
 
-  app.get("/api/nextcloud/talk/rooms", async (req) => {
+  // The conversations a message can be shared to, latest first. With `email` (the sender), the one-to-one conversation with
+  // that person comes first, marked `direct`; when they have an account there but no conversation with the user yet, an entry
+  // with an empty token stands for it (sharing to it starts it: `email` in /messages/:id/talk).
+  app.get<{ Querystring: { email?: string } }>("/api/nextcloud/talk/rooms", async (req) => {
     const l = await requireNcLink(req.owner);
-    const rooms = (await ocs(l, "GET", "/ocs/v2.php/apps/spreed/api/v4/room")) ?? [];
+    const email = typeof req.query.email === "string" ? req.query.email : "";
+    const [all, user] = await Promise.all([
+      ocs(l, "GET", `${TALK}/room`),
+      email ? ncUser(l, email).catch(() => null) : null, // never a reason to fail: without it the list is as before
+    ]);
     // conversations you can write to: not read-only, not the changelog bot
-    return rooms.filter((r: any) => !r.readOnly && r.type !== 4 && r.token)
-      .sort((a: any, b: any) => (b.lastActivity ?? 0) - (a.lastActivity ?? 0))
-      .map((r: any) => ({ token: String(r.token), name: String(r.displayName ?? r.name ?? r.token) }));
+    const rooms: any[] = (all ?? []).filter((r: any) => !r.readOnly && r.type !== 4 && r.token)
+      .sort((a: any, b: any) => (b.lastActivity ?? 0) - (a.lastActivity ?? 0));
+    const entry = (r: any) => ({ token: String(r.token), name: String(r.displayName ?? r.name ?? r.token) });
+    if (!user) return rooms.map(entry);
+    const direct = directRoom(rooms, user.id);
+    return [{ ...(direct ? entry(direct) : { token: "", name: user.name }), direct: true }, ...rooms.filter((r) => r !== direct).map(entry)];
   });
 
   // A new Talk conversation for a meeting (an event's "Add Talk meeting"). Public lets guests without an account join from its link,
@@ -242,20 +237,23 @@ export async function integrationRoutes(app: FastifyInstance) {
   });
 
   app.post<{ Params: { id: string } }>("/api/messages/:id/talk", async (req) => {
-    const b = z.object({ token: z.string().regex(/^[a-z0-9]{4,64}$/i), note: z.string().max(2000).default(""), includeText: z.boolean().default(true) }).parse(req.body);
+    // a conversation, or for the sender's own one when there is none yet, `email`: Talk starts it
+    const b = z.object({ token: roomToken.optional(), email: z.string().trim().min(1).max(254).optional(), note: z.string().max(2000).default(""), includeText: z.boolean().default(true) })
+      .refine((x) => x.token || x.email, { path: ["token"], message: "Required" }).parse(req.body);
     const m = await loadMessage(req.params.id, req.owner);
     const l = await requireNcLink(req.owner);
-    const rooms: any[] = (await ocs(l, "GET", "/ocs/v2.php/apps/spreed/api/v4/room")) ?? [];
-    const room = rooms.find((r) => String(r.token) === b.token && !r.readOnly);
+    const token = b.token ?? (await directTokenFor(l, b.email!)).token;
+    const rooms: any[] = (await ocs(l, "GET", `${TALK}/room`)) ?? [];
+    const room = rooms.find((r) => String(r.token) === token && !r.readOnly);
     if (!room) throw httpError(400, "Choose one of your conversations.");
     const from = m.from_name ? `${m.from_name} <${m.from_addr}>` : m.from_addr;
     const body = b.includeText ? await excerpt(String(m.id)) : "";
     // the user's own note may mention people; everything taken from the mail may not
     const message = [b.note.trim(), noMentions(`Mail from ${from}: ${m.subject || "(no subject)"}`), body ? `> ${noMentions(body)}${body.length >= 400 ? "…" : ""}` : ""]
       .filter(Boolean).join("\n\n").slice(0, 32000);
-    const posted: any = await ocs(l, "POST", `/ocs/v2.php/apps/spreed/api/v1/chat/${encodeURIComponent(b.token)}`, { message });
+    const posted: any = await ocs(l, "POST", `/ocs/v2.php/apps/spreed/api/v1/chat/${encodeURIComponent(token)}`, { message });
     // the conversation, at the message just posted, to open it from the app (Talk's own link form)
-    const url = `${l.baseUrl.replace(/\/+$/, "")}/call/${encodeURIComponent(b.token)}${Number.isInteger(posted?.id) ? `#message_${posted.id}` : ""}`;
-    return { ok: true, conversation: String(room.displayName ?? b.token), url };
+    const url = `${l.baseUrl.replace(/\/+$/, "")}/call/${encodeURIComponent(token)}${Number.isInteger(posted?.id) ? `#message_${posted.id}` : ""}`;
+    return { ok: true, conversation: String(room.displayName ?? token), url };
   });
 }
