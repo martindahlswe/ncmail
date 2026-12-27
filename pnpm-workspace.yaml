@@ -4,3 +4,6 @@ packages:
   - e2e
 allowBuilds:
   esbuild: true
+overrides:
+  # html-to-text brings htmlparser2 10, which asks for domutils 3: that has known problems with deeply nested documents
+  domutils: ^4.1.0
