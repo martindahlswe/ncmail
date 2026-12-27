@@ -1,4 +1,4 @@
-import { formatRecipient } from "./recipients.ts";
+import { recipientText } from "./recipients.ts";
 import type { FastifyInstance } from "fastify";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
@@ -64,7 +64,7 @@ const isInlinePicture = (a: { cid?: string; related?: boolean; contentType: stri
 
 const flat = (v: any) =>
   (Array.isArray(v) ? v : v ? [v] : []).flatMap((x: any) => x.value ?? [])
-    .map((a: any) => formatRecipient({ name: a.name ?? "", address: a.address ?? "" })); // quoted, so a name with <...> cannot read as another address
+    .map((a: any) => recipientText({ name: a.name ?? "", address: a.address ?? "" })).filter(Boolean); // quoted, so a name with a comma stays one recipient
 
 export async function draftRoutes(app: FastifyInstance) {
   // Save a draft to the server's Drafts folder. Replacing = append the new version, then remove the old one.

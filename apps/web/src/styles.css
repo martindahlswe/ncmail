@@ -703,7 +703,12 @@ pre.source.card { overflow: auto; }
 .tp-face { position: absolute; inset: 0; display: flex; flex-direction: column; }
 .tp-face.tp-dark { clip-path: polygon(100% 0, 100% 100%, 0 100%); }
 .theme-group > .settings-subhead { margin: 0 0 6px; font-size: 12.5px; }
+/* sender addresses: where sent copies go, and the offer to send from a shared mailbox */
+.sent-folder { margin-top: 6px; } .sent-folder select { flex: 1 1 200px; }
+.shared-suggest { margin: 0 0 10px; background: var(--c-accent-soft); border-color: var(--c-accent-border); }
+.shared-suggest input { flex: 1 1 220px; }
 /* ---- end of 10a ---- */
+.outbox-head { margin: 0; padding: 10px 0 2px; font-size: 13px; font-weight: 600; color: var(--c-muted); }
 /* the menu: a section's heading stands out (an icon, the full text colour, a line between sections); its pages sit under it,
    quieter, on a guide line; an open account's pages on a second one */
 .snav-section + .snav-section { margin-top: 8px; border-top: 1px solid var(--c-border); }

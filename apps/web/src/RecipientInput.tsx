@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
-import { api, isEmail, parseRecipients } from "./api.ts";
+import { api, inQuotedName, isEmail, parseRecipients, recipient } from "./api.ts";
 import { Avatar } from "./ThreadBits.tsx";
 import { ChipLock } from "./encryptionHints.tsx";
 import { Icon } from "./icons.tsx";
@@ -47,6 +47,8 @@ export function RecipientInput({ value, onChange, accountId, label, autoFocus, o
   const [text, setText] = useState("");
   const [list, setList] = useState<Suggestion[]>([]);
   const [hi, setHi] = useState(0);
+  // whether the arrow keys chose the marked suggestion (the pointer may just happen to be where the list opened)
+  const [moved, setMoved] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   const seq = useRef(0);
 
@@ -70,7 +72,7 @@ export function RecipientInput({ value, onChange, accountId, label, autoFocus, o
         if (mine !== seq.current) return;
         const people = r.filter((s) => !chips.some((c) => c.address.toLowerCase() === s.email));
         setList([...people, ...groups.slice(0, 4).map((g) => ({ email: `group:${g.book}:${g.name}`, name: g.name, sentTo: 0, group: { book: g.book, members: g.members, skipped: g.skipped } }))]);
-        setHi(0);
+        setHi(0); setMoved(false);
       }).catch(() => {});
     }, 100);
     return () => clearTimeout(t);
@@ -84,9 +86,15 @@ export function RecipientInput({ value, onChange, accountId, label, autoFocus, o
     { label: "Remove", icon: "x" as const, danger: true, onClick: () => remove(i) },
   ];
 
+  // A complete address typed out is what is meant: only a suggestion with that very address is marked for it, not one whose
+  // name or address merely contains it, until the arrow keys choose another.
+  const typed = parseRecipients(text);
+  const full = typed.length === 1 && typed[0]!.valid ? typed[0]!.address : "";
+  const marked = moved || !full ? hi : list.findIndex((s) => !s.group && sameAddress(s.email, full));
+
   const pick = (s: Suggestion) => {
-    if (!s.group) { commit(s.name ? `${s.name.replace(/[<>,;]/g, "")} <${s.email}>` : s.email); return; }
-    commit(s.group.members.map((m) => (m.name ? `${m.name.replace(/[<>,;"]/g, "")} <${m.email}>` : m.email)).join(", "));
+    if (!s.group) { commit(recipient(s.name, s.email)); return; }
+    commit(s.group.members.map((m) => recipient(m.name, m.email)).join(", "));
     if (s.group.skipped) toast({ message: `${s.group.skipped === 1 ? "1 member" : `${s.group.skipped} members`} of ${s.name} ${s.group.skipped === 1 ? "has" : "have"} no email address and ${s.group.skipped === 1 ? "was" : "were"} left out.` });
   };
 
@@ -133,17 +141,17 @@ export function RecipientInput({ value, onChange, accountId, label, autoFocus, o
       <input ref={input} aria-label={label} value={text} autoFocus={autoFocus} autoComplete="off" spellCheck={false}
         onChange={(e) => {
           const v = e.target.value;
-          if (/[,;]\s*$/.test(v) || /\s$/.test(v) && isEmail(v.trim())) commit(v); else setText(v);
+          if (/[,;]\s*$/.test(v) && !inQuotedName(v) || /\s$/.test(v) && isEmail(v.trim())) commit(v); else { setText(v); setMoved(false); }
         }}
         onPaste={(e) => {
           const t = e.clipboardData.getData("text");
           if (/[,;\n]/.test(t)) { e.preventDefault(); commit(t.replace(/\n/g, ",")); }
         }}
         onKeyDown={(e) => {
-          if ((e.key === "Enter" || e.key === "Tab") && list[hi] && text.trim()) { e.preventDefault(); pick(list[hi]!); }
+          if ((e.key === "Enter" || e.key === "Tab") && list[marked] && text.trim()) { e.preventDefault(); pick(list[marked]!); }
           else if ((e.key === "Enter" || e.key === "Tab") && text.trim()) { if (e.key === "Enter") e.preventDefault(); commit(text); }
-          else if (e.key === "ArrowDown" && list.length) { e.preventDefault(); setHi((hi + 1) % list.length); }
-          else if (e.key === "ArrowUp" && list.length) { e.preventDefault(); setHi((hi - 1 + list.length) % list.length); }
+          else if (e.key === "ArrowDown" && list.length) { e.preventDefault(); setHi((marked + 1) % list.length); setMoved(true); }
+          else if (e.key === "ArrowUp" && list.length) { e.preventDefault(); setHi(marked < 0 ? list.length - 1 : (marked - 1 + list.length) % list.length); setMoved(true); }
           else if (e.key === "Escape" && list.length) { e.stopPropagation(); setList([]); }
           else if (e.key === "Backspace" && !text && chips.length) emit(chips.slice(0, -1));
         }}
@@ -151,7 +159,7 @@ export function RecipientInput({ value, onChange, accountId, label, autoFocus, o
       {list.length > 0 && (
         <div className="suggest" role="listbox">
           {list.map((s, i) => (
-            <button type="button" key={s.email} role="option" aria-selected={i === hi} className={i === hi ? "on" : ""}
+            <button type="button" key={s.email} role="option" aria-selected={i === marked} className={i === marked ? "on" : ""}
               onMouseDown={(e) => e.preventDefault()} onMouseEnter={() => setHi(i)} onClick={() => pick(s)}>
               {s.group ? <span className="suggest-group" aria-hidden><Icon name="users" size={15} /></span> : <Avatar name={s.name} address={s.email} small />}
               {s.group

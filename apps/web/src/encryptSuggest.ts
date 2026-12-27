@@ -60,6 +60,19 @@ export function lockOf(r: Pick<RecipientCaps, "pgp" | "smime" | "pgpUnverified" 
   return r.looking ? "looking" : "none";
 }
 
+/** A recipient's keys that you can use: a key only counts when you have one of that kind yourself (to sign and to keep a readable copy). */
+export const usableKeys = (caps: Caps, r: RecipientCaps): RecipientCaps => ({ ...r, pgp: r.pgp && caps.sign.pgp, smime: r.smime && caps.sign.smime });
+
+/**
+ * The lock a recipient's chip carries, or null for none: an open lock (no key) only once encryption is in play, which is when
+ * you have a key yourself or switched encryption on. Someone whose key is of a kind you have none of gets no lock.
+ */
+export function chipLock(caps: Caps, r: RecipientCaps, encrypting: boolean): Lock | null {
+  const lock = lockOf(usableKeys(caps, r));
+  if (lock !== "none") return lock;
+  return (encrypting || caps.sign.pgp || caps.sign.smime) && !r.pgp && !r.smime ? "none" : null;
+}
+
 /** The chip's words: why the lock looks as it does. */
 export function lockText(r: RecipientCaps): string {
   const a = r.email;

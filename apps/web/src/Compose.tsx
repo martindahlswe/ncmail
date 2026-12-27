@@ -7,7 +7,9 @@ import { RichEditor, sigBlock, type EditorHandle, type EditorValue } from "./Ric
 import { RecipientInput, addRecipient, useChipDragging } from "./RecipientInput.tsx";
 import { Icon } from "./icons.tsx";
 import { IconButton, useDialog, useToast } from "./ui.tsx";
-import { settingsPath, withMod } from "./wording.ts";
+import { settingsPath } from "./wording.ts";
+import { useHints } from "./commands.ts";
+import { withHint } from "./shortcuts.ts";
 import { useNc } from "./nc.ts";
 import { timeMenu, whenLabel } from "./schedule.tsx";
 import { NcFilePicker, PickTime } from "./modals.tsx";
@@ -66,7 +68,11 @@ const writtenText = (html: string) => {
 };
 export interface SecurityChoice { sign: boolean; encrypt: boolean; protocol: "pgp" | "smime" }
 const PNAME = { pgp: "PGP", smime: "S/MIME" } as const;
-export interface SentInfo { outboxId?: string; delay: number; scheduledFor?: string; snapshot: ComposeInit }
+export interface SentInfo {
+  /** It went to some of the recipients only: what is left is in the outbox. */
+  partly?: boolean;
+  outboxId?: string; delay: number; scheduledFor?: string; snapshot: ComposeInit;
+}
 
 interface Att { key: string; id?: string; filename: string; size: number; progress: number; error?: string; abort?: () => void }
 let attSeq = 0;
@@ -158,7 +164,8 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
   const [sec, setSecState] = useState<SecurityChoice>(() => init.security ?? memory(initial?.identity.id ?? ""));
   const [secOpen, setSecOpen] = useState(!!(init.security?.sign || init.security?.encrypt));
   const [caps, setCaps] = useState<Caps | null>(null);
-  useChipLocks(caps);
+  useChipLocks(caps, sec.encrypt);
+  const hint = useHints();
   // the draft is saved again, so turning encryption on or off applies to the copy on the server too
   const setSec = (next: SecurityChoice) => { setSecState(next); localStorage.setItem(`ncmail.sec.${identityId}`, JSON.stringify(next)); if (next.encrypt !== sec.encrypt || next.protocol !== sec.protocol) touch(); };
 
@@ -412,10 +419,12 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
       if (!ok) return;
     }
     setBusy(true); setErr(""); clearTimeout(timer.current);
+    let asked = false; // the request to send went out: without an answer, nobody knows whether it was done
     try {
       await chain.current; // let an in-flight draft save finish first so we know its UID
       const draft = draftAccount.current === sender!.account.id ? draftUid.current : undefined;
-      const r = await api<{ queued?: boolean; outboxId?: string }>(`/accounts/${sender!.account.id}/send`, {
+      asked = navigator.onLine;
+      const r = await api<{ queued?: boolean; partly?: boolean; outboxId?: string }>(`/accounts/${sender!.account.id}/send`, {
         method: "POST",
         body: JSON.stringify({
           identityId, to: addrs(to), cc: addrs(cc), bcc: addrs(bcc), subject, text, html: plain ? undefined : html,
@@ -426,12 +435,19 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
       });
       dirty.current = false; onChanged(); refresh();
       onSent({
-        outboxId: r.queued ? r.outboxId : undefined, delay: sendAt ? 0 : undoSeconds, scheduledFor: sendAt && +sendAt - Date.now() > 120_000 ? whenLabel(sendAt) : undefined,
+        partly: r.partly, outboxId: r.queued ? r.outboxId : undefined, delay: sendAt ? 0 : undoSeconds, scheduledFor: sendAt && +sendAt - Date.now() > 120_000 ? whenLabel(sendAt) : undefined,
         snapshot: { accountId: sender!.account.id, identityId, to, cc, bcc, subject, ...(plain ? { plain, body: text } : { html }), inReplyTo: init.inReplyTo, references: init.references,
           attachments: atts.filter((a) => a.id).map((a) => ({ id: a.id!, filename: a.filename, size: a.size, contentType: "" })), draftUid: draft, security: wants ? sec : undefined, readReceipt, followUp: followUp ?? undefined },
       });
       onClose();
-    } catch (e: any) { setErr(e.message?.includes("Invalid input") ? "Check the recipients: at least one valid address is required." : e.message); }
+    } catch (e: any) {
+      setErr(e.message?.includes("Invalid input") ? "Check the recipients: at least one valid address is required."
+        : !(e instanceof TypeError) ? e.message
+        : asked ? "The connection was lost before the answer came, so the message may have been sent. Look in Sent and the Outbox before you send it again."
+        : "You are offline, so the message was not sent.");
+      // not sent: the draft is saved now, and the line at the top says whether that worked
+      if (hasContent()) { dirty.current = true; void saveDraft(); }
+    }
     setBusy(false);
   };
 
@@ -551,7 +567,7 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
           <b>{subject.trim() || "New message"}</b>
           <span className="hint compose-status">{status}</span>
           {popOut && !solo && !narrow && <IconButton icon="popOut" label="Open in a new window" onClick={popOutNow} disabled={busy} />}
-          <IconButton icon="x" label="Close" hint="Esc" onClick={close} />
+          <IconButton icon="x" label="Close" hint={hint("composeClose")} onClick={close} />
         </div>
         <div className="modal-body">
           <div className="from-row">
@@ -645,7 +661,7 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
           <div className="row">
             {/* Send, with sending later on its arrow */}
             <div className="split-btn">
-              <button className="btn primary" disabled={!canSend} onClick={() => send()} title={`Send (${withMod("Enter")})`}>
+              <button className="btn primary" disabled={!canSend} onClick={() => send()} title={withHint("Send", hint("send"))}>
                 <Icon name="send" size={15} />{busy ? "Sending…" : uploading ? "Uploading…" : "Send"}
               </button>
               <Menu icon="chevronDown" iconOnly variant="primary" label="Send later" disabled={!canSend} items={timeMenu((d) => send(false, d), () => setPickSend(true))} />
@@ -676,7 +692,7 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
             ]} />
           </div>
           <div className="row">
-            <button type="button" className="btn ghost" title={`Save draft (${withMod("S")})`} onClick={saveNow}>Save draft</button>
+            <button type="button" className="btn ghost" title={withHint("Save draft", hint("saveDraft"))} onClick={saveNow}>Save draft</button>
             <button type="button" className="btn ghost icon danger" onClick={discard} title="Delete draft…" aria-label="Delete draft…"><Icon name="trash" size={16} /></button>
           </div>
         </div>

@@ -47,7 +47,7 @@ export const SEARCH: SearchEntry[] = [
   { at: a("account"), card: "Outgoing mail (SMTP)", words: "server, port, security, TLS, STARTTLS, user name, password" },
   { at: a("account"), card: "Mail server name", words: "authserv-id, SPF, DKIM, DMARC, sender checks, not verified, advanced" },
   { at: a("account"), card: "Remove account", words: "delete account" },
-  { at: a("senders"), card: "Sender addresses", words: "identity, from address, display name, signature, reply-to, default" },
+  { at: a("senders"), card: "Sender addresses", words: "save sent copies in, Sent folder, shared mailbox, identity, from address, display name, signature, reply-to, default" },
   { at: a("senders"), card: "Add another sender address", words: "alias, identity, from address" },
   { at: a("filters"), card: "Out of office", words: "vacation, automatic reply, auto-reply, away, holiday", otherwise: "Filters are not available" },
   { at: a("filters"), card: "Filter rules", words: "Sieve, sort, move automatically, copy to folder, forward", otherwise: "Filters are not available" },

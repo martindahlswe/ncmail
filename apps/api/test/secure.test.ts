@@ -318,6 +318,24 @@ describe("sending signed and encrypted mail", () => {
     const raw = await rawOf((await mailpit.bySubject("Delayed signed")).ID);
     expect(raw.toString()).toContain("BEGIN PGP SIGNATURE");
   });
+
+  it("dates a message when it goes, and its signature and encryption stay valid", async () => {
+    for (const protocol of ["smime", "pgp"] as const) {
+      for (const encrypt of [false, true]) {
+        const subject = `Dated ${protocol} ${encrypt ? "encrypted" : "signed"}`;
+        const queued = Date.now();
+        await send({ subject, text: "Dated body", delaySeconds: 3, security: { sign: true, encrypt, protocol } });
+        const head = (await rawOf((await mailpit.bySubject(subject)).ID)).toString().split("\r\n\r\n")[0]!;
+        const dates = head.split("\r\n").filter((l) => /^date:/i.test(l));
+        expect(dates).toHaveLength(1);
+        expect(Date.parse(dates[0]!.slice(5))).toBeGreaterThanOrEqual(queued + 2000); // (whole seconds)
+        const copy = await sentCopy(subject);
+        expect(copy.security.signature).toMatchObject({ protocol, status: "valid" });
+        if (encrypt) expect(copy.security.encryption.status).toBe("decrypted");
+        expect(copy.text).toContain("Dated body");
+      }
+    }
+  });
 });
 
 describe("reading protected mail from other people", () => {

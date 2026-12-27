@@ -5,6 +5,8 @@ import { ownerOf } from "./auth.ts";
 export type ServerEvent = { type: "sync"; accountId: string; folderId?: string } | { type: "outbox"; accountId: string }
   /** The mail server has a notice for its user (alerts.ts). */
   | { type: "alert"; accountId: string; text: string }
+  /** A message went, but its copy is not where it was to be saved (send.ts: CopyNote); draftKept: its draft stays as the copy. */
+  | { type: "sentCopy"; accountId: string; folder: string; reason: string; saved: boolean; error?: string; draftKept: boolean }
   /** The older-mail pull of this search is done: ask again for the added matches and its notes. */
   | { type: "search"; accountId: string; q: string; folderId?: string; text: boolean }
 

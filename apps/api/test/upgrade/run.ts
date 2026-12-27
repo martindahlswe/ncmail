@@ -85,7 +85,8 @@ async function snapshot() {
     out[a.email] = {
       folders: folders.map((f) => f.path).sort(),
       inbox: msgs.map((m) => `${m.subject}|${m.seen ? "read" : "unread"}|${m.flagged ? "starred" : ""}|${(m.labels ?? []).join(",")}`).sort(),
-      identities: (await api<any[]>(`/accounts/${a.id}/identities`)).map((i) => `${i.name} <${i.email}>`).sort(),
+      // where each address keeps its sent copies came in 0.14: an older version has none set
+      identities: (await api<any[]>(`/accounts/${a.id}/identities`)).map((i) => `${i.name} <${i.email}> ${i.sentFolder ?? ""}`).sort(),
       labels: (await api<any[]>(`/accounts/${a.id}/labels`)).map((l) => l.name).sort(),
       savedSearches: (await api<any[]>(`/accounts/${a.id}/saved-searches`)).map((s) => `${s.name}: ${s.query}`).sort(),
       muted: archived.filter((m) => m.muted).map((m) => m.subject).sort(),
@@ -102,7 +103,7 @@ async function snapshot() {
   }
   out.templates = (await api<any[]>("/templates")).map((t) => t.name).sort();
   out.imageSenders = (await api<any>("/image-senders")).senders ?? (await api<any>("/image-senders"));
-  out.outbox = (await api<any[]>("/outbox")).map((o) => o.subject).sort();
+  out.outbox = (await api<any[]>("/outbox")).map((o) => `${o.subject}|${o.status}|${o.error ?? ""}|${o.to.join(",")}|${o.sendAt}`).sort();
   // VIPs and follow-up reminders came in 0.13: an older version has neither (a 404 reads as none)
   out.vips = await api<any>("/vips").then((v) => v.vips.map((x: any) => `${x.name} <${x.address}>`).sort(), () => []);
   out.followUps = await api<any[]>("/follow-ups").then((l) => l.map((f) => `${f.subject}|${f.due}`).sort(), () => []);
@@ -153,6 +154,8 @@ async function main() {
   const inbox = await inboxOf();
   const first = (await api<{ items: any[] }>(`/folders/${inbox.id}/messages?threads=0`)).items.find((m) => m.subject === "Before the upgrade 3");
   await api(`/accounts/${acct.id}/identities`, { body: { name: "Alias", email: `alias-${U}` } });
+  const alias = (await api<any[]>(`/accounts/${acct.id}/identities`)).find((i) => i.name === "Alias");
+  await api(`/accounts/${acct.id}/identities/${alias.id}`, { method: "PATCH", body: { sentFolder: "Archive" } }).catch(() => log("(a folder for sent copies is not available in the old version)"));
   await api(`/accounts/${acct.id}/labels`, { body: { name: "Big Client" } });
   const label = (await api<any[]>(`/accounts/${acct.id}/labels`))[0];
   await api("/messages/bulk", { body: { action: "label", label: label.slug, messageIds: [first.id] } }).catch(() => log("(labelling a message is not available in the old version)"));
@@ -195,6 +198,13 @@ async function main() {
     await api("/follow-ups", { body: { messageId: waiting.id, due: new Date(Date.now() + 30 * 86_400_000).toISOString() } }).catch(() => log("(follow-up reminders are not available in the old version)"));
   }
   await api(`/accounts/${acct.id}/send`, { body: { to: ["friend@example.org"], subject: "Scheduled across the upgrade", text: "Sent later.", sendAt: new Date(Date.now() + 30 * 86_400_000).toISOString() } });
+  // more queued mail, sent by the new version below: one still waiting, one the old version gave up on (as it writes that)
+  const run = Date.now().toString(36);
+  const queued = { waiting: `Queued across the upgrade ${run}`, failed: `Failed across the upgrade ${run}` };
+  for (const subject of Object.values(queued)) await api(`/accounts/${acct.id}/send`, { body: { to: ["friend@example.org"], subject, text: "Queued by the old version.", sendAt: new Date(Date.now() + 30 * 86_400_000).toISOString() } });
+  const db = new pg.Client({ connectionString: `postgres://ncmail:ncmail@127.0.0.1:15432/${DB}` });
+  await db.connect();
+  try { await db.query(`update outbox set status = 'failed', error = 'Connection refused' where subject = $1`, [queued.failed]); } finally { await db.end(); }
   const before = await snapshot();
   log("data before:", JSON.stringify(before));
 
@@ -218,6 +228,14 @@ async function main() {
   const subject = `Sent after the upgrade ${Date.now().toString(36)}`;
   await api(`/accounts/${acct.id}/send`, { body: { to: ["friend@example.org"], subject, text: "Hello." } });
   await mailpit.bySubject(subject); // waits until the test SMTP server has it
+  // mail the old version queued goes out, dated when it goes, with its copy in Sent; the scheduled one keeps waiting
+  for (const s of Object.values(queued)) {
+    const item = (await api<any[]>("/outbox")).find((o) => o.subject === s);
+    await api(`/outbox/${item.id}/send-now`, { method: "POST" });
+    const got = await mailpit.bySubject(s);
+    if (Math.abs(Date.now() - new Date((got as any).Date).getTime()) > 5 * 60_000) fail(`"${s}" was not dated when it was sent`);
+  }
+  await waitFor(async () => (await api<any[]>("/outbox")).map((o) => o.subject).join() === "Scheduled across the upgrade", { timeout: 30_000, what: "the queued mail to leave the outbox" });
   log(`upgrade from ${oldVersion} to ${newVersion} kept everything and works`);
 }
 
