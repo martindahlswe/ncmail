@@ -101,6 +101,7 @@ beforeAll(async () => {
     imap: { host: IMAP_HOST, port: IMAP_PORT, security: "none", username: U, password: TEST_PASSWORD },
     smtp: { host: IMAP_HOST, port: SMTP_PORT, security: "none", username: U, password: TEST_PASSWORD },
   } })).id;
+  await ok(`/accounts/${acctId}/authserv`, { method: "PUT", body: { ids: "mx.test" } }); // whose sender checks are believed
   await ok(`/accounts/${acctId}/sync`, { method: "POST" });
   inboxId = await waitFor(async () => (await ok(`/accounts/${acctId}/folders`)).find((f: any) => f.specialUse === "\\Inbox")?.id, { what: "the inbox" });
   identityId = (await ok(`/accounts/${acctId}/identities`))[0].id;
@@ -166,7 +167,7 @@ describe("keys that come with mail, and who sent it", () => {
     const { wkdHash } = await import("../src/secure/wkd.ts");
     const alias = "bob@friends.test";
     const key = await makeKey(BOB, alias);
-    for (const a of [BOB, alias]) await receive(`Authentication-Results: mx.test; dmarc=pass\r\n${head(a, `Key of ${a}`)}${autocrypt(a, key)}${TEXT}`);
+    for (const a of [BOB, alias]) await receive(`Authentication-Results: mx.test; dmarc=pass header.from=${a.split("@")[1]}\r\n${head(a, `Key of ${a}`)}${autocrypt(a, key)}${TEXT}`);
     await waitFor(async () => (await contacts(alias)).length && (await contacts(BOB)).length, { what: "Bob's key" });
     expect(await reach(BOB)).toMatchObject({ pgp: true, pgpFrom: "autocrypt", pgpUnverified: true });
     served.set(`/openpgpkey.keys.test/.well-known/openpgpkey/keys.test/hu/${wkdHash("bob")}`, Buffer.from(key.toPublic().write()));
@@ -332,7 +333,7 @@ describe("keys their owners revoked", () => {
     await waitFor(async () => (await contacts(vera))[0].status === "revoked", { what: "the revocation" });
 
     const zoe = await makeKey(ZOE);
-    await receive(`Authentication-Results: mx.test; dmarc=pass\r\n${head(ZOE, "Zoe's key")}${autocrypt(ZOE, zoe)}${TEXT}`);
+    await receive(`Authentication-Results: mx.test; dmarc=pass header.from=${ZOE.split("@")[1]}\r\n${head(ZOE, "Zoe's key")}${autocrypt(ZOE, zoe)}${TEXT}`);
     await waitFor(async () => (await contacts(ZOE)).length, { what: "Zoe's key" });
     served.set(`/openpgpkey.keys.test/.well-known/openpgpkey/keys.test/hu/${wkdHash("zoe")}`, Buffer.from((await revoke(zoe)).write()));
     await waitFor(async () => { await reach(ZOE); return (await contacts(ZOE))[0].status === "revoked"; }, { what: "the revocation from the directory" });
