@@ -22,9 +22,11 @@ export const identityInputSchema = z.object({
   signatureIsHtml: z.boolean().optional(),
   /** Where replies should go, when that is not this address. Empty: replies come back to this address. */
   replyTo: z.union([z.literal(""), z.string().email()]).optional(),
+  /** The folder mail sent from this address is saved in (its path). Empty: your own Sent. */
+  sentFolder: z.string().max(1000).optional(),
 });
 export type IdentityInput = z.infer<typeof identityInputSchema>;
-export interface Identity { id: string; accountId: string; name: string; email: string; isDefault: boolean; signatureHtml: string; signatureText: string; signatureIsHtml: boolean; replyTo: string }
+export interface Identity { id: string; accountId: string; name: string; email: string; isDefault: boolean; signatureHtml: string; signatureText: string; signatureIsHtml: boolean; replyTo: string; sentFolder: string }
 
 export const accountInputSchema = z.object({
   /** A label only you see (sidebar, account list), e.g. "Work". */

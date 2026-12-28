@@ -6,7 +6,12 @@ import { Icon } from "./icons.tsx";
 import { Menu } from "./ui.tsx";
 import { isInlinePicture, picturesIn, preparePicture, type PictureLimits } from "./pictures.ts";
 import { HtmlSignature, pastedSignatureHtml } from "./htmlSignature.ts";
+import { useHints } from "./commands.ts";
+import { withHint } from "./shortcuts.ts";
 import { COLORS, FONTS, SIZES, fontKey, toHexColor } from "./plainText.ts";
+
+/** Pasted text this long goes in unchecked (uncheckedPaste): checking its spelling would hold up the window for a noticeable while. */
+const LONG_PASTE = 5_000;
 
 export interface EditorValue { html: string; text: string }
 
@@ -158,6 +163,14 @@ export const RichEditor = forwardRef<EditorHandle, {
       } catch (e: any) { fail?.(e.message); }
     }
   }).current;
+  /** A long paste goes in with spell checking off, and it is on again once the text is on screen: what you type is checked, the
+   * pasted text (usually someone else's) keeps no red underlines. */
+  const uncheckedPaste = useRef((view: EditorView, data: DataTransfer | null) => {
+    if ((data?.getData("text/plain").length ?? 0) < LONG_PASTE) return;
+    const dom = view.dom as HTMLElement;
+    dom.spellcheck = false;
+    requestAnimationFrame(() => requestAnimationFrame(() => { dom.spellcheck = true; }));
+  }).current;
   // Made once: TipTap compares the options on every render, and new objects here would reconfigure the editor on each keystroke.
   const extensions = useMemo(() => [StarterKit.configure({ link: { openOnClick: false, autolink: true, defaultProtocol: "https" } }), TextStyle, TextAlign, Signature, HtmlSignature, Picture], []);
   const editorProps = useMemo((): EditorOptions["editorProps"] => ({
@@ -169,7 +182,7 @@ export const RichEditor = forwardRef<EditorHandle, {
       const rich = props.current.onPasteHtml ? pastedSignatureHtml(e.clipboardData) : null;
       if (rich && props.current.onPasteHtml!(rich)) { e.preventDefault(); return true; }
       const files = props.current.pictures ? picturesIn(e.clipboardData) : [];
-      if (!files.length) return false;
+      if (!files.length) { uncheckedPaste(view, e.clipboardData); return false; }
       e.preventDefault(); insertPictures(view, files);
       return true;
     },
@@ -183,6 +196,7 @@ export const RichEditor = forwardRef<EditorHandle, {
     },
     handleKeyDown: (_v, e) => { if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") { e.preventDefault(); window.dispatchEvent(new Event("ncmail:editor-link")); return true; } return false; },
   }), []);
+  const hint = useHints();
   const editor = useEditor({
     extensions,
     content: initialHtml,
@@ -255,9 +269,9 @@ export const RichEditor = forwardRef<EditorHandle, {
   return (
     <div className={`editor${compact ? " compact" : ""}`}>
       <div className="toolbar-rt" role="toolbar" aria-label="Formatting">
-        <Btn label={<b>B</b>} title="Bold (Ctrl+B)" active={s.bold} onClick={() => run().toggleBold().run()} />
-        <Btn label={<i>I</i>} title="Italic (Ctrl+I)" active={s.italic} onClick={() => run().toggleItalic().run()} />
-        <Btn label={<u>U</u>} title="Underline (Ctrl+U)" active={s.underline} onClick={() => run().toggleUnderline().run()} />
+        <Btn label={<b>B</b>} title={withHint("Bold", hint("bold"))} active={s.bold} onClick={() => run().toggleBold().run()} />
+        <Btn label={<i>I</i>} title={withHint("Italic", hint("italic"))} active={s.italic} onClick={() => run().toggleItalic().run()} />
+        <Btn label={<u>U</u>} title={withHint("Underline", hint("underline"))} active={s.underline} onClick={() => run().toggleUnderline().run()} />
         <Btn label={<s>S</s>} title="Strikethrough" active={s.strike} onClick={() => run().toggleStrike().run()} />
         <span className="tb-sep" />
         <select className="tb-select" aria-label="Font" title="Font" value={fontKey(s.font)} onChange={(e) => setStyle({ fontFamily: e.target.value || null })}>
@@ -273,15 +287,15 @@ export const RichEditor = forwardRef<EditorHandle, {
         <Menu icon={ALIGN_ICON[s.align]} iconOnly label="Alignment" title={`Alignment: ${ALIGN_LABEL[s.align]}`}
           items={(["left", "center", "right"] as const).map((a) => ({ label: ALIGN_LABEL[a], icon: ALIGN_ICON[a], checked: s.align === a, onClick: () => setAlign(a) }))} />
         <span className="tb-sep" />
-        <Btn label={<Icon name="list" />} title="Bulleted list" active={s.bullet} onClick={() => run().toggleBulletList().run()} />
-        <Btn label={<Icon name="listOrdered" />} title="Numbered list" active={s.ordered} onClick={() => run().toggleOrderedList().run()} />
-        <Btn label={<Icon name="quote" size={15} />} title="Quote" active={s.quote} onClick={() => run().toggleBlockquote().run()} />
+        <Btn label={<Icon name="list" />} title={withHint("Bulleted list", hint("bullets"))} active={s.bullet} onClick={() => run().toggleBulletList().run()} />
+        <Btn label={<Icon name="listOrdered" />} title={withHint("Numbered list", hint("numbered"))} active={s.ordered} onClick={() => run().toggleOrderedList().run()} />
+        <Btn label={<Icon name="quote" size={15} />} title={withHint("Quote", hint("quote"))} active={s.quote} onClick={() => run().toggleBlockquote().run()} />
         <span className="tb-sep" />
-        <Btn label={<Icon name="link" />} title="Add or edit link" active={s.link} onClick={openLink} />
+        <Btn label={<Icon name="link" />} title={withHint("Add or edit link", hint("link"))} active={s.link} onClick={openLink} />
         {pictures && <Btn label={<Icon name="image" />} title="Insert a picture (you can also paste or drop one into the text)" onClick={() => pickRef.current?.click()} />}
         <Btn label={<Icon name="eraser" />} title="Clear formatting" onClick={() => run().unsetAllMarks().clearNodes().updateAttributes("paragraph", { textAlign: null }).updateAttributes("heading", { textAlign: null }).run()} />
         <span className="tb-grow" />
-        <Btn label={<Icon name="undo" size={15} />} title="Undo" disabled={!s.canUndo} onClick={() => run().undo().run()} />
+        <Btn label={<Icon name="undo" size={15} />} title={withHint("Undo", hint("editorUndo"))} disabled={!s.canUndo} onClick={() => run().undo().run()} />
         <Btn label={<Icon name="redo" size={15} />} title="Redo" disabled={!s.canRedo} onClick={() => run().redo().run()} />
       </div>
       {linkOpen && (

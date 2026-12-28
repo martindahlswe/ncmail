@@ -12,15 +12,14 @@ import { downloadRaw, withImap } from "./mail.ts";
 import { defaultSyncMonths, headerText, isQueued, isRetrying, isSyncing, loadOlder, syncAccount, syncFolder, syncStatus, withFolderFlags } from "./sync.ts";
 import { isIdleHealthy } from "./idle.ts";
 import { parseSource, sanitizeEmailHtml, type AttachmentMeta } from "./content.ts";
-import { prepareMail, deliverPrepared } from "./send.ts";
+import { checkSubject, prepareMail } from "./send.ts";
 import { MAX_HTML } from "./inlineImages.ts";
-import { queueOutbox } from "./outbox.ts";
+import { queueOutbox, sendNow } from "./outbox.ts";
 import { attachmentInput, MAX_ATTACHMENTS } from "./uploads.ts";
 import { loadBody, safeHtmlOf, storeBody } from "./bodies.ts";
 import { notePreview, previewsOf } from "./bodyindex.ts";
 import { downloadAttachments, LARGE_MESSAGE_BYTES, lightBody } from "./parts.ts";
 import { resolveIdentity } from "./identities.ts";
-import { deleteDraft } from "./drafts.ts";
 import { deleteUids, inKeptFolder, moveUids, storeFlags } from "./uids.ts";
 import { inspectSecure } from "./secure/protect.ts";
 import { awaitsConfirmation, noteAutocrypt, wksConfirm } from "./secure/encryption.ts";
@@ -38,7 +37,7 @@ import { receiptFor } from "./receipts.ts";
 import { imagesTrustable } from "./imagesenders.ts";
 import { mayHoldInvite } from "./calendar/parts.ts";
 import { markMuted } from "./mute.ts";
-import { messageIdOf, rememberFollowUp } from "./followups.ts";
+import { messageIdOf } from "./followups.ts";
 import { parseTab, tabSql } from "./screener.ts";
 
 /** Opening a folder synced less than this long ago does not sync it again. */
@@ -557,6 +556,7 @@ export async function mailRoutes(app: FastifyInstance) {
   });
   app.post<{ Params: { id: string } }>("/api/accounts/:id/send", async (req) => {
     const input = sendSchema.parse(req.body);
+    checkSubject(input.subject);
     const cfg = await loadAccount(req.params.id, req.owner);
     const from = await resolveIdentity(cfg.id, input.identityId);
     const prepared = await prepareMail(cfg, from, input);
@@ -571,9 +571,8 @@ export async function mailRoutes(app: FastifyInstance) {
       const q = await queueOutbox({ accountId: cfg.id, prepared, subject: input.subject, delaySeconds: input.delaySeconds, draftUid: input.draftUid, followUp });
       return { ok: true, queued: true, outboxId: q.id, sendAt: q.sendAt };
     }
-    await deliverPrepared(cfg, prepared);
-    if (followUp) await rememberFollowUp({ accountId: cfg.id, messageId: followUp.messageId, subject: input.subject, to: followUp.to, sentAt: new Date(), due: followUp.at }, app.log);
-    if (input.draftUid) await deleteDraft(cfg.id, input.draftUid).catch((e) => app.log.warn(e, "could not remove sent draft"));
-    return { ok: true };
+    // outboxId: only a part went (an encrypted message with Bcc copies), the rest waits in the outbox
+    const { outboxId } = await sendNow(cfg, { prepared, subject: input.subject, draftUid: input.draftUid, followUp }, app.log);
+    return outboxId ? { ok: true, partly: true, outboxId } : { ok: true };
   });
 }

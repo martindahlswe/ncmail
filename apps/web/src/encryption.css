@@ -1,6 +1,7 @@
 /* The lock on recipient chips and the composer's "Everyone can get encrypted mail" line (encryptionHints.tsx). */
 .chip-lock { display: inline-grid; place-items: center; flex: none; color: var(--c-success); }
 .chip-lock.unverified { color: var(--c-warning); }
+.chip-lock.none { color: var(--c-muted); }
 .chip-lock.looking { color: var(--c-muted); animation: chip-lock-look 1.2s ease-in-out infinite; }
 @keyframes chip-lock-look { 50% { opacity: .35; } }
 @media (prefers-reduced-motion: reduce) { .chip-lock.looking { animation: none; } }

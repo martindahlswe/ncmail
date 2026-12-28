@@ -11,18 +11,36 @@ export const withoutSignatureMarks = (html: string) => html.replace(/([\s/"'])da
 
 const original = (m: MessageFull) => (m.html != null ? withoutSignatureMarks(m.html) : textToHtml(m.text));
 
+/** Where a message is, for picking the address to answer from: a folder of a shared mailbox may have one of its own. */
+export type FolderPlace = { path: string; delimiter: string | null; namespace?: string };
+
+/**
+ * The sender address added for the shared mailbox a folder is in: the one whose sent mail is kept in that mailbox (its Sent
+ * folder's parent holds the folder). Only for someone else's (or public) folders, and the mailbox is below its namespace
+ * ("Shared/info/Sent" is info's; "Shared/Sent" says nothing about whose it is).
+ */
+export function identityOfFolder<I extends { sentFolder?: string }>(identities: I[], folder?: FolderPlace): I | undefined {
+  const d = folder?.delimiter;
+  if (!folder || !d || !folder.namespace || folder.namespace === "personal") return undefined;
+  return identities.find((i) => {
+    const root = i.sentFolder?.slice(0, Math.max(0, i.sentFolder.lastIndexOf(d))) ?? "";
+    return root.includes(d) && (folder.path === root || folder.path.startsWith(root + d));
+  });
+}
+
 /**
  * Which of your addresses to answer from: the one that sent it (your own sent mail), else the one it was sent to,
- * else the one the server delivered it to (Bcc, forwards), else the account's default.
+ * else the one the server delivered it to (Bcc, forwards), else the one of the shared mailbox it is in, else the account's
+ * default.
  */
-export function senderFor(m: MessageFull, accounts: AccountSummary[], accountId: string) {
+export function senderFor(m: MessageFull, accounts: AccountSummary[], accountId: string, folder?: FolderPlace) {
   const identities = accounts.find((a) => a.id === accountId)?.identities ?? [];
   const find = (addrs: string[]) => {
     const set = new Set(addrs.map((a) => a.toLowerCase()));
     return identities.find((i) => set.has(i.email.toLowerCase()));
   };
   const own = find([m.fromAddr]);
-  const identity = own ?? find([...m.to, ...m.cc].map((a) => a.address)) ?? find(m.deliveredTo ?? []) ?? identities.find((i) => i.isDefault) ?? identities[0];
+  const identity = own ?? find([...m.to, ...m.cc].map((a) => a.address)) ?? find(m.deliveredTo ?? []) ?? identityOfFolder(identities, folder) ?? identities.find((i) => i.isDefault) ?? identities[0];
   return { identity, sentByMe: !!own };
 }
 
@@ -35,9 +53,9 @@ const securityOf = (...list: MessageFull[]): ComposeInit["security"] => {
   return enc ? { sign: false, encrypt: true, protocol: enc.protocol } : undefined;
 };
 
-export function replyInit(m: MessageFull, accounts: AccountSummary[], accountId: string, all: boolean): ComposeInit {
+export function replyInit(m: MessageFull, accounts: AccountSummary[], accountId: string, all: boolean, folder?: FolderPlace): ComposeInit {
   const myEmails = accounts.flatMap((a) => a.identities.map((i) => i.email.toLowerCase()));
-  const { identity, sentByMe } = senderFor(m, accounts, accountId);
+  const { identity, sentByMe } = senderFor(m, accounts, accountId, folder);
   const notMine = (a: string) => !!a && !myEmails.includes(a.toLowerCase());
   // replying to your own sent mail continues the conversation with its recipients, not with yourself
   const sentTo = sentByMe ? m.to.map((a) => a.address).filter(notMine) : [];
@@ -53,16 +71,16 @@ export function replyInit(m: MessageFull, accounts: AccountSummary[], accountId:
   };
 }
 
-export const forwardInit = (m: MessageFull, accounts: AccountSummary[], accountId: string): ComposeInit => ({
-  accountId, identityId: senderFor(m, accounts, accountId).identity?.id,
+export const forwardInit = (m: MessageFull, accounts: AccountSummary[], accountId: string, folder?: FolderPlace): ComposeInit => ({
+  accountId, identityId: senderFor(m, accounts, accountId, folder).identity?.id,
   subject: /^fwd?:/i.test(m.subject) ? m.subject : `Fwd: ${m.subject}`,
   html: `<p></p><p>---------- Forwarded message ----------<br>From: ${escapeHtml(`${m.fromName} <${m.fromAddr}>`)}<br>Date: ${escapeHtml(fmtDateTime(new Date(m.date)))}<br>Subject: ${escapeHtml(m.subject)}</p>${original(m)}`,
   security: securityOf(m),
 });
 
 /** Reply to the mailing list a message came through (its List-Post address), with the usual subject and quote. */
-export function replyToListInit(m: MessageFull, accounts: AccountSummary[], accountId: string): ComposeInit {
-  return { ...replyInit(m, accounts, accountId, false), to: m.listPost ?? "", cc: "" };
+export function replyToListInit(m: MessageFull, accounts: AccountSummary[], accountId: string, folder?: FolderPlace): ComposeInit {
+  return { ...replyInit(m, accounts, accountId, false, folder), to: m.listPost ?? "", cc: "" };
 }
 
 /** Reads messages to forward, a few at a time: whether one of them came encrypted is known only then. One that cannot be read is left out. */
@@ -74,10 +92,10 @@ export async function readAll(list: MessageItem[], read: (id: string) => Promise
 }
 
 /** Forward messages as attachments (each as a .eml file), with nothing quoted. `loaded`: those that could be read; one alone picks the sender address, and one that came encrypted starts the new message encrypted. */
-export function forwardAsAttachmentInit(list: MessageItem[], accounts: AccountSummary[], accountId: string, loaded: MessageFull[]): ComposeInit {
+export function forwardAsAttachmentInit(list: MessageItem[], accounts: AccountSummary[], accountId: string, loaded: MessageFull[], folder?: FolderPlace): ComposeInit {
   const one = list.length === 1 ? list[0]! : null, first = one ? loaded[0] : undefined;
   return {
-    accountId, identityId: first ? senderFor(first, accounts, accountId).identity?.id : undefined,
+    accountId, identityId: first ? senderFor(first, accounts, accountId, folder).identity?.id : undefined,
     subject: one ? (/^fwd?:/i.test(one.subject) ? one.subject : `Fwd: ${one.subject}`) : `Fwd: ${list.length} messages`,
     attachments: list.map(messageAttachment),
     security: securityOf(...loaded),

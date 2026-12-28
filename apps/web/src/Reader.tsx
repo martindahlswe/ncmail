@@ -339,10 +339,11 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
       toast({ kind: "success", message: `Unsubscribed from ${who}. It can take a few days before the mail stops.` });
     } catch (e: any) { toast({ kind: "error", message: e.message }); }
   };
-  const reply = (all: boolean) => c.onCompose(replyInit(m, c.accounts, folder.accountId, all));
-  const forward = () => c.onCompose(forwardInit(m, c.accounts, folder.accountId));
-  const replyList = () => m.listPost && c.onCompose(replyToListInit(m, c.accounts, folder.accountId));
-  const forwardAsAttachment = () => c.onCompose(forwardAsAttachmentInit([m], c.accounts, folder.accountId, [m]));
+  const place = c.folders.find((f) => f.id === String(m.folderId)) ?? folder; // (a search result may be in another folder)
+  const reply = (all: boolean) => c.onCompose(replyInit(m, c.accounts, folder.accountId, all, place));
+  const forward = () => c.onCompose(forwardInit(m, c.accounts, folder.accountId, place));
+  const replyList = () => m.listPost && c.onCompose(replyToListInit(m, c.accounts, folder.accountId, place));
+  const forwardAsAttachment = () => c.onCompose(forwardAsAttachmentInit([m], c.accounts, folder.accountId, [m], place));
   compose.current = { reply: () => !isDraft && reply(false), replyAll: () => !isDraft && reply(true), replyList: () => !isDraft && replyList(), forward: () => !isDraft && forward(),
     unread: () => maySeen && seen && patch({ seen: false }), makeFilter: () => !isDraft && setMakeFilter(true), read: () => maySeen && !seen && patch({ seen: true }), star: () => mayFlag && patch({ flagged: !m.flagged }) };
 

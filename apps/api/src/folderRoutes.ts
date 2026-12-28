@@ -93,6 +93,9 @@ async function renameFolder(client: ImapFlow, f: FolderRow, to: string) {
         [f.account_id, to, delim, f.path]);
       await c.query(`update folders set path = $3 || substr(path, length($2) + 1) where account_id = $1 and (path = $2 or ($4 <> '' and left(path, length($2) + length($4)) = $2 || $4))`,
         [f.account_id, f.path, to, delim]);
+      // a sender address that keeps its sent mail there keeps doing so
+      await c.query(`update identities set sent_folder = $3 || substr(sent_folder, length($2) + 1) where account_id = $1 and (sent_folder = $2 or ($4 <> '' and left(sent_folder, length($2) + length($4)) = $2 || $4))`,
+        [f.account_id, f.path, to, delim]);
       await c.query("commit");
     } catch (e) { await c.query("rollback").catch(() => {}); throw e; } finally { c.release(); }
   });

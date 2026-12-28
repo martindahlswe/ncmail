@@ -135,6 +135,8 @@ export function openMessageWindow(id: string): Promise<boolean> {
 
 /** "Sending…" with Undo (or "Message sent"), the same in the app and in a composer window. Undo opens the message again. */
 export function sentToast(toast: ReturnType<typeof useToast>, s: SentInfo, reopen: (init: ComposeInit) => void) {
+  // refused for some of its Bcc copies: the outbox has what is left, and says why
+  if (s.partly) { toast({ message: "Sent to some of the recipients, but not all. The rest is in the Outbox.", ttl: 12000 }); return 12000; }
   if (!s.outboxId) { toast({ message: "Message sent", kind: "success", ttl: 3500 }); return 3500; }
   const ttl = s.scheduledFor ? 8000 : Math.max(3, s.delay) * 1000;
   toast({

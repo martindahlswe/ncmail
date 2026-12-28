@@ -151,10 +151,10 @@ describe("outbox delivery", () => {
     expect(rows.find((o) => o.id === a2.outboxId)?.status).toBe("pending");
     expect((await call(`/outbox/${a2.outboxId}/cancel`, { method: "POST" })).data).toEqual({ cancelled: true });
 
-    // a server that never answers ends in a visible failure, not a stuck message
-    const failed = await waitFor(async () => (await outbox()).find((o) => o.id === a1.outboxId && o.status === "failed"), { timeout: 30_000, what: "slow delivery to fail" });
-    expect(failed.error).toBeTruthy();
-    await call(`/outbox/${a1.outboxId}`, { method: "DELETE" });
+    // a server that never answers ends in a visible wait for the next try, not a stuck message
+    const failed = await waitFor(async () => (await outbox()).find((o) => o.id === a1.outboxId && o.retry === "later"), { timeout: 30_000, what: "slow delivery to fail" });
+    expect(failed.error).toMatch(/did not answer in time/);
+    await call(`/outbox/${a1.outboxId}/cancel`, { method: "POST" });
   });
 
   it("limits how many messages one person can have waiting", async () => {

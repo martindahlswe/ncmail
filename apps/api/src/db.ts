@@ -583,4 +583,21 @@ const SCHEMA = `
     alter table outbox add column if not exists draft_uidvalidity bigint;
     -- extra connections that watch busy folders for new mail (watched.ts): null = the default, else how many
     alter table accounts add column if not exists watch_extra int;
+
+    -- the outbox tries again by itself (outbox.ts): retry is 'later' or 'offline' while a message that failed waits for its
+    -- next try, failing_since when it began failing; main_sent: the message itself went and only Bcc copies are left; claim
+    -- tells the delivery that holds a row apart from any other
+    alter table outbox add column if not exists retry text;
+    alter table outbox add column if not exists attempts int not null default 0;
+    alter table outbox add column if not exists failing_since timestamptz;
+    alter table outbox add column if not exists main_sent boolean not null default false;
+    alter table outbox add column if not exists claim uuid;
+    -- the folder a sender address keeps its sent mail in ('': your own Sent), for example a shared mailbox's
+    alter table identities add column if not exists sent_folder text not null default '';
+    -- shared mailboxes offered as a sender address and answered (added, or no thanks), by their top folder (sharedSenders.ts)
+    create table if not exists shared_senders_answered (
+      account_id uuid not null references accounts(id) on delete cascade,
+      root text not null,
+      primary key (account_id, root)
+    );
   `;

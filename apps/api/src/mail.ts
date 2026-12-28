@@ -1,12 +1,14 @@
 import { describeImapError, isImapRefusal } from "./imapError.ts";
 import { createHmac, randomBytes } from "node:crypto";
-import net, { type LookupFunction } from "node:net";
+import type { LookupFunction, Socket } from "node:net";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { ImapFlow } from "imapflow";
 import nodemailer from "nodemailer";
+import type SMTPTransport from "nodemailer/lib/smtp-transport/index.js";
 import type { ServerConfig, TestResult } from "@ncmail/shared";
 import { hasCapability } from "imapflow/lib/tools";
-import { guardedLookup, guardHost, pinnedLookup, requireLocalForPlain, requireTls } from "./netguard.ts";
+import { guardedLookup, guardHost, requireLocalForPlain, requireTls } from "./netguard.ts";
+import { smtpSocket } from "./smtp.ts";
 import { noteAlert } from "./alerts.ts";
 import type { ImapConfig } from "./accounts.ts";
 import { SERVICE_VERSION } from "./compat.ts";
@@ -189,25 +191,17 @@ function dropDelay(c: ServerConfig): number {
 
 /**
  * An SMTP transport for a server that passed the address check. Nodemailer resolves names itself and has no lookup hook, so it
- * is given one checked address to connect to, with the host name as the TLS server name (SNI and certificate checks).
+ * is given a connection to the first of the checked addresses that answers; the host name stays the TLS server name (SNI and
+ * certificate checks). Mail you send goes through smtp.ts instead, which says more about what went wrong.
  */
 export async function smtpTransport(c: ServerConfig, what = "outgoing mail server") {
   const addrs = await guardHost(c.host, what, undefined, { kind: "smtp", port: c.port });
   return nodemailer.createTransport({
-    // unencrypted: connected here, so the address it really has can be judged before the password goes over it
-    ...(c.security === "none" ? { getSocket: (_o: unknown, cb: (err: Error | null, opts?: { connection: net.Socket }) => void) => {
-      const sock = net.connect({ host: c.host.replace(/^\[|\]$/g, ""), port: c.port, lookup: pinnedLookup(addrs) });
-      const t = setTimeout(() => sock.destroy(Object.assign(new Error("Connection timeout"), { code: "ETIMEDOUT" })), 10_000);
-      const failed = (e: Error) => { clearTimeout(t); cb(e); };
-      sock.once("error", failed);
-      sock.once("connect", () => {
-        clearTimeout(t); sock.off("error", failed);
-        try { requireLocalForPlain(sock, what, c.host); } catch (e) { sock.destroy(); return cb(e as Error); }
-        cb(null, { connection: sock });
-      });
-    } } : {}),
-    host: addrs?.[0]?.address ?? c.host,
-    ...(addrs && !net.isIP(c.host.replace(/^\[|\]$/g, "")) ? { servername: c.host } : {}),
+    host: c.host.replace(/^\[|\]$/g, ""),
+    // connected here, as for sending (smtp.ts): each address in turn, and judged before a password goes over it unencrypted
+    getSocket: (_: unknown, cb: (e: Error | null, o?: { connection: Socket }) => void) => {
+      smtpSocket(c, addrs, what).then((connection) => cb(null, { connection }), (e) => cb(e));
+    },
     port: c.port,
     secure: c.security === "tls",
     requireTLS: c.security === "starttls",
@@ -216,7 +210,7 @@ export async function smtpTransport(c: ServerConfig, what = "outgoing mail serve
     connectionTimeout: 10_000,
     greetingTimeout: 10_000,
     socketTimeout: 30_000,
-  });
+  } as SMTPTransport.Options);
 }
 
 const msg = (e: unknown) => {

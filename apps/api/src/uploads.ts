@@ -8,6 +8,7 @@ import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from "node:
 import { pipeline, type Readable } from "node:stream";
 import { once } from "node:events";
 import { finished } from "node:stream/promises";
+import { buffer } from "node:stream/consumers";
 import { z } from "zod";
 import { pool } from "./db.ts";
 import { READABLE_SQL } from "./acl.ts";
@@ -81,7 +82,49 @@ export type AttachmentInput = z.infer<typeof attachmentInput>;
 
 const tooBig = () => Object.assign(new Error(`Attachments can be at most ${Math.floor(MAX_MESSAGE_BYTES / 1024 / 1024)} MB per message`), { statusCode: 413 });
 /** "Re: Plans / May?" becomes "Re_ Plans _ May_.eml". */
-export const emlName = (subject: string) => `${(subject || "message").replace(/[\\/:*?"<>|\r\n\t]+/g, "_").trim().slice(0, 80) || "message"}.eml`;
+export const emlName = (subject: string) => `${(subject || "message").replace(/[\\/:*?"<>|\r\n\t]+/g, "_").trim().slice(0, 80).trim() || "message"}.eml`;
+
+const MAX_FILENAME = 255;
+/** A file name as a header carries it: on one line, and at most 255 characters with its extension kept. */
+export function shortFilename(name: string): string {
+  const chars = [...name.replace(/[\p{Cc}\u2028\u2029]/gu, " ")];
+  if (chars.length <= MAX_FILENAME) return chars.join("");
+  const ext = /\.([^. ]{1,16})$/u.exec(chars.join(""))?.[0] ?? "";
+  return chars.slice(0, MAX_FILENAME - [...ext].length).join("") + ext;
+}
+const TOKEN = /^[!#$%&'*+\-.^_`{|}~0-9A-Za-z]+$/;
+/** A Content-Type as given for a file: type/subtype (and a charset) when it is one, else application/octet-stream. */
+export function fileType(type: string | undefined): string {
+  const [main = "", ...params] = (type ?? "").split(";").map((p) => p.trim());
+  const [t, sub, more] = main.toLowerCase().split("/");
+  if (!t || !sub || more !== undefined || !TOKEN.test(t) || !TOKEN.test(sub)) return "application/octet-stream";
+  const charset = params.map((p) => /^charset\s*=\s*"?([^"]*)"?$/i.exec(p)?.[1]).find((v) => v && TOKEN.test(v));
+  return charset ? `${t}/${sub}; charset=${charset}` : `${t}/${sub}`;
+}
+/** The bytes with every line break made CRLF (a lone CR or LF too), nothing else changed. */
+export function withCrlf(b: Buffer): Buffer {
+  return Buffer.from(b.toString("latin1").replace(/\r\n|\r|\n/g, "\r\n"), "latin1");
+}
+/** Whether mail may carry these lines as they are: no NUL, none longer than 998 bytes (RFC 5322 §2.1.1). */
+function fitsMail(b: Buffer): boolean {
+  if (b.includes(0)) return false;
+  for (let at = 0; at < b.length;) {
+    const end = b.indexOf("\r\n", at);
+    if ((end < 0 ? b.length : end) - at > 998) return false;
+    if (end < 0) break;
+    at = end + 2;
+  }
+  return true;
+}
+/**
+ * A whole message as an attachment: message/rfc822, which may not be encoded, so it goes as it is with CRLF line ends. One
+ * that can't go so (a NUL, a line longer than mail allows) is attached as a file instead.
+ */
+export function messagePart(filename: string, raw: Buffer) {
+  const name = shortFilename(filename), content = withCrlf(raw);
+  if (fitsMail(content)) return { filename: name, contentType: "message/rfc822", contentDisposition: "attachment" as const, content };
+  return { filename: /\.eml$/i.test(name) ? name : `${name}.eml`, contentType: "application/octet-stream", contentDisposition: "attachment" as const, content: raw };
+}
 
 /** The raw source of one of `owner`'s messages (another person's message is "no longer available", like a missing upload). */
 async function rawMessageOf(id: string, owner: string, room: number): Promise<{ raw: Buffer; subject: string }> {
@@ -115,26 +158,32 @@ export async function resolveAttachments(list: AttachmentInput[], owner: string,
       const { raw, subject } = await rawMessageOf(a.messageId, owner, MAX_MESSAGE_BYTES - total);
       total += raw.length;
       if (total > MAX_MESSAGE_BYTES) throw tooBig();
-      out.push({ filename: a.filename?.replace(/[\r\n]+/g, " ") || emlName(subject), contentType: "message/rfc822", contentDisposition: "attachment" as const, content: raw });
+      out.push(messagePart(a.filename || emlName(subject), raw));
       continue;
     }
-    out.push(resolveOne(a));
+    out.push(await resolveOne(a));
   }
   if (total > MAX_MESSAGE_BYTES) throw tooBig();
   return out;
 
-  function resolveOne(a: Exclude<AttachmentInput, { messageId: string }>) {
+  async function resolveOne(a: Exclude<AttachmentInput, { messageId: string }>) {
     if ("uploadId" in a) {
       if (seen.has(a.uploadId)) throw Object.assign(new Error("The same attachment was added twice."), { statusCode: 400 });
       seen.add(a.uploadId);
       const u = getUpload(a.uploadId, owner);
       if (!u) throw Object.assign(new Error("An attachment is no longer available. Please add it again."), { statusCode: 400 });
       total += u.size;
-      return { filename: a.filename ?? u.filename, contentType: u.contentType, content: openUpload(u) };
+      return part(a.filename ?? u.filename, u.contentType, () => buffer(openUpload(u)), () => openUpload(u));
     }
     const content = Buffer.from(a.contentBase64, "base64");
     total += content.length;
-    return { filename: a.filename, contentType: a.contentType, content };
+    return part(a.filename, a.contentType, async () => content, () => content);
+  }
+  // (a message saved as a file and attached again is a whole message too)
+  async function part(name: string, type: string | undefined, whole: () => Promise<Buffer>, content: () => Buffer | Readable) {
+    const contentType = fileType(type);
+    if (contentType.startsWith("message/rfc822")) return messagePart(name, await whole());
+    return { filename: shortFilename(name), contentType, content: content() };
   }
 }
 

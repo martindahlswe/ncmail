@@ -9,7 +9,7 @@ import { guardUrl, httpRequest, type PlainResponse } from "./netguard.ts";
 import { resolveIdentity } from "./identities.ts";
 import { sendMail } from "./send.ts";
 import { loadMessage } from "./routes.ts";
-import { mailtoAddress, unsubscribeOffer, type Unsubscribe } from "./listunsub.ts";
+import { mailtoAddress, mailtoSubject, unsubscribeOffer, type Unsubscribe } from "./listunsub.ts";
 
 const httpError = (statusCode: number, message: string) => Object.assign(new Error(message), { statusCode });
 
@@ -53,7 +53,7 @@ export async function unsubscribeRoutes(app: FastifyInstance) {
     }
 
     if (offer.method === "mail") {
-      // one address, and our own fixed words: the header's subject, body and other recipients are not used
+      // one address and the subject the list asks for; the header's body and other recipients are not used
       const to = mailtoAddress(u!.mailto)!;
       const cfg = await loadAccount(m.account_id);
       // from the address the list writes to, when that is one of yours
@@ -62,7 +62,7 @@ export async function unsubscribeRoutes(app: FastifyInstance) {
       const mine = ids.find((i) => rcpts.includes(String(i.email).toLowerCase()));
       const from = await resolveIdentity(cfg.id, mine?.id);
       await sendMail(cfg, { name: from.name, email: from.email }, {
-        to: [to], cc: [], bcc: [], subject: "unsubscribe",
+        to: [to], cc: [], bcc: [], subject: mailtoSubject(u!.mailto),
         text: "unsubscribe", references: [], attachments: [],
       });
       return { done: true, method: offer.method, target: to };
