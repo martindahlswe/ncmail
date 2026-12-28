@@ -16,7 +16,7 @@ const op = z.enum(["contains", "is", "not-contains", "starts-with", "ends-with",
 export const ADDRESS_FIELDS = ["from", "to", "cc", "to-cc"];
 /** A header name as a filter may test it: printable characters but the colon (RFC 5322), at most 100. */
 export const HEADER_NAME = /^[\x21-\x39\x3b-\x7e]{1,100}$/;
-/** The longest value an action may hold (a folder path for "move", an address for "forward"). */
+/** The longest value an action may hold (a folder path for "move" and "copy", an address for "forward"). */
 export const MAX_ACTION_VALUE = 200;
 const condition = z.object({ field, op, value: z.string().max(200).default(""), header: z.string().max(100).optional() }).superRefine((c, ctx) => {
   // "is present" needs no text; every other test does
@@ -29,7 +29,7 @@ export const ruleSchema = z.object({
   enabled: z.boolean().default(true),
   match: z.enum(["all", "any"]).default("all"),
   conditions: z.array(condition).min(1).max(8),
-  actions: z.array(z.object({ type: z.enum(["move", "read", "star", "label", "discard", "forward", "stop"]), value: z.string().max(MAX_ACTION_VALUE).default("") })).min(1).max(8),
+  actions: z.array(z.object({ type: z.enum(["move", "copy", "read", "star", "label", "discard", "forward", "stop"]), value: z.string().max(MAX_ACTION_VALUE).default("") })).min(1).max(8),
 });
 const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 export const configSchema = z.object({
@@ -55,8 +55,6 @@ export function sizeOf(value: string): string {
   const n = Math.max(1, Math.min(Number(m?.[1] ?? 1) || 1, 999_999));
   return `${n}${(m?.[2] || "M").toUpperCase()}`;
 }
-/** Whether the rules need the server's "body" extension (rules that are switched off are not in the script). */
-export const usesBody = (cfg: SieveConfig) => cfg.rules.some((r) => r.enabled && r.conditions.some((c) => c.field === "body" && c.op !== "exists"));
 
 /** One condition as a Sieve test; `need` collects the extensions it requires. */
 function testOf(c: SieveConfig["rules"][number]["conditions"][number], need: Set<string>): string {
@@ -100,12 +98,13 @@ export function buildScript(cfg: SieveConfig, ownAddresses: string[]): string {
     const tests = r.conditions.map((c) => testOf(c, need));
     const flags: string[] = [];
     let folder = "", discard = false, stop = false;
-    const extra: string[] = [];
+    const extra: string[] = [], copies: string[] = [];
     for (const a of r.actions) {
       if (a.type === "read") flags.push("\\Seen");
       else if (a.type === "star") flags.push("\\Flagged");
       else if (a.type === "label" && /^[a-z0-9-]{1,40}$/.test(a.value)) flags.push(`$ncl_${a.value}`);
       else if (a.type === "move" && a.value) folder = a.value;
+      else if (a.type === "copy" && a.value) copies.push(a.value);
       else if (a.type === "discard") discard = true;
       else if (a.type === "forward" && /^[^\s@]+@[^\s@]+$/.test(a.value)) { need.add("copy"); extra.push(`redirect :copy ${q(a.value)};`); }
       else if (a.type === "stop") stop = true;
@@ -117,6 +116,8 @@ export function buildScript(cfg: SieveConfig, ownAddresses: string[]): string {
     else {
       if (folder) { need.add("fileinto"); need.add("mailbox"); acts.push(`fileinto :create${fl} ${q(folder)};`); }
       else if (flags.length) acts.push(`keep${fl};`);
+      if (copies.length) for (const x of ["copy", "fileinto", "mailbox"]) need.add(x);
+      for (const f of copies) acts.push(`fileinto :copy :create${fl} ${q(f)};`); // marked as the message is
       acts.push(...extra);
       if (stop || folder) acts.push("stop;"); // a message that was filed does not go on to later rules
     }
@@ -125,13 +126,47 @@ export function buildScript(cfg: SieveConfig, ownAddresses: string[]): string {
   }
 
   const req = [...need].sort();
-  const embedded = Buffer.from(JSON.stringify(cfg)).toString("base64");
-  return [`# Managed by Mail. Change these rules in the app; edits made here are overwritten.`, `# ncmail:config:${embedded}`, req.length ? `require [${req.map(q).join(", ")}];` : "", ...body].filter((x) => x !== "").join("\r\n") + "\r\n";
+  const embed = (c: unknown) => Buffer.from(JSON.stringify(c)).toString("base64");
+  // Versions before 0.14 don't know "copy" and would take the whole config for unreadable (and offer to start afresh): the
+  // line they read has those actions left out, and a second line has everything.
+  const old = withoutCopies(cfg);
+  return [`# Managed by Mail. Change these rules in the app; edits made here are overwritten.`, `# ncmail:config:${embed(old ?? cfg)}`, old ? `# ncmail:config-full:${embed(cfg)}` : "", req.length ? `require [${req.map(q).join(", ")}];` : "", ...body].filter((x) => x !== "").join("\r\n") + "\r\n";
 }
 
 /** The settings stored in a script we wrote earlier. */
 export function readConfig(script: string | null): SieveConfig | null {
-  const m = script?.match(/^# ncmail:config:([A-Za-z0-9+/=]+)/m);
-  if (!m) return null;
-  try { return configSchema.parse(JSON.parse(Buffer.from(m[1]!, "base64").toString())); } catch { return null; }
+  for (const re of [/^# ncmail:config-full:([A-Za-z0-9+/=]+)/m, /^# ncmail:config:([A-Za-z0-9+/=]+)/m]) {
+    const m = script?.match(re);
+    if (!m) continue;
+    try { return configSchema.parse(JSON.parse(Buffer.from(m[1]!, "base64").toString())); } catch { /* the other line, then */ }
+  }
+  return null;
 }
+
+/** The rules without their "copy" actions, or null when there are none. A rule must keep an action: one that does nothing. */
+function withoutCopies(cfg: SieveConfig) {
+  if (!cfg.rules.some((r) => r.actions.some((a) => a.type === "copy"))) return null;
+  return { ...cfg, rules: cfg.rules.map((r) => {
+    const actions = r.actions.filter((a) => a.type !== "copy");
+    return { ...r, actions: actions.length ? actions : [{ type: "label", value: "" }] };
+  }) };
+}
+
+/**
+ * What the filters can't do on a server that lacks some of the Sieve extensions the script requires, in plain sentences (one
+ * per thing, then what to do); null when the server has them all, or doesn't list its extensions.
+ */
+export function unsupported(script: string, extensions: string[]): string | null {
+  if (!extensions.length) return null;
+  const required = [...(/^require \[(.*)\];/m.exec(script)?.[1] ?? "").matchAll(/"([^"]+)"/g)].map((m) => m[1]!);
+  const said = new Set(required.filter((x) => !extensions.includes(x)).map((x) => ({
+    vacation: "Your mail server doesn't support automatic replies in filters.",
+    date: NO_DATES, relational: NO_DATES, fileinto: NO_FOLDERS, mailbox: NO_FOLDERS,
+    imap4flags: "Your mail server doesn't support filters that mark messages as read, starred or labelled.",
+    copy: "Your mail server doesn't support filters that forward a copy or copy to a folder.",
+    body: "Your mail server's filters can't look at the message text.",
+  } as Record<string, string>)[x] ?? `Your mail server doesn't support the Sieve extension "${x}".`));
+  return said.size ? [...said, "Change those settings and save again."].join(" ") : null;
+}
+const NO_DATES = "Your mail server doesn't support start and end dates for automatic replies.";
+const NO_FOLDERS = "Your mail server doesn't support filters that move messages to folders.";

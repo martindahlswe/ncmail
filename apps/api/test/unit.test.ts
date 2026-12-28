@@ -2343,7 +2343,7 @@ describe("keyboard shortcuts (apps/web/src/shortcuts.ts)", async () => {
 });
 
 describe("filter conditions in the Sieve script (src/sieve/script.ts)", async () => {
-  const { buildScript, configSchema, readConfig, sizeOf, usesBody } = await import("../src/sieve/script.ts");
+  const { buildScript, configSchema, readConfig, sizeOf, unsupported } = await import("../src/sieve/script.ts");
   const rule = (conditions: object[], o: object = {}) => configSchema.parse({ rules: [{ id: "r1", name: "Rule", conditions, actions: [{ type: "read" }], ...o }] });
 
   it("tests any header, the message text, wildcards, presence and sizes both ways", () => {
@@ -2356,7 +2356,6 @@ describe("filter conditions in the Sieve script (src/sieve/script.ts)", async ()
       { field: "size", op: "under", value: "500K" },
       { field: "size", op: "over", value: "2" },
     ]);
-    expect(usesBody(cfg)).toBe(true);
     const s = buildScript(cfg, []);
     expect(s).toContain('require ["body", "imap4flags"];');
     for (const t of ['header :is "X-Spam-Flag" "YES"', 'exists "X-Mailer"', 'header :matches "subject" "[*] ?eport"',
@@ -2372,8 +2371,39 @@ describe("filter conditions in the Sieve script (src/sieve/script.ts)", async ()
     const s = buildScript(rule([{ field: "body", op: "starts-with", value: "Hi *" }, { field: "body", op: "exists" }]), []);
     expect(s).toContain('body :text :matches "Hi \\\\**"');
     expect(s).toContain("true");
-    expect(usesBody(rule([{ field: "body", op: "exists" }]))).toBe(false);
-    expect(usesBody(rule([{ field: "body", op: "contains", value: "x" }], { enabled: false }))).toBe(false);
+    expect(buildScript(rule([{ field: "body", op: "exists" }]), [])).not.toContain('"body"');
+    expect(buildScript(rule([{ field: "body", op: "contains", value: "x" }], { enabled: false }), [])).not.toContain("require");
+  });
+
+  it("copies to folders, marked as the message is, and the message goes on to later rules", () => {
+    const conditions = [{ field: "from", op: "contains", value: "x" }];
+    const s = buildScript(rule(conditions, { actions: [{ type: "copy", value: "Arkiv/Räkningar" }, { type: "read" }, { type: "copy", value: "Two" }] }), []);
+    expect(s).toContain('require ["copy", "fileinto", "imap4flags", "mailbox"];');
+    expect(s).toContain('  keep :flags ["\\\\Seen"];\r\n  fileinto :copy :create :flags ["\\\\Seen"] "Arkiv/Räkningar";\r\n  fileinto :copy :create :flags ["\\\\Seen"] "Two";\r\n}');
+    const moved = buildScript(rule(conditions, { actions: [{ type: "copy", value: "Two" }, { type: "move", value: "One" }] }), []);
+    expect(moved).toContain('  fileinto :create "One";\r\n  fileinto :copy :create "Two";\r\n  stop;');
+  });
+
+  it("stays readable for versions that don't know copies, and reads their scripts", () => {
+    const conditions = [{ field: "from", op: "contains", value: "x" }];
+    const cfg = rule(conditions, { actions: [{ type: "copy", value: "Two" }] });
+    const s = buildScript(cfg, []);
+    expect(readConfig(s)).toEqual(cfg);
+    // the line older versions read: no action they don't know, and still at least one per rule
+    const old = JSON.parse(Buffer.from(/^# ncmail:config:([A-Za-z0-9+/=]+)/m.exec(s)![1]!, "base64").toString());
+    expect(old.rules[0].actions).toEqual([{ type: "label", value: "" }]);
+    expect(configSchema.safeParse(old).success).toBe(true);
+    // without copies there is only that line, as before
+    const plain = rule(conditions);
+    expect(buildScript(plain, [])).not.toContain("config-full");
+    expect(readConfig(buildScript(plain, []))).toEqual(plain);
+  });
+
+  it("says in plain words what the server's filters can't do", () => {
+    const s = buildScript(rule([{ field: "body", op: "contains", value: "x" }], { actions: [{ type: "move", value: "A" }, { type: "forward", value: "a@example.org" }] }), []);
+    expect(unsupported(s, [])).toBeNull(); // (the server doesn't list its extensions)
+    expect(unsupported(s, ["body", "copy", "fileinto", "mailbox"])).toBeNull();
+    expect(unsupported(s, ["vacation"])).toBe("Your mail server's filters can't look at the message text. Your mail server doesn't support filters that forward a copy or copy to a folder. Your mail server doesn't support filters that move messages to folders. Change those settings and save again.");
   });
 
   it("reads sizes in MB by default, or with K, M and G", () => {
@@ -2866,5 +2896,179 @@ describe("answers with names in them (apps/web/src/bidi.ts)", async () => {
     expect(parseAnswer(JSON.stringify(a).replace(/[\u200e-\u2069]/g, (c) => `\\u${c.charCodeAt(0).toString(16)}`))).toEqual(clean);
     expect(isolated("Ann Ärlig")).toBe("Ann Ärlig");
     expect(isolated("דנה")).toBe("\u2068דנה\u2069");
+  });
+});
+
+describe("a message's own style rules (src/messageStyles.ts)", async () => {
+  const { sanitizeEmailHtml } = await import("../src/content.ts");
+  const clean = (html: string) => sanitizeEmailHtml(html).html;
+  const OUTLOOK = `<html><head><style><!--
+@font-face {font-family:"Cambria Math"; panose-1:2 4 5 3 5 4 6 3 2 4;}
+p.MsoNormal, li.MsoNormal, div.MsoNormal {margin:0cm; font-size:11.0pt; font-family:"Calibri",sans-serif;}
+a:link, span.MsoHyperlink {color:#0563C1;}
+@media only screen and (max-width:600px) { p {margin:20px} }
+body {margin:40px}
+--></style><!--[if gte mso 9]><style>p {margin:30px}</style><![endif]--></head><body><div class=WordSection1>
+<p class="MsoNormal">Kind regards<o:p></o:p></p>
+<p class=MsoNormal style="color:red">Pat</p>
+<p>A paragraph of its own</p></div></body></html>`;
+
+  it("take the blank lines out of Outlook mail", () => {
+    const out = clean(OUTLOOK);
+    expect(out).toContain('<p style="margin:0cm;font-size:11.0pt;font-family:&quot;Calibri&quot;,sans-serif">Kind regards</p>');
+    expect(out).toContain('font-family:&quot;Calibri&quot;,sans-serif;color:red">Pat');
+    expect(out).toContain("<p>A paragraph of its own</p>"); // not the rules for small screens, nor those for Outlook alone
+    expect(out).not.toContain("MsoNormal");
+  });
+
+  it("the more specific rule wins, then the later one, then the element's own style", () => {
+    const out = clean('<style>.a{color:blue} p{color:green;margin:1px} p.a{color:red} /* p{color:pink} */</style><p class="b a">x</p><p>y</p><span class="A">z</span><p class="a" style="color:black">w</p>');
+    expect(out).toContain('<p style="margin:1px;color:red">x');
+    expect(out).toContain('<p style="color:green;margin:1px">y');
+    expect(out).toContain('<span style="color:blue">z');
+    expect(out).toMatch(/color:black">w/);
+  });
+
+  it("are cleaned like any inline style", () => {
+    const out = clean('<style>p{position:fixed;top:0;color:expression(alert(1));margin:0} .x{width:\\65xpression(1)} p.b{background:url("https://t.example/x.png")}</style><p class="x">x</p>');
+    expect(out).toBe('<p style="margin:0">x</p>');
+    expect(sanitizeEmailHtml('<style>p{background:url(https://t.example/x.png)}</style><p>x</p>').hasRemoteImages).toBe(true);
+    const local = sanitizeEmailHtml('<style>p{background:url(https://t.example/x.png);margin:0}</style><p>x</p>', { allowRemote: false });
+    expect(local).toEqual({ html: '<p style="margin:0">x</p>', hasRemoteImages: false });
+    // broken CSS doesn't take the element's own style with it
+    expect(clean(`<style>p{color:"red;margin:0}</style><p style="color:blue">x</p>`)).toContain("color:blue");
+    expect(clean('<style>p{margin:0}</style><p title="</p><script>alert(1)</script>">x</p>')).toBe('<p style="margin:0">x</p>');
+  });
+
+  it("have limits, and a hostile block costs no time", () => {
+    const start = Date.now();
+    const many = (n: number) => Array.from({ length: n }, (_, i) => `a${"abcdefghij"[i % 10]}:x${i};`).join("");
+    expect(clean(`<style>p{${many(20_000)}color:red}</style><p>x</p>`)).toBe("<p>x</p>"); // too many declarations
+    expect(clean(`<style>${"p{color:red}".repeat(2001)}</style><p>x</p>`)).toBe("<p>x</p>"); // too many rules
+    const long = `<style>p{color:red;font-family:${"x".repeat(50_000)}}</style>${"<p>x</p>".repeat(500)}`;
+    expect(clean(long)).toBe("<p>x</p>".repeat(500)); // would grow past the limit
+    for (const bad of ["@;".repeat(30_000), "/*".repeat(30_000), "x ".repeat(30_000), "{".repeat(60_000), "@media{".repeat(9000)]) clean(`<style>${bad}</style><p>x</p>`);
+    clean("<style>".repeat(50_000)); clean("<!--".repeat(50_000) + "<style"); clean("<style>a</style>".repeat(40_000));
+    expect(Date.now() - start).toBeLessThan(5000);
+  });
+});
+
+describe("where a password may go without encryption (src/netguard.ts)", async () => {
+  const { passwordMayGoPlain } = await import("../src/netguard.ts");
+  it("only to addresses on this machine or the local network", () => {
+    for (const ip of ["127.0.0.1", "127.8.8.8", "10.1.2.3", "172.16.0.1", "172.31.255.255", "192.168.1.1", "169.254.1.1", "100.64.0.1", "100.127.255.255", "::1", "::ffff:10.0.0.1", "fc00::1", "fd12:3456::1", "fe80::1", "fe80::1%en0"])
+      expect(passwordMayGoPlain(ip), ip).toBe(true);
+    for (const ip of [undefined, "", "8.8.8.8", "172.32.0.1", "172.15.0.1", "192.169.0.1", "100.63.255.255", "100.128.0.1", "11.0.0.1", "0.0.0.0", "2001:db8::1", "::ffff:8.8.8.8", "2002:a00:1::1", "64:ff9b::a00:1", "fec0::1", "::", "mail.example.org"])
+      expect(passwordMayGoPlain(ip), String(ip)).toBe(false);
+  });
+});
+
+describe("finding a domain's mail servers (src/discover.ts)", async () => {
+  const d = await import("../src/discover.ts");
+  type Srv = import("../src/discover.ts").Srv;
+  const config = (imapHost: string, o: { type?: string; login?: string } = {}) => `<?xml version="1.0"?><clientConfig version="1.1"><emailProvider id="x">
+    <incomingServer type="imap"><hostname>${imapHost}</hostname><port>993</port><socketType>${o.type ?? "SSL"}</socketType><username>${o.login ?? "%EMAILADDRESS%"}</username></incomingServer>
+    <outgoingServer type="smtp"><hostname>smtp.example.com</hostname><port>465</port><socketType>${o.type ?? "SSL"}</socketType></outgoingServer></emailProvider></clientConfig>`;
+  const AUTODISCOVER = `<?xml version="1.0" encoding="utf-8"?><Autodiscover xmlns="http://schemas.microsoft.com/exchange/autodiscover/responseschema/2006">
+    <Response><User><DisplayName>Kim Akers</DisplayName></User><Account>
+    <Protocol><Type>POP3</Type><Server>pop.contoso.com</Server><Port>995</Port><SSL>on</SSL></Protocol>
+    <Protocol><Type>IMAP</Type><Server>imap.contoso.com</Server><Port>143</Port><LoginName>kim</LoginName><SSL>on</SSL><Encryption>TLS</Encryption></Protocol>
+    <Protocol><Type>IMAP</Type><Server>imap.contoso.com</Server><Port>993</Port><LoginName>kim</LoginName><SSL>on</SSL></Protocol>
+    <Protocol><Type>SMTP</Type><Server>10.0.0.1</Server><Port>25</Port><SSL>off</SSL></Protocol>
+    <Protocol><Type>SMTP</Type><Server>smtp.contoso.com</Server><Port>587</Port><SSL>on</SSL><Encryption>Auto</Encryption></Protocol>
+    </Account></Response></Autodiscover>`;
+  /** A network with only what is given; `asked` is everything that was sent. */
+  const net = (o: { pages?: Record<string, string>; redirects?: Record<string, string>; srv?: Record<string, Srv[]>; mx?: string; answers?: string[] } = {}) => {
+    const asked: { url: string; body?: string }[] = [];
+    return { asked,
+      fetch: async (url: string, body: string | undefined) => {
+        asked.push({ url, ...(body === undefined ? {} : { body }) });
+        const key = url.split("?")[0]!;
+        return o.redirects?.[key] ? { status: 302, location: o.redirects[key]!, text: "" } : o.pages?.[key] ? { status: 200, location: null, text: o.pages[key]! } : null;
+      },
+      srv: async (name: string) => o.srv?.[name] ?? [],
+      mx: async () => (o.mx ? [{ priority: 20, exchange: "backup.example.net" }, { priority: 10, exchange: o.mx }] : []),
+      answers: async (_: string, s: { host: string; port: number }) => !!o.answers?.includes(`${s.host}:${s.port}`),
+    };
+  };
+  const rec = (name: string, port: number, priority = 0, weight = 0): Srv => ({ name, port, priority, weight });
+
+  it("reads an autoconfig file as they really are, and never offers an unencrypted server", () => {
+    const quirky = config("IMAP.%EMAILDOMAIN%").replace('type="imap"', "type = 'imap' ").replace("<socketType>SSL", "<sockettype> ssl ").replace("</socketType>", "</SocketType>");
+    expect(d.parseAutoconfig(quirky, "example.com")?.imap).toEqual({ host: "imap.%emaildomain%".replace("%emaildomain%", "example.com"), port: 993, security: "tls" });
+    expect(d.parseAutoconfig(config("imap.example.com", { type: "plain" }), "example.com")).toBeNull();
+    // an element whose name only starts the same is another element
+    expect(d.parseAutoconfig(config("a.example.com").replaceAll("incomingServer", "incomingServers"), "example.com")).toBeNull();
+    const login = (l: string) => d.parseAutoconfig(config("a.example.com", { login: l }), "example.com")!.username;
+    for (const [l, want] of [["%EMAILLOCALPART%", "local"], [" %EMAILLOCALPART% ", "local"], ["user", "local"], ["%EMAILADDRESS%", "email"], ["%EMAILLOCALPART%@other.example", "email"], ["user@example.com", "email"]]) expect(login(l!), l).toBe(want);
+    const start = Date.now();
+    d.parseAutoconfig("<incomingServer type=".repeat(10_000), "example.com"); d.parseAutoconfig("<incomingServer".repeat(13_000) + ">", "example.com");
+    expect(Date.now() - start).toBeLessThan(2000);
+  });
+
+  it("reads Microsoft's autodiscover, and asks with the address only", () => {
+    expect(d.parseAutodiscover(AUTODISCOVER, "kim@contoso.com")).toEqual({
+      imap: { host: "imap.contoso.com", port: 993, security: "tls" }, smtp: { host: "smtp.contoso.com", port: 587, security: "starttls" }, username: "local", name: "Kim Akers" });
+    expect(d.parseAutodiscover(AUTODISCOVER.replace("<SSL>on</SSL><Encryption>Auto</Encryption>", "<SSL>off</SSL>"), "kim@contoso.com")).toBeNull();
+    expect(d.autodiscoverRequest("kim&co@contoso.com")).toContain("<EMailAddress>kim&amp;co@contoso.com</EMailAddress>");
+    expect(d.autodiscoverRedirect("https://mail.contoso.com/a")).toBe("https://mail.contoso.com/a");
+    for (const bad of ["http://mail.contoso.com/a", "https://10.0.0.1/a", "https://localhost/a", "https://[::1]/a", "https://u:p@mail.contoso.com/a", "/a", null]) expect(d.autodiscoverRedirect(bad), String(bad)).toBeNull();
+  });
+
+  it("tries SRV records by priority, then by weight", () => {
+    const records = [rec("c.example.com", 1, 20, 100), rec("a.example.com", 1, 10, 0), rec("b.example.com", 1, 10, 3), rec("d.example.com", 1, 10, 1)];
+    const order = (random: (n: number) => number) => d.srvOrder(records, random).map((r) => r.name[0]).join("");
+    expect(order(() => 0)).toBe("abdc"); // a draw of 0 takes the weight-0 one
+    expect(order((n) => n)).toBe("dbac");
+    const first: Record<string, number> = {};
+    for (let i = 0; i < 4000; i++) { const n = d.srvOrder([rec("b", 1, 0, 3), rec("d", 1, 0, 1)])[0]!.name; first[n] = (first[n] ?? 0) + 1; }
+    expect(first.b! / 4000).toBeGreaterThan(0.68); expect(first.b! / 4000).toBeLessThan(0.82);
+    expect(d.pickSrv([rec(".", 0)])).toBe("none");
+    expect(d.pickSrv([rec("", 0, 5), rec("IMAP.example.com.", 993, 9)])).toEqual({ name: "imap.example.com", port: 993 });
+    expect(d.pickSrv([rec("localhost", 993), rec("10.0.0.1", 993)])).toBeNull();
+  });
+
+  it("asks in order: the domain, Thunderbird's list (then the mail provider's entry), DNS, autodiscover, a guess", async () => {
+    const list = "https://autoconfig.thunderbird.net/v1.1/";
+    const srv = { "_imaps._tcp.example.com": [rec("imap.example.com", 993)], "_submissions._tcp.example.com": [rec("smtp.example.com", 465)] };
+    const all = { pages: { "https://example.com/.well-known/autoconfig/mail/config-v1.1.xml": config("own.example.com"), [`${list}example.com`]: config("listed.example.com") }, srv, answers: ["imap.example.com:993", "smtp.example.com:465"] };
+    expect(await d.discover("example.com", "kim@example.com", net(all))).toMatchObject({ source: "autoconfig", from: "example.com", imap: { host: "own.example.com" } });
+    expect(await d.discover("example.com", "kim@example.com", net({ ...all, pages: { [`${list}example.com`]: config("listed.example.com") } }))).toMatchObject({ source: "ispdb", imap: { host: "listed.example.com" } });
+    const hosted = net({ ...all, pages: { [`${list}provider.co.uk`]: config("imap.provider.co.uk") }, mx: "mx1.in.provider.co.uk." });
+    expect(await d.discover("example.com", "kim@example.com", hosted)).toMatchObject({ source: "ispdb", from: expect.stringContaining("provider.co.uk, which takes mail for example.com") });
+    expect(await d.discover("example.com", "kim@example.com", net({ ...all, pages: {} }))).toMatchObject({ source: "srv", from: "DNS records of example.com" });
+    const guess = net({ answers: ["mail.example.com:993", "smtp.example.com:587"] });
+    expect(await d.discover("example.com", "kim@example.com", guess)).toMatchObject({ source: "guess", imap: { host: "mail.example.com", port: 993, security: "tls" }, smtp: { host: "smtp.example.com", port: 587, security: "starttls" } });
+    expect(await d.discover("example.com", "kim@example.com", net())).toBeNull();
+    // the address goes to autodiscover only, over https, and only when a person asks
+    expect(guess.asked.filter((a) => JSON.stringify(a).includes("kim")).map((a) => a.url)).toEqual(["https://example.com/autodiscover/autodiscover.xml", "https://autodiscover.example.com/autodiscover/autodiscover.xml"]);
+    const admin = net(); await d.discover("example.com", undefined, admin);
+    expect(admin.asked.some((a) => a.url.includes("autodiscover"))).toBe(false);
+    process.env.NCMAIL_ISPDB = "0";
+    try { const off = net({ mx: "mx.provider.example" }); await d.discover("example.com", undefined, off); expect(off.asked.some((a) => a.url.includes("thunderbird"))).toBe(false); }
+    finally { delete process.env.NCMAIL_ISPDB; }
+  });
+
+  it("marks servers that only an unprotected answer put outside the domain, and respects a domain without mail", async () => {
+    const srv = { "_imaps._tcp.example.com": [rec("imap.elsewhere.example", 993)], "_submission._tcp.example.com": [rec("smtp.example.com", 587)] };
+    expect(await d.discover("example.com", undefined, net({ srv }))).toMatchObject({ source: "srv-elsewhere", smtp: { security: "starttls" } });
+    const none = { "_imaps._tcp.example.com": [rec(".", 0)], "_imap._tcp.example.com": [rec(".", 0)] };
+    expect(await d.discover("example.com", undefined, net({ srv: none, answers: ["imap.example.com:993", "smtp.example.com:465"] }))).toBeNull();
+    const to = "https://mail.hoster.example/autodiscover/autodiscover.xml", http = "http://autodiscover.contoso.com/autodiscover/autodiscover.xml";
+    const away = net({ redirects: { [http]: to }, pages: { [to]: AUTODISCOVER } });
+    expect(await d.discover("contoso.com", "kim@contoso.com", away)).toMatchObject({ source: "autodiscover-elsewhere", from: "mail.hoster.example" });
+    expect(away.asked.find((a) => a.url === http)).toEqual({ url: http }); // nothing is sent over http
+    expect(await d.discover("contoso.com", "kim@contoso.com", net({ pages: { "https://contoso.com/autodiscover/autodiscover.xml": AUTODISCOVER } }))).toMatchObject({ source: "autodiscover", from: "contoso.com" });
+    expect(await d.discover("contoso.com", "kim@contoso.com", net({ srv: { "_autodiscover._tcp.contoso.com": [rec("mail.contoso.com", 8443)] }, pages: { "https://mail.contoso.com:8443/autodiscover/autodiscover.xml": AUTODISCOVER } }))).toMatchObject({ source: "autodiscover", from: "mail.contoso.com" });
+  });
+});
+
+describe("rights on older mail servers (src/acl.ts)", async () => {
+  const { legacyRights, modernRights } = await import("../src/acl.ts");
+  it("reads and writes the letters of RFC 2086", () => {
+    expect(modernRights("lrswipcda")).toBe("lrswipkxtea");
+    expect(modernRights("lrd")).toBe("lrtex");
+    expect(modernRights("lrkxtecd")).toBe("lrkxtecd"); // a newer server's own summary letters change nothing
+    expect(legacyRights("lrswipkxtea")).toBe("lrswipcda");
   });
 });

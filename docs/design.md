@@ -44,7 +44,7 @@ message, a folder, a flag or a label.
   Events push new mail and changes to open windows.
 - **Sync engine:** folder list, newest-first header backfill (with a configurable window; older mail stays searchable on the server),
   incremental flag and deletion sync (CONDSTORE where available; QRESYNC is detected but not used yet), threading, a pool of warm IMAP connections, and IDLE on each
-  account's inbox.
+  account's inbox and its two busiest other folders.
 - **Background work:** a fair background sync of all accounts, the outbox (undo send and send later), snoozed messages coming back, the
   opt-in body search index, calendar invitations, checks of the administrator's mail servers, and clean-up of sessions and uploads.
 

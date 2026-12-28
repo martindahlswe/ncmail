@@ -50,7 +50,7 @@ export const SEARCH: SearchEntry[] = [
   { at: a("senders"), card: "Sender addresses", words: "identity, from address, display name, signature, reply-to, default" },
   { at: a("senders"), card: "Add another sender address", words: "alias, identity, from address" },
   { at: a("filters"), card: "Out of office", words: "vacation, automatic reply, auto-reply, away, holiday", otherwise: "Filters are not available" },
-  { at: a("filters"), card: "Filter rules", words: "Sieve, sort, move automatically, forward", otherwise: "Filters are not available" },
+  { at: a("filters"), card: "Filter rules", words: "Sieve, sort, move automatically, copy to folder, forward", otherwise: "Filters are not available" },
   { at: a("filters"), card: "Connection to the Sieve service", words: "ManageSieve, server, port, login", otherwise: "Filters are not available" },
   { at: a("labels"), card: "Labels", words: "tags, keywords, colours, colors" },
   { at: a("labels"), card: "Saved searches", words: "search folders" },
@@ -61,6 +61,7 @@ export const SEARCH: SearchEntry[] = [
   { at: a("encryption"), card: "Add a key or certificate", words: "import, PGP, S/MIME, p12, pfx, upload" },
   { at: a("encryption"), card: "Other people's keys", words: "public keys, contacts, encrypt to" },
   { at: a("search"), card: "How much mail to keep in sync", words: "older mail, download, months, years" },
+  { at: a("search"), card: "New mail in other folders", words: "live updates, IDLE, push, watch, extra connections" },
   { at: a("search"), card: "Search inside message text", words: "full-text search, index, body, preview text" },
 ];
 

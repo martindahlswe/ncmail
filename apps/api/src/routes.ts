@@ -21,6 +21,7 @@ import { notePreview, previewsOf } from "./bodyindex.ts";
 import { downloadAttachments, LARGE_MESSAGE_BYTES, lightBody } from "./parts.ts";
 import { resolveIdentity } from "./identities.ts";
 import { deleteDraft } from "./drafts.ts";
+import { deleteUids, inKeptFolder, moveUids, storeFlags } from "./uids.ts";
 import { inspectSecure } from "./secure/protect.ts";
 import { awaitsConfirmation, noteAutocrypt, wksConfirm } from "./secure/encryption.ts";
 import { parseSmime } from "./secure/smime.ts";
@@ -47,11 +48,14 @@ const ORDER = ["\\Inbox","\\Drafts", "\\Sent", "\\Archive", "\\Junk", "\\Trash"]
 /** A message of one of `owner`'s accounts; another user's message is "not found". */
 export async function loadMessage(id: string, owner: string) {
   const { rows } = await pool.query(
-    `select m.*, f.path as folder_path, f.account_id, f.special_use as folder_special
+    `select m.*, f.path as folder_path, f.uidvalidity as folder_uidvalidity, f.account_id, f.special_use as folder_special
      from messages m join folders f on f.id = m.folder_id join accounts a on a.id = f.account_id where m.id = $1 and a.owner = $2 and ${READABLE_SQL}`, [id, owner]);
   if (!rows[0]) throw Object.assign(new Error("Message not found"), { statusCode: 404 });
   return rows[0];
 }
+
+/** The folder of a message from loadMessage, as uids.ts takes it. */
+export const keptFolder = (m: any) => ({ id: String(m.folder_id), path: m.folder_path as string, uidvalidity: m.folder_uidvalidity as string | null });
 
 /** The columns listItem reads (and thread_id, for conversations): list queries select only these, not the whole row. */
 export const LIST_COLS = "m.id, m.uid, m.subject, m.from_name, m.from_addr, m.date, m.flags, m.has_attachments, m.size, m.thread_id, m.unverified, m.can_unsubscribe, m.to_addrs, m.cc_addrs";
@@ -474,16 +478,13 @@ export async function mailRoutes(app: FastifyInstance) {
     if (body.seen !== undefined) (body.seen ? add : remove).push("\\Seen");
     if (body.flagged !== undefined) (body.flagged ? add : remove).push("\\Flagged");
     await withImap(cfg.imap, async (c) => {
-      const lock = await c.getMailboxLock(m.folder_path);
-      try {
-        await withFolderFlags(m.folder_id, async () => { // see withFolderFlags in sync.ts
-          if (add.length) await c.messageFlagsAdd(String(m.uid), add, { uid: true });
-          if (remove.length) await c.messageFlagsRemove(String(m.uid), remove, { uid: true });
-          // only the flags changed here, on the current mirror row (not the copy read before the server answered)
-          for (const f of add) await pool.query("update messages set flags = array_append(array_remove(flags, $2), $2) where id = $1", [m.id, f]);
-          for (const f of remove) await pool.query("update messages set flags = array_remove(flags, $2) where id = $1", [m.id, f]);
-        });
-      } finally { lock.release(); }
+      await inKeptFolder(c, keptFolder(m), [m.uid], () => withFolderFlags(m.folder_id, async () => { // see withFolderFlags in sync.ts
+        if (add.length) await storeFlags(c, String(m.uid), "add", add);
+        if (remove.length) await storeFlags(c, String(m.uid), "remove", remove);
+        // only the flags changed here, on the current mirror row (not the copy read before the server answered)
+        for (const f of add) await pool.query("update messages set flags = array_append(array_remove(flags, $2), $2) where id = $1", [m.id, f]);
+        for (const f of remove) await pool.query("update messages set flags = array_remove(flags, $2) where id = $1", [m.id, f]);
+      }));
     });
     if (body.seen !== undefined && body.seen !== m.flags.includes("\\Seen")) {
       await pool.query("update folders set unseen = greatest(unseen + $2, 0) where id = $1", [m.folder_id, body.seen ? -1 : 1]);
@@ -495,8 +496,7 @@ export async function mailRoutes(app: FastifyInstance) {
   async function moveMessage(m: any, destPath: string) {
     const cfg = await loadAccount(m.account_id);
     await withImap(cfg.imap, async (c) => {
-      const lock = await c.getMailboxLock(m.folder_path);
-      try { await c.messageMove(String(m.uid), destPath, { uid: true }); } finally { lock.release(); }
+      await inKeptFolder(c, keptFolder(m), [m.uid], () => moveUids(c, String(m.uid), destPath)); // refused: the message stays, here too
     });
     await pool.query("delete from messages where id = $1", [m.id]);
     await pool.query("update folders set total = greatest(total - 1, 0), unseen = greatest(unseen - $2, 0) where id = $1",
@@ -524,8 +524,7 @@ export async function mailRoutes(app: FastifyInstance) {
     } else {
       const cfg = await loadAccount(m.account_id);
       await withImap(cfg.imap, async (c) => {
-        const lock = await c.getMailboxLock(m.folder_path);
-        try { await c.messageDelete(String(m.uid), { uid: true }); } finally { lock.release(); }
+        await inKeptFolder(c, keptFolder(m), [m.uid], () => deleteUids(c, String(m.uid)));
       });
       await pool.query("delete from messages where id = $1", [m.id]);
     }

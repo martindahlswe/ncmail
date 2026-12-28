@@ -577,4 +577,10 @@ const SCHEMA = `
     -- that are encrypted keep it inside too (secure/protect.ts)
     alter table messages add column if not exists subject_inner boolean not null default false;
     create index if not exists messages_subject_inner on messages (folder_id) where subject_inner;
+
+    -- the UIDVALIDITY a kept UID belongs to: it counts for nothing once the folder has another (uids.ts)
+    alter table snoozes add column if not exists uidvalidity bigint;
+    alter table outbox add column if not exists draft_uidvalidity bigint;
+    -- extra connections that watch busy folders for new mail (watched.ts): null = the default, else how many
+    alter table accounts add column if not exists watch_extra int;
   `;

@@ -1,7 +1,8 @@
 import type { ImapFlow } from "imapflow";
 import { bgPool as pool, retryOnDeadlock } from "./db.ts"; // background work: not bound by the request statement_timeout
 import { loadAccount } from "./accounts.ts";
-import { isConnectionLost, reconnectDelay, withDeadline, withImap, withImapRetry } from "./mail.ts";
+import { isConnectionLost, personalNamespace, reconnectDelay, withDeadline, withImap, withImapRetry } from "./mail.ts";
+import { mirrorMatches, validityOf } from "./uids.ts";
 import { describeImapError } from "./imapError.ts";
 import { publish } from "./events.ts";
 import { assignThreads } from "./threads.ts";
@@ -17,7 +18,7 @@ import { domainOf, headerValues, isUnverified, newestSeen, seenOf, senderVerdict
 import { learnServerName, TRUST_COLS, trustFrom } from "./authserv.ts";
 import { shownName, shownSubject } from "./shown.ts";
 import { mayHoldInvite } from "./calendar/parts.ts";
-import { QUARANTINE_RIGHTS, QUARANTINE_SQL, droppedOn, isNoPerm, isQuarantined, lacksRead, myRights, namespaceOf, noteDrop, ownPrefix, supportsAcl } from "./acl.ts";
+import { QUARANTINE_RIGHTS, QUARANTINE_SQL, droppedOn, isNoPerm, isQuarantined, lacksRead, myRights, namespaceOf, noteDrop, supportsAcl } from "./acl.ts";
 
 /**
  * IMAP -> Postgres mirror.
@@ -332,19 +333,23 @@ async function syncFolderWith(client: ImapFlow, f: FolderRow) {
   const lock = await client.getMailboxLock(f.path);
   try {
     const mb = client.mailbox as any;
-    const uidValidity = String(mb.uidValidity);
+    const uidValidity = validityOf(mb.uidValidity); // null: this server gives none
+    // Where the mailbox stood when it was opened. client.mailbox keeps changing while this sync runs (imapflow raises uidNext
+    // for any UID it sees, also in unsolicited FETCH responses for mail that arrived after the search below), so it must not
+    // be what this sync records as done: mail between the search and the end of the sync would then never be fetched.
+    let uidNextAtOpen = Number(mb.uidNext);
     // the unread count is counted again at the end only when the mirror changed (it is kept up to date otherwise)
     let changed = false;
-    if (f.uidvalidity && f.uidvalidity !== uidValidity) {
+    const kept = validityOf(f.uidvalidity);
+    // renumbered: the server says so, or (when it gives no UIDVALIDITY) the messages under the known UIDs are other ones
+    if (kept && uidValidity ? kept !== uidValidity : !(await mirrorMatches(client, f.id))) {
       await pool.query("delete from messages where folder_id = $1", [f.id]);
       f.highestmodseq = null; f.window_start = null; f.unsynced_older = 0; f.uidnext = null;
       changed = true;
     }
+    // recorded before the first message is mirrored, so whoever acts on one meanwhile can tell which numbering it has (uids.ts)
+    if (kept !== uidValidity) await pool.query("update folders set uidvalidity = $2 where id = $1", [f.id, uidValidity]);
     const modseqNow: string | null = mb.highestModseq != null ? String(mb.highestModseq) : null;
-    // Where the mailbox stood when it was opened. client.mailbox keeps changing while this sync runs (imapflow raises uidNext
-    // for any UID it sees, also in unsolicited FETCH responses for mail that arrived after the search below), so it must not
-    // be what this sync records as done: mail between the search and the end of the sync would then never be fetched.
-    const uidNextAtOpen = Number(mb.uidNext);
     const count = async () => (await pool.query("select count(*)::int as n from messages where folder_id = $1", [f.id])).rows[0].n as number;
     const had = await count();
     // New mail is everything from the UID the last sync ended at. (Not the highest mirrored UID: older mail that was left on
@@ -352,6 +357,10 @@ async function syncFolderWith(client: ImapFlow, f: FolderRow) {
     const maxUid = f.uidnext ? Number(f.uidnext) - 1
       : Number((await pool.query("select coalesce(max(uid),0)::bigint as maxuid from messages where folder_id = $1", [f.id])).rows[0].maxuid);
     const hadMessages = had > 0;
+    if (!(uidNextAtOpen > 0)) { // a server that doesn't say UIDNEXT: one past the highest UID there is
+      const top = mb.exists > 0 ? Math.max(0, ...((await client.search({ uid: "*" }, { uid: true })) || [])) : 0;
+      uidNextAtOpen = Math.max(top, maxUid) + 1;
+    }
 
     // mail from before the server's name was looked for: once, and before new mail is judged by it
     await learnServerName(client, f).catch((e) => console.warn(`sync: the mail server's name: ${e?.message ?? e}`));
@@ -625,7 +634,7 @@ export async function syncFolderListNow(client: ImapFlow, accountId: string): Pr
   const probe: { id: string; path: string }[] = []; // someone else's folders to check can be opened
   const acl = supportsAcl(client);
   await pool.query("update accounts set supports_acl = $2 where id = $1 and supports_acl is distinct from $2", [accountId, acl]);
-  const { rowCount: prefixChanged } = await pool.query("update accounts set folder_prefix = $2 where id = $1 and folder_prefix <> $2", [accountId, ownPrefix(client)]);
+  const { rowCount: prefixChanged } = await pool.query("update accounts set folder_prefix = $2 where id = $1 and folder_prefix <> $2", [accountId, personalNamespace(client).prefix]);
   const { rows: known } = await pool.query(
     "select path, rights, open_refused_at, unavailable_at, drops, dropped_at from folders where account_id = $1 and namespace <> 'personal'", [accountId]);
   const before = new Map(known.map((r) => [r.path as string, r]));

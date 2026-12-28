@@ -95,6 +95,9 @@ async function snapshot() {
       // the account's encryption choices came in 0.13: an older version has the defaults
       serverNames: await api<any>(`/accounts/${a.id}/authserv`).then((x) => x.ids, () => []), // (none, where an older version has no such setting)
       encryption: await api<any>(`/accounts/${a.id}/encryption`).then((e) => e.settings, () => ({ lookUpKeys: false, keepAutocryptKeys: true, sendAutocrypt: true, autoEncrypt: false })),
+      // folders watched besides the Inbox came in 0.14: an older version has the default (a filter's folders and rules are on the server)
+      watch: await api<any>(`/accounts/${a.id}/watch`).then((w) => w.extra, () => 2),
+      filters: await api<any>(`/accounts/${a.id}/sieve`).then((s) => ({ active: s.oursActive, rules: s.config?.rules })),
     };
   }
   out.templates = (await api<any[]>("/templates")).map((t) => t.name).sort();
@@ -163,6 +166,9 @@ async function main() {
   await api(`/accounts/${acct.id}/keys/import`, { body: { files: [{ name: "friend.asc", contentBase64: Buffer.from(friendKey).toString("base64") }] } });
   await api(`/accounts/${acct.id}/encryption`, { method: "PATCH", body: { lookUpKeys: true, sendAutocrypt: false, autoEncrypt: true } })
     .catch(() => log("(encryption choices are not available in the old version)"));
+  await api(`/accounts/${acct.id}/watch`, { method: "PUT", body: { extra: 1 } }).catch(() => log("(watching more folders is not available in the old version)"));
+  // a filter, kept in the script on the mail server
+  await api(`/accounts/${acct.id}/sieve`, { method: "PUT", body: { rules: [{ id: "r1", name: "Invoices", conditions: [{ field: "subject", op: "contains", value: "Invoice" }], actions: [{ type: "move", value: "Archive" }, { type: "read" }] }] } });
   // mail servers an administrator set up in Nextcloud's admin settings
   await signed("POST", "/api/internal/mail-servers", { uid: "admin", config: { allowCustom: false, servers: [
     { id: "srv-corp", name: "Company mail", domains: ["example.com"], username: "email", imap: { host: "imap.example.com", port: 993, security: "tls" }, smtp: { host: "smtp.example.com", port: 465, security: "tls" } },

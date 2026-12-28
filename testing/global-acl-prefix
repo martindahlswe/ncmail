@@ -1,0 +1,4 @@
+# As global-acl, for the server with "INBOX." folders (dovecot-prefix.conf): u73 manages the public folders.
+Öffentlich user=u73@example.test lrswipkxtea
+Öffentlich.* user=u73@example.test lrswipkxtea
+Öffentlich.* user=u74@example.test lrs
