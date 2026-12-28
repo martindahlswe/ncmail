@@ -6,6 +6,120 @@ All notable changes to NCMail are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-28
+
+**Before you upgrade:**
+- A mail or filter server on the internet with security "None" stops working until SSL/TLS or STARTTLS is chosen for it.
+- When an account's mail server writes another name than its own address in its checks (as Gmail does), senders count as
+  not confirmed until you accept the suggested **Mail server name** under Settings > (account), once.
+- Each login can use up to 9 IMAP connections instead of 7. If your mail server allows fewer, lower `NCMAIL_WATCH_EXTRA`.
+
+### Added
+- **The next message opens** after the open one is deleted, archived, moved, snoozed, muted or reported as spam: the one
+  below it in the list, or the one above when it was the last.
+- **Sent and Drafts show who a message goes to** ("To: …") instead of your own name, also in searches and smart folders.
+- **Contact photos** from your connected address books are shown as sender pictures in the list, the reader and the
+  address suggestions.
+- **Move a folder** by dragging it onto another one, or with **Move folder to** in its right-click menu, with Undo.
+  Filters that file mail into it follow.
+- **Conversations newest first**: choose the order above an open conversation or under Settings > Reading.
+- **"Forwarded to you from …"** on mail another mailbox passed on to you, with the address your reply goes out from.
+- **Invitations list who is invited** and what they answered, show the time in your own time zone, and offer **Apply
+  update** when a change to an event was not confirmed to come from its organizer.
+- The Inbox offers the split inbox once, with **Turn on** and **Not now**.
+- **Revoked OpenPGP keys** are marked as revoked when the revocation is imported, found at the owner's mail provider or
+  comes with their mail. They are no longer used to encrypt or sign, and an older copy does not undo it. Your own revoked
+  key still opens old mail.
+- **The real subject of mail that hides it**: the subject, recipients and date from inside an encrypted or validly signed
+  message are shown, also in the message list once it was opened. Encrypted replies, forwards and drafts keep a hidden
+  subject hidden.
+- **Outbox**: messages that could not be sent are tried again by themselves for a day when the mail server can't be reached or asks to wait (after 1, 2, 5, 10 and 30 minutes, then every half hour). **Outbox** in the sidebar lists what was not sent, what is not sent yet and what is scheduled, with Try again, Send now, Cancel and Discard….
+- **Save sent copies in**: each sender address can keep its sent mail in a folder of its own, such as a shared mailbox's Sent. If that folder can't take the copy, it goes to your own Sent and Mail says so.
+- When you can read a shared mailbox, Settings > Sender addresses offers once to send from its address too. Replies to mail in a shared mailbox start from the address that keeps its sent mail there.
+- Recipients without a key have an open lock in the composer, once encryption is in use.
+- **New mail in other folders shows up at once**: besides the Inbox, up to two folders that got the most mail lately are watched. Settings > the account > Sync and search shows which, and can lower the number. `NCMAIL_WATCH_EXTRA` and `NCMAIL_WATCH_EXTRA_PER_SERVER` limit it for everyone.
+- **Copy to folder** as an action in filters.
+- **Notices from your mail server** (a mailbox that is almost full, maintenance) are shown, each once per account.
+- Finding the mail servers for an address also uses the entry of the provider that takes the domain's mail, Microsoft autodiscover, and mail servers that answer at the usual names. Servers outside the domain, or that nobody published, are shown for you to check.
+- Filters work with Sieve servers that only offer the LOGIN sign-in.
+- **Search settings**: a field above the settings menu finds a setting by its name, its page or another word for it. Enter opens the first one found, scrolls to it and lights it up.
+- **Message someone in Talk** from a person's right-click menu in a message, when they have an account on your Nextcloud. It opens your conversation with them, or starts one.
+- **People's status from Nextcloud**: a dot on the sender's picture shows whether they are online, away, busy or don't want to be disturbed, with their status message. It can be switched off under Settings > Nextcloud.
+- **Mail server name** under Settings > (account): the name your mail server writes when it checks a sender (SPF, DKIM, DMARC). Only results with that name are believed. Mail suggests the name when most of your recent mail shows it, and uses the incoming mail server's name by itself once recent mail confirms it. `NCMAIL_AUTHSERV_ID` still decides for everybody.
+- A note above a message whose sender your mail server could not confirm.
+- Links rewritten by Microsoft Defender Safe Links, Proofpoint, Barracuda, Cisco, Trellix and Google are checked by where they really go, which pointing at them shows. Nothing is looked up on the network.
+
+### Changed
+- **Folders with unread mail** are bold with a quiet number. A closed folder with unread mail in its subfolders has an
+  outlined number that says where it is and opens the way to it. Junk and Trash stay quiet.
+- **The conversation header** takes two lines: the subject, with an **External** tag instead of the mail server's mark in
+  the subject, and the people in it.
+- Folders on servers that keep everything under "INBOX." are shown at the top level, without the prefix, and the inbox is
+  called Inbox everywhere.
+- Wide messages are shrunk to fit the reading pane, down to 60%.
+- The reader's toolbar adapts to the width of the reading pane, not only to the window's.
+- Mail can only be dragged onto folders of its own account.
+- Smart folders name the account on each row only when you have several accounts.
+- The checkbox in rows without pictures is plain, and the list's header stays on one line.
+- The split inbox's tabs have their own texts when empty, and the Screener no longer offers the list's filter and
+  selection.
+- Forwarding an encrypted message, also as an attachment, starts with encryption on, as replying already did.
+- A key that only came with someone's mail no longer makes their signatures count as confirmed. Import the key, or look it
+  up at their mail provider, to confirm it.
+- A key that came with mail and is later found at the owner's mail provider counts as found there.
+- A valid S/MIME signature says that whether the certificate was revoked since was not checked.
+- When the mail server refuses one of the addresses, the message is sent to no one, and Mail names the address and the server's reason. Before, the others got it and nothing said that one did not.
+- Errors when sending say in plain words what happened, and whether the message went to no one, to some, or maybe. If the connection breaks while the server is taking a message, Mail does not try again by itself, so nothing is sent twice.
+- A message that could not be sent from the composer is saved in Drafts at once.
+- A complete address typed in To, Cc or Bcc is added as typed with Enter or Tab. A suggestion is taken only when you choose it.
+- Tooltips in the composer show the shortcuts of your platform.
+- Long pasted texts go in without spell checking, so the composer stays quick.
+- Before filters are saved, what your mail server's filters can't do is said in plain words. Warnings the server gives about saved filters are shown.
+- A refused sign-in says why when the server does: the password expired, the mailbox is unavailable, an app password is needed, or its administrator must be asked.
+- A mail server that is busy or has too many connections, or refuses the sign-in repeatedly, is left alone for 5 to 15 minutes before NCMail tries again by itself.
+- Looking up mail servers never fills in unencrypted ones. Changing the address clears the servers that were found for the previous one and keeps those you entered.
+- Settings has one subject on each page: Notifications, Privacy, Appearance and Keyboard are pages of their own.
+- An account's name, address and mail servers are one form, with one bar to save or discard the changes. The port and security are folded away unless the connection isn't encrypted.
+- The connection to the Sieve service is folded away as an advanced setting, and opens by itself when it isn't the usual one.
+- **Share to Talk** puts your own conversation with the sender first, and starts it if there is none.
+- The settings menu can be made wider or narrower, and remembers its width.
+- Rename and Remove buttons in Settings tell screen readers which item they are for, and short lists take one line for each item.
+- Links that may not go where you expect are numbered and open only from the warning above the message, after a question. A dismissed warning can be shown again.
+- After the upgrade, an account whose mail server name is not known yet shows no sender as confirmed: images from trusted senders wait for a click, updates to invitations are not applied by themselves and one-click unsubscribe is not offered, until the name is confirmed by recent mail or set in Settings.
+- Mail whose sender was not confirmed joins only the conversation it replies to.
+- Mail with extremely nested formatting is shown as plain text.
+- Address books that someone shares with you no longer count as people you know in the split inbox.
+
+### Fixed
+- Closing setup before adding an account left the page loading forever: it now says "No mail account yet" and offers to
+  add one.
+- Switching accounts quickly could show the folders of the account before.
+- Mail forwarded by an Exchange inbox rule was counted as a notification in the split inbox.
+- Right-clicking a message no longer selects a word of its row.
+- Small questions on a phone are centred instead of filling the screen; the shortcut list opens at its top; icon-only
+  menu buttons have names for screen readers; the search tips are no longer stops for the Tab key.
+- A message the server had taken was reported as failed when its copy could not be saved in Sent, or when the account has no Sent folder. It now counts as sent, Mail says why there is no copy, and the draft stays as one.
+- Messages sent later are dated when they go, not when they were written.
+- Recipients whose name repeats their address or has a comma (`"Doe, Jane"`), as in drafts started in Outlook, can be sent to.
+- Sending tries the mail server's other addresses when the first one can't be reached.
+- Long file names keep their extension, attached messages have the line ends mail needs, long conversations no longer make a References header that grows without end, and attachments with an invalid type are sent as plain files.
+- Unsubscribing by mail uses the subject the mailing list asks for.
+- A move, copy, delete, snooze or undo that the mail server refused looked as if it had worked, and the message disappeared from the list. The message now stays, and the reason is shown.
+- When a mail server renumbered a folder (after a restore, for example), an action could reach another message. Nothing is changed then, and the folder is read again.
+- On mail servers without UIDPLUS, deleting or moving a message also removed messages another mail app had only marked as deleted.
+- Folders of mail servers that leave out UIDVALIDITY or UIDNEXT sync correctly.
+- On mail servers with all folders under "INBOX.", Snooze works, and folders shared with you are shown.
+- Shared folders whose top folder has letters outside ASCII in its name are recognised, and sharing works on servers with the older (RFC 2086) rights.
+- Mail written in Outlook no longer has a blank line between all lines: a message's own simple style rules are applied.
+- A setting that couldn't be loaded was left out or looked empty. It now says what went wrong, with a Try again button, and the other settings on the page keep working.
+
+### Security
+- Updated `domutils`, which reads the formatting of mail, to a version without known problems with deeply nested documents.
+- Stricter checks of signed and encrypted mail.
+- Stricter handling of mail server sign-ins: a password goes over an unencrypted connection only to a server on the local network, and the mail password is used only with the account's own mail server.
+  **Accounts whose incoming, outgoing or filter server is on the internet with security "None" stop working until you choose SSL/TLS or STARTTLS** for it under Settings > the account; the error message says so.
+- **Stricter sender checks**, and stricter handling of links, names and formatting in mail.
+
 ## [0.13.1] - 2026-12-21
 
 ### Fixed
@@ -758,7 +872,8 @@ into `custom_apps/`). The app supports Nextcloud 33, 34 and 35. See [docs/deploy
 - Shared folders follow the mail server's own permissions, which servers cache briefly, so a change can take a few
   minutes to show.
 
-[Unreleased]: https://github.com/martindahlswe/ncmail/compare/v0.13.1...HEAD
+[Unreleased]: https://github.com/martindahlswe/ncmail/compare/v0.14.0...HEAD
+[0.14.0]: https://github.com/martindahlswe/ncmail/compare/v0.13.1...v0.14.0
 [0.13.1]: https://github.com/martindahlswe/ncmail/compare/v0.13.0...v0.13.1
 [0.13.0]: https://github.com/martindahlswe/ncmail/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/martindahlswe/ncmail/compare/v0.11.4...v0.12.0
