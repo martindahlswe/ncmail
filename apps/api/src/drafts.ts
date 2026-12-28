@@ -1,4 +1,4 @@
-import { recipientText } from "./recipients.ts";
+import { quoteAddressName, recipientText } from "./recipients.ts";
 import type { FastifyInstance } from "fastify";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
@@ -75,6 +75,7 @@ export async function draftRoutes(app: FastifyInstance) {
     const folder = await draftsFolder(cfg.id);
     const messageId = `<${randomUUID()}@${from.email.split("@")[1] ?? "ncmail.local"}>`;
     const { security, ...mail } = input;
+    for (const k of ["to", "cc", "bcc"] as const) mail[k] = mail[k].map(quoteAddressName); // (kept, though sending will ask about it)
     let raw = await buildRaw(cfg, from, mail, { keepBcc: true, messageId });
     let encrypted = false;
     if (security?.encrypt) {

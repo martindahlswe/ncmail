@@ -10,6 +10,16 @@ import { createRequire } from "node:module";
 const addressparser: (s: string, o?: { flatten?: boolean }) => { name?: string; address?: string; group?: unknown[] }[] =
   createRequire(import.meta.url)("nodemailer/lib/addressparser");
 
+/**
+ * Some programs write an address as the name without quotes: anna@x.test <anna@y.test>. The parser refuses that, as it names two
+ * addresses, though every mail server reads the one in <...>. With the name in quotes it is read that way. Only this exact form:
+ * anything with quotes, comments, encoded words or more than one <...> stays as it is.
+ */
+export function quoteAddressName(s: string): string {
+  const m = /^\s*([^"<>(),;:\\]*@[^"<>(),;:\\]*)<([^\s<>@"(),;:\\]+@[^\s<>@"(),;:\\]+)>\s*$/.exec(s);
+  return m && !m[1]!.includes("=?") ? `"${m[1]!.trim()}" <${m[2]}>` : s;
+}
+
 const EMAIL = /^[^\s@<>",;]+@[^\s@<>",;]+\.[^\s@<>",;]+$/;
 
 export interface Recipient { name: string; address: string }
@@ -24,7 +34,7 @@ function plainName(s: string): string {
 /** The one address in `s`, or null when it holds none, several, a group, or a display name with angle brackets. */
 export function parseRecipient(s: string): Recipient | null {
   if (/[\r\n]/.test(s)) return null;
-  const list = addressparser(s);
+  const list = addressparser(quoteAddressName(s));
   if (list.length !== 1 || list[0]!.group) return null;
   const address = (list[0]!.address ?? "").trim();
   let name = plainName(list[0]!.name ?? "");
@@ -46,6 +56,13 @@ export function recipientText(r: Recipient): string {
   const text = formatRecipient({ name, address });
   const ok = parseRecipient(text);
   return ok ? formatRecipient(ok) : address;
+}
+
+/** The address in a header value of the form quoteAddressName is for, null for any other value (the parser reads those itself). */
+export function addressNamedMailbox(v: string): Recipient | null {
+  const quoted = quoteAddressName(v);
+  const a = quoted === v ? undefined : addressparser(quoted)[0];
+  return a?.address ? { name: a.name ?? "", address: a.address } : null;
 }
 
 /** One recipient as header text that every parser reads the same way. */
