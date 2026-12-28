@@ -6,6 +6,12 @@ All notable changes to NCMail are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.14.1] - 2026-12-28
+
+### Security
+- Updated `imapflow` and `mailparser`, which talk to mail servers and read mail, to versions without known ways for a mail server or a crafted message to stall the mail service.
+- Updated `nodemailer` to 11: a mail server can no longer stall the mail service while signing in to send, and an address that could be read in two ways is refused instead of guessed at.
+
 ## [0.14.0] - 2026-12-28
 
 **Before you upgrade:**
@@ -872,7 +878,8 @@ into `custom_apps/`). The app supports Nextcloud 33, 34 and 35. See [docs/deploy
 - Shared folders follow the mail server's own permissions, which servers cache briefly, so a change can take a few
   minutes to show.
 
-[Unreleased]: https://github.com/martindahlswe/ncmail/compare/v0.14.0...HEAD
+[Unreleased]: https://github.com/martindahlswe/ncmail/compare/v0.14.1...HEAD
+[0.14.1]: https://github.com/martindahlswe/ncmail/compare/v0.14.0...v0.14.1
 [0.14.0]: https://github.com/martindahlswe/ncmail/compare/v0.13.1...v0.14.0
 [0.13.1]: https://github.com/martindahlswe/ncmail/compare/v0.13.0...v0.13.1
 [0.13.0]: https://github.com/martindahlswe/ncmail/compare/v0.12.0...v0.13.0
