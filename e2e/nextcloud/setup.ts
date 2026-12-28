@@ -30,6 +30,7 @@ export default async function setup(_: FullConfig) {
     await sleep(1000);
   }
   console.log(`[nextcloud] installed: ${JSON.parse(occ("status", "--output=json")).versionstring}`);
+  docker("exec", CONTAINER, "chown", "www-data", "/var/www/html/custom_apps"); // (made by the mount, as root) so a test can install an app
   occ("config:system:set", "allow_local_remote_servers", "--type=boolean", "--value=true");
   for (const app of ["firstrunwizard", "nextcloud_announcements", "recommendations", "dashboard"]) { try { occ("app:disable", app); } catch { /* not installed */ } }
   try { occ("app:enable", "ncmail"); }

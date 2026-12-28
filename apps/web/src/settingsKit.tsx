@@ -1,5 +1,6 @@
 import { cloneElement, isValidElement, useCallback, useEffect, useId, useRef, useState } from "react";
-import { useDialog, useDismissToast, useToast } from "./ui.tsx";
+import { Icon } from "./icons.tsx";
+import { Skeleton, useDialog, useDismissToast, useToast } from "./ui.tsx";
 import { usePref } from "./prefs.ts";
 import type { Prefs } from "./prefs.ts";
 
@@ -9,6 +10,8 @@ import type { Prefs } from "./prefs.ts";
  *  - Forms with several fields keep their edits until Save in a SaveBar ("You have unsaved changes", Discard, Save), and
  *    say so with useUnsaved, so leaving Settings or the page asks first (confirmDiscard).
  *  - A single control (a checkbox, a select, a colour) saves at once, with one quiet "Saved" (useSaved).
+ *  - A card that asks the server shows a placeholder, or what went wrong and Try again (useLoad).
+ *  - Settings few people need are folded away (Fold, FoldCard), and open by themselves when they aren't the usual ones.
  *  - useRun: errors become a note in the card, success a toast; nothing is swallowed.
  */
 
@@ -31,6 +34,62 @@ export function Field({ label, hint, optional, group, className, children }: {
   return <label className={cls}><span className="field-label">{name}</span>{children}{tail}</label>;
 }
 
+/**
+ * What a card that asks the server shows until it has an answer: a placeholder while it loads, or what went wrong and Try
+ * again. `load` asks (and keeps the answer itself); `view(label)` is the placeholder or the error, null once loaded. The
+ * rest of the page stays usable meanwhile.
+ */
+export function useLoad(load: () => Promise<unknown>, deps: React.DependencyList) {
+  const [state, setState] = useState<{ loading: boolean; error: string }>({ loading: true, error: "" });
+  const turn = useRef(0); // only the latest attempt counts
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const retry = useCallback(() => {
+    const mine = ++turn.current;
+    const done = (error: string) => { if (mine === turn.current) setState({ loading: false, error }); };
+    setState({ loading: true, error: "" });
+    load().then(() => done(""), (e: any) => done(e?.message || String(e)));
+  }, deps);
+  useEffect(() => { retry(); return () => { turn.current++; }; }, [retry]);
+  const view = (label: string) => state.error ? (
+    <div className="note error" role="alert">
+      Couldn't load this: {state.error}{" "}
+      <button type="button" className="btn sm" onClick={retry}>Try again</button>
+    </div>
+  ) : state.loading ? <Skeleton label={label} lines={2} /> : null;
+  return { ...state, retry, view };
+}
+
+/** A fold that opens by itself when `open` says so (its settings aren't the usual ones), and otherwise stays as the person left it. */
+function useFold(open: boolean) {
+  const [on, setOn] = useState(open);
+  useEffect(() => { if (open) setOn(true); }, [open]);
+  return { open: on, onToggle: (e: React.SyntheticEvent<HTMLDetailsElement>) => { if (e.target === e.currentTarget) setOn(e.currentTarget.open); } };
+}
+
+/** Settings folded away inside a card, with what they are set to beside the title. */
+export function Fold({ title, summary, open = false, children }: { title: string; summary: string; open?: boolean; children: React.ReactNode }) {
+  return (
+    <details className="manual" {...useFold(open)}>
+      <summary><Icon name="chevronRight" size={14} /><span className="nowrap">{title}</span><span className="summary-aside hint">{summary}</span></summary>
+      {children}
+    </details>
+  );
+}
+
+/** A card for settings few people need (Advanced): its title and one line on what it is, its settings folded away. */
+export function FoldCard({ title, about, open = false, children }: { title: string; about: string; open?: boolean; children: React.ReactNode }) {
+  return (
+    <details className="card fold-card" {...useFold(open)}>
+      <summary>
+        <Icon name="chevronRight" size={14} />
+        <span className="fold-card-head"><span className="fold-card-title">{title}</span><span className="hint">{about}</span></span>
+        <span className="chip">Advanced</span>
+      </summary>
+      <div className="fold-card-body">{children}</div>
+    </details>
+  );
+}
+
 /** The connection security choices, in one order and wording wherever a server is entered. */
 export const SECURITY_OPTIONS: ["tls" | "starttls" | "none", string][] = [["tls", "SSL/TLS"], ["starttls", "STARTTLS"], ["none", "None (not recommended)"]];
 
@@ -38,7 +97,7 @@ export const SECURITY_OPTIONS: ["tls" | "starttls" | "none", string][] = [["tls"
 interface Unsaved { what: string; message: string }
 const unsaved = new Map<object, Unsaved>();
 
-/** A form says it has unsaved edits: `what` names them in the question ("“Invoices”", "the account details"). */
+/** A form says it has unsaved edits: `what` names them in the question ("“Invoices”", "the account settings"). */
 export function useUnsaved(dirty: boolean, what: string, message = "You changed it but haven't saved it.") {
   const key = useRef({}).current;
   useEffect(() => {

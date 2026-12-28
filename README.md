@@ -105,7 +105,7 @@ Nothing needs to be changed in Nextcloud's own configuration. The details for th
 ## Keyboard shortcuts
 
 Press `?` in the app for the full list, and `⌘K` / `Ctrl+K` for the command palette. Every shortcut can be changed in
-Settings > Appearance and keyboard.
+Settings > Keyboard.
 
 | Shortcut | Action |
 | --- | --- |

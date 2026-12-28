@@ -16,46 +16,34 @@ import { DavSettings } from "./DavSettings.tsx";
 import { LabelSettings } from "./LabelSettings.tsx";
 import { FilterSettings } from "./FilterSettings.tsx";
 import type { FilterDraft } from "./filterDraft.ts";
-import { useNc } from "./nc.ts";
+import { askMe, useNc } from "./nc.ts";
 import { usePref } from "./prefs.ts";
 import { THEMES, type ThemeOption } from "./themes.ts";
-import { setReadReceipts, stopImagesFrom, useReaderPrefs } from "./readerPrefs.ts";
+import { loadImageSenders, loadReadReceipts, setReadReceipts, stopImagesFrom, useReaderPrefs } from "./readerPrefs.ts";
 import { EmptyState, useDialog } from "./ui.tsx";
-import { Field, confirmDiscard, useRun, useSavedPref } from "./settingsKit.tsx";
+import { Field, confirmDiscard, useLoad, useRun, useSavedPref } from "./settingsKit.tsx";
+import { PREFS, TABS, samePage, tabOf, type AccountTab, type PrefPage } from "./settingsPages.ts";
+import { placeLabel, searchSettings, type SearchEntry } from "./settingsSearch.ts";
+import { Resizer } from "./Resizer.tsx";
+import { Keys } from "./Help.tsx";
+import { useKeyMap } from "./commands.ts";
 import { LIST_LAYOUTS, LayoutIcon, READING_PANES } from "./listLayout.tsx";
-import { addVips, removeVips, useVips } from "./vips.tsx";
-import { DECISION_LABELS, listDecisions, undecide, useSplitInbox, type DecisionRow } from "./screener.ts";
+import { addVips, reloadVips, removeVips, useVips } from "./vips.tsx";
+import { DECISION_LABELS, listDecisions, loadScreener, undecide, useSplitInbox, type DecisionRow } from "./screener.ts";
 import { fmtShortDate } from "./format.ts";
 import { DEFAULT_COLS, SHOW_FIELDS, parseCols, parseShow, stringifyCols } from "./listColumns.ts";
 
-export type AccountTab = "account" | "senders" | "filters" | "labels" | "encryption" | "search";
-type PrefPage = "reading" | "writing" | "privacy" | "look";
+export type { AccountTab };
 /** `draft`: on the filters tab, a rule to add (made from a message: MakeFilter.tsx). */
 export type SettingsPage = { kind: PrefPage } | { kind: "nextcloud" } | { kind: "dav" } | { kind: "add" } | { kind: "account"; id: string; tab: AccountTab; draft?: FilterDraft };
-
-const PREFS: { id: PrefPage; label: string; blurb: string }[] = [
-  { id: "reading", label: "Reading", blurb: "How messages are listed, the split inbox, and what happens when a sender asks for a read receipt." },
-  { id: "writing", label: "Writing", blurb: "Sending, read receipts you ask for, rich or plain text, templates and signatures." },
-  { id: "privacy", label: "Notifications and privacy", blurb: "New-mail notifications and quiet hours, your VIPs, what this browser keeps, and whose images load by themselves." },
-  { id: "look", label: "Appearance and keyboard", blurb: "Theme, message list, dates and times, and keyboard shortcuts." },
-];
-
-const TABS: { id: AccountTab; label: string; blurb: string }[] = [
-  { id: "account", label: "Account and servers", blurb: "How this account is labelled, its main address, and where mail is read from and sent through." },
-  { id: "senders", label: "Sender addresses", blurb: "The names and addresses you send from, and their signatures." },
-  { id: "filters", label: "Filters and vacation", blurb: "Rules that sort incoming mail, and an automatic out-of-office reply. They run on your mail server." },
-  { id: "labels", label: "Labels and saved searches", blurb: "Tags for your messages, and searches you want to keep." },
-  { id: "encryption", label: "Encryption", blurb: "PGP keys and S/MIME certificates for signing and encrypting mail." },
-  { id: "search", label: "Sync and search", blurb: "How much mail is kept in sync, and searching inside message text." },
-];
 
 /** Templates: made from the composer ("Save this message as a template"), renamed or removed here. */
 function Templates() {
   const dialog = useDialog();
   const [list, setList] = useState<{ id: string; name: string; subject: string }[] | null>(null);
-  const { run, busy, note, setErr } = useRun();
-  const load = () => api<{ id: string; name: string; subject: string }[]>("/templates").then(setList).catch((e) => setErr(e.message));
-  useEffect(() => { load(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const { run, busy, note } = useRun();
+  const load = () => api<{ id: string; name: string; subject: string }[]>("/templates").then(setList);
+  const loaded = useLoad(load, []);
   const rename = async (t: { id: string; name: string }) => {
     const name = await dialog.prompt({ title: "Rename template", label: "Name", initial: t.name, confirmLabel: "Rename" });
     if (name && name !== t.name) await run(async () => { await api(`/templates/${t.id}`, { method: "PATCH", body: JSON.stringify({ name }) }); await load(); }, "Template renamed");
@@ -68,16 +56,17 @@ function Templates() {
     <section className="card">
       <h3>Templates</h3>
       <p className="hint">Messages you send often. Insert one with <b>Templates</b> in the composer, where you can also save the message you are writing as a new one.</p>
+      {!list && loaded.view("Loading templates…")}
       {list && list.length === 0 && <EmptyState small icon="file" title="No templates yet" text="Write a message, then save it as a template from the composer." />}
       {list && list.length > 0 && (
         <div className="list">
           {list.map((t) => (
             <div key={t.id} className="list-row">
-              <div className="list-row-main">
+              <div className="list-row-main compact">
                 <div className="list-row-title"><b>{t.name}</b>{t.subject && <span className="hint"> {t.subject}</span>}</div>
                 <div className="row list-row-actions">
-                  <button className="btn sm" disabled={busy} onClick={() => rename(t)}>Rename…</button>
-                  <button className="btn sm danger" disabled={busy} onClick={() => remove(t)}>Remove…</button>
+                  <button className="btn sm" disabled={busy} aria-label={`Rename ${t.name}…`} onClick={() => rename(t)}>Rename…</button>
+                  <button className="btn sm danger" disabled={busy} aria-label={`Remove ${t.name}…`} onClick={() => remove(t)}>Remove…</button>
                 </div>
               </div>
             </div>
@@ -93,7 +82,8 @@ function Templates() {
 function ReadReceipts() {
   const { readReceipts } = useReaderPrefs();
   const { run, note } = useRun();
-  if (!readReceipts) return null;
+  const loaded = useLoad(loadReadReceipts, []);
+  if (!readReceipts) return <Field group label="Read receipts">{loaded.view("Loading the read receipts setting…")}</Field>;
   return (
     <>
       <Field label="Read receipts" hint="Some senders ask to be told when you have read their message. Mail never tells them without asking you first.">
@@ -111,7 +101,8 @@ function ReadReceipts() {
 function ImageSenders() {
   const { imageSenders } = useReaderPrefs();
   const { run, busy, note } = useRun();
-  if (!imageSenders) return null;
+  const loaded = useLoad(loadImageSenders, []);
+  if (!imageSenders) return <Field group label="Images that load automatically">{loaded.view("Loading senders…")}</Field>;
   return (
     <Field group label="Images that load automatically" hint="Never in Junk, and never for a message that failed the sender checks.">
       {imageSenders.length === 0
@@ -120,10 +111,10 @@ function ImageSenders() {
           <div className="list">
             {imageSenders.map((s) => (
               <div key={s} className="list-row">
-                <div className="list-row-main">
+                <div className="list-row-main compact">
                   <div className="list-row-title">{s.startsWith("@") ? <>Everyone at <b>{s.slice(1)}</b></> : <b>{s}</b>}</div>
                   <div className="row list-row-actions">
-                    <button className="btn sm" disabled={busy} onClick={() => run(() => stopImagesFrom(s), "Saved")}>Remove</button>
+                    <button className="btn sm" disabled={busy} aria-label={`Remove ${s.replace(/^@/, "")}`} onClick={() => run(() => stopImagesFrom(s), "Saved")}>Remove</button>
                   </div>
                 </div>
               </div>
@@ -142,6 +133,7 @@ function ImageSenders() {
 function Vips() {
   const vips = useVips();
   const { run, busy, note } = useRun();
+  const loaded = useLoad(async () => { if (!vips) await reloadVips(); }, []);
   const [address, setAddress] = useState("");
   const add = async () => {
     const a = address.trim();
@@ -156,11 +148,12 @@ function Vips() {
         <input type="email" aria-label="Email address of a VIP" placeholder="name@example.com" value={address} onChange={(e) => setAddress(e.target.value)} />
         <button className="btn" type="submit" disabled={busy || !address.trim()}>Add</button>
       </form>
+      {!vips && loaded.view("Loading VIPs…")}
       {vips && vips.vips.length > 0 && (
         <div className="list">
           {vips.vips.map((v) => (
             <div key={v.address} className="list-row">
-              <div className="list-row-main">
+              <div className="list-row-main compact">
                 <div className="list-row-title">{v.name ? <><b>{v.name}</b> <span className="hint">{v.address}</span></> : <b>{v.address}</b>}</div>
                 <div className="row list-row-actions">
                   <button className="btn sm" disabled={busy} aria-label={`Remove ${v.name || v.address} from VIPs`} onClick={() => run(() => removeVips([v.address]), "Saved")}>Remove</button>
@@ -181,11 +174,13 @@ function Vips() {
  */
 function SplitInboxSetting() {
   const [split, setSplit] = useSplitInbox();
+  const loaded = useLoad(loadScreener, []); // (the switch stays away until it is known: off could be wrong)
   const { run, busy, note } = useRun();
   const [decisions, setDecisions] = useState<DecisionRow[] | null>(null);
   const [want, setWant] = useState<boolean | null>(null); // (shown at once, while the server saves it)
-  const reload = () => listDecisions().then(setDecisions).catch(() => setDecisions([]));
-  useEffect(() => { if (split) reload(); else setDecisions(null); }, [split]);
+  const reload = () => listDecisions().then(setDecisions);
+  const listed = useLoad(async () => { setDecisions(null); if (split) await reload(); }, [split]);
+  if (loaded.error || loaded.loading) return <Field group label="Split inbox">{loaded.view("Loading the split inbox setting…")}</Field>;
   return (
     <>
       <label className="check-row">
@@ -193,12 +188,13 @@ function SplitInboxSetting() {
         <span><b>Split inbox: Important, Newsletters, Notifications, Screener</b>
           <span className="field-hint">The Inbox shows tabs by the kind of mail. People writing to you for the first time wait in the Screener until you let them in.</span></span>
       </label>
+      {split && listed.error && <Field group label="Screener decisions">{listed.view("")}</Field>}
       {split && decisions && decisions.length > 0 && (
         <Field group label="Screener decisions" hint="Forget a decision and the sender waits in the Screener again. Mail already moved to Junk stays there.">
           <div className="list">
             {decisions.map((d) => (
               <div key={d.address} className="list-row">
-                <div className="list-row-main">
+                <div className="list-row-main compact">
                   <div className="list-row-title"><b>{d.address}</b> <span className="hint">{DECISION_LABELS[d.decision]} · {fmtShortDate(new Date(d.decidedAt))}</span></div>
                   <div className="row list-row-actions">
                     <button className="btn sm" disabled={busy} aria-label={`Forget the decision about ${d.address}`} onClick={() => run(async () => { await undecide(d.address); await reload(); }, "Saved")}>Forget</button>
@@ -299,12 +295,10 @@ function Writing({ accounts, onPage }: { accounts: AccountSummary[]; onPage: (p:
   );
 }
 
-function Privacy({ accounts }: { accounts: AccountSummary[] }) {
+function Privacy() {
   const [remember, setRemember] = useSavedPref("persist");
   return (
     <div className="stack">
-      <Notifications accounts={accounts} />
-      <Vips />
       <section className="card">
         <h3>Privacy</h3>
         <label className="check-row">
@@ -326,7 +320,7 @@ function DateStyleField() {
   const sample = new Date(2026, 11, 7, 14, 30);
   const example = (v: "auto" | "24h" | "12h") => new Intl.DateTimeFormat(v === "24h" ? "en-GB" : v === "12h" ? "en-US" : [], { day: "numeric", month: "long", year: "numeric", hour: "numeric", minute: "2-digit", ...(v === "24h" ? { hourCycle: "h23" as const } : v === "12h" ? { hourCycle: "h12" as const } : {}) }).format(sample);
   return (
-    <Field label="Dates and times" hint="Used everywhere: the message list, the reader and the composer.">
+    <Field label="Show them" hint="Used everywhere: the message list, the reader and the composer.">
       <select className="w-auto" value={style} onChange={(e) => setStyle(e.target.value as typeof style)}>
         <option value="auto">As this browser shows them ({example("auto")})</option>
         <option value="24h">24-hour clock, day first ({example("24h")})</option>
@@ -411,11 +405,23 @@ function Look() {
             ? <>Automatic: accent colour, logo and dark mode follow your Nextcloud instance{theme.name ? <> (<b>{theme.name}</b>)</> : null}.</>
             : <>Automatic: a built-in blue accent, light or dark as your system is set.</>}
         </p>
+      </section>
+      <section className="card">
+        <h3>Dates and times</h3>
         <DateStyleField />
       </section>
       <MessageListSettings />
+    </div>
+  );
+}
+
+function Keyboard() {
+  const keys = useKeyMap();
+  return (
+    <div className="stack">
       <section className="card">
         <h3>Keyboard shortcuts</h3>
+        {(keys.palette?.length ?? 0) > 0 && <p className="hint"><Keys list={keys.palette!.slice(0, 1)} /> opens the command palette: type what you want to do, a folder, a label or a person.</p>}
         <p className="hint">Change replaces a command's shortcuts with the keys you press next; Add gives it one more. A shortcut can be two keys pressed one after the other, like <kbd>g</kbd> then <kbd>i</kbd>.</p>
         <ShortcutSettings />
       </section>
@@ -444,8 +450,6 @@ function RemoveAccount({ account, onRemoved }: { account: AccountSummary; onRemo
   );
 }
 
-const samePage = (a: SettingsPage, b: SettingsPage) => JSON.stringify(a) === JSON.stringify(b);
-
 export function Settings({ accounts, page, onPage: setPage, onChanged, onAdded, onRemoved }: {
   accounts: AccountSummary[]; page: SettingsPage; onPage: (p: SettingsPage) => void;
   onChanged: () => void; onAdded: (a: AccountSummary) => void; onRemoved: () => void;
@@ -453,7 +457,28 @@ export function Settings({ accounts, page, onPage: setPage, onChanged, onAdded, 
   const ncState = useNc();
   const dialog = useDialog();
   // another page: unsaved edits on this one are asked about first
-  const onPage = async (p: SettingsPage) => { if (!samePage(p, page) && (await confirmDiscard(dialog))) setPage(p); };
+  const onPage = async (p: SettingsPage) => {
+    if (samePage(p, page)) return true;
+    if (!(await confirmDiscard(dialog))) return false;
+    setPage(p);
+    return true;
+  };
+  // searching: the cards found stand in for the menu; choosing one opens its page and points at it
+  const [query, setQuery] = useState("");
+  const [mark, setMark] = useState<Mark | null>(null);
+  const [signedIn, setSignedIn] = useState(true);
+  useEffect(() => { askMe().then((m) => setSignedIn(m.authRequired)).catch(() => {}); }, []);
+  const found = query.trim() ? searchSettings(query, { accounts: accounts.length > 0, nextcloud: ncState.available, signedIn }) : null;
+  // an account's cards: those of the account whose page is open, else of the first
+  const searched = (page.kind === "account" && accounts.find((a) => a.id === page.id)) || accounts[0];
+  const goTo = async (e: SearchEntry) => {
+    if (await onPage(e.at.kind === "account" ? { kind: "account", id: searched!.id, tab: e.at.tab } : { kind: e.at.kind })) setMark({ card: e.card, otherwise: e.otherwise });
+  };
+  const panelRef = useRef<HTMLElement>(null);
+  useFoundCard(panelRef, mark);
+  // on a phone the menu is a strip: the page shown stays in sight
+  const menuRef = useRef<HTMLDivElement>(null);
+  useEffect(() => { menuRef.current?.querySelector(".active")?.scrollIntoView({ block: "nearest", inline: "nearest" }); }, [page, !found]);
   const account = page.kind === "account" ? accounts.find((a) => a.id === page.id) : undefined;
   const nav = (active: boolean, onClick: () => void, label: React.ReactNode, sub?: string, open = false) => (
     <button className={`snav-item${active ? " active" : ""}${open ? " open" : ""}`} aria-current={active ? "page" : undefined} onClick={onClick}>
@@ -472,7 +497,9 @@ export function Settings({ accounts, page, onPage: setPage, onChanged, onAdded, 
   let title = "", blurb = "", panel: React.ReactNode = null;
   if (pref) {
     title = pref.label; blurb = pref.blurb;
-    panel = pref.id === "reading" ? <Reading /> : pref.id === "writing" ? <Writing accounts={accounts} onPage={onPage} /> : pref.id === "privacy" ? <Privacy accounts={accounts} /> : <Look />;
+    panel = pref.id === "reading" ? <Reading /> : pref.id === "writing" ? <Writing accounts={accounts} onPage={onPage} />
+      : pref.id === "notifications" ? <div className="stack"><Notifications accounts={accounts} /><Vips /></div> : pref.id === "privacy" ? <Privacy />
+      : pref.id === "keyboard" ? <Keyboard /> : <Look />;
   }
   if (page.kind === "nextcloud") { title = "Nextcloud"; blurb = "Your connection to Nextcloud, and what Mail uses it for."; panel = <NextcloudSettings onCalendars={() => onPage({ kind: "dav" })} />; }
   if (page.kind === "dav") { title = "Calendars and contacts"; blurb = "Calendars for invitations, and address books for recipient suggestions: your Nextcloud's, or any CalDAV and CardDAV server's."; panel = <DavSettings accounts={accounts} />; }
@@ -480,12 +507,12 @@ export function Settings({ accounts, page, onPage: setPage, onChanged, onAdded, 
     title = "Add an account"; blurb = "Connect a mail account with its address and password: the servers are found for you. Passwords are stored encrypted.";
     panel = <AccountForm mode="add" onDone={onAdded} onCancel={accounts.length ? () => onPage({ kind: "reading" }) : undefined} />;
   } else if (page.kind === "account" && account) {
-    const tab = TABS.find((t) => t.id === page.tab) ?? TABS[0]!;
+    const tab = tabOf(page.tab);
     title = `${account.name} · ${tab.label}`; blurb = tab.blurb;
     panel = tab.id === "account" ? (
       <div className="stack">
-        <AccountForm key={`d-${account.id}`} mode="details" account={account} onDone={() => onChanged()} />
-        <AccountForm key={`s-${account.id}`} mode="servers" account={account} onDone={() => onChanged()} />
+        {/* one form for the name, the address and the servers: one bar to save or discard them */}
+        <AccountForm key={account.id} mode="edit" account={account} onDone={() => onChanged()} />
         <AuthservSettings key={`n-${account.id}`} account={account} />
         <RemoveAccount account={account} onRemoved={onRemoved} />
       </div>
@@ -497,21 +524,42 @@ export function Settings({ accounts, page, onPage: setPage, onChanged, onAdded, 
   }
 
   const section = pref ? "Preferences" : page.kind === "nextcloud" || page.kind === "dav" ? "Connections" : "Accounts";
-  const ncSub = !ncState.available ? "Not set up" : !ncState.connected ? "Not connected" : ncState.valid === false ? "Needs reconnecting" : `Connected as ${ncState.user}`;
+  const ncSub = ncState.failed ? "Couldn't be checked" : !ncState.available ? "Not set up" : !ncState.connected ? "Not connected" : ncState.valid === false ? "Needs reconnecting" : `Connected as ${ncState.user}`;
   return (
     <div className="settings">
       <nav className="settings-nav" aria-label="Settings">
         <h2>Settings</h2>
+        <div className="snav-search">
+          <Icon name="search" size={14} />
+          <input type="search" value={query} placeholder="Search settings" aria-label="Search settings" spellCheck={false} autoComplete="off" onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => {
+              // (Esc clears the search first, and closes Settings only after that)
+              if (e.key === "Escape" && query) { e.preventDefault(); e.stopPropagation(); setQuery(""); }
+              // (the same key press must not also answer the question about unsaved changes)
+              else if (e.key === "Enter" && found?.[0]) { e.preventDefault(); goTo(found[0]); }
+            }} />
+        </div>
+        {found ? (
+          <div className="snav-results">
+            {found.length > 0 ? (
+              <ul aria-label="Settings found">
+                {found.map((e) => (
+                  <li key={`${placeLabel(e.at)}/${e.card}`}>{nav(false, () => goTo(e), e.card, `${e.at.kind === "account" ? `${searched!.name} · ` : ""}${placeLabel(e.at)}`)}</li>
+                ))}
+              </ul>
+            ) : <p className="hint snav-none" role="status">No settings match “{query.trim()}”.</p>}
+          </div>
+        ) : <div className="snav-menu" ref={menuRef}>
         {group("settings", "Preferences", PREFS.map((p) => <div key={p.id}>{nav(page.kind === p.id, () => onPage({ kind: p.id }), p.label)}</div>))}
         {group("cloud", "Connections", <>
-          {ncState.available && nav(page.kind === "nextcloud", () => onPage({ kind: "nextcloud" }), "Nextcloud", ncSub)}
+          {(ncState.available || ncState.failed) && nav(page.kind === "nextcloud", () => onPage({ kind: "nextcloud" }), "Nextcloud", ncSub)}
           {nav(page.kind === "dav", () => onPage({ kind: "dav" }), "Calendars and contacts")}
         </>)}
         {group("users", "Accounts", <>
           {accounts.map((a) => {
             const open = page.kind === "account" && page.id === a.id;
             return (
-              <div key={a.id}>
+              <div key={a.id} className="snav-acct">
                 {nav(false, () => onPage({ kind: "account", id: a.id, tab: open ? page.tab : "account" }),
                   <span className="snav-account"><span className="snav-initial" aria-hidden="true">{(a.name || a.email).trim().charAt(0).toUpperCase()}</span>{a.name}</span>, a.email, open)}
                 {open && <div className="snav-tabs">{TABS.map((t) => <div key={t.id}>{nav(page.kind === "account" && page.tab === t.id, () => onPage({ kind: "account", id: a.id, tab: t.id }), t.label)}</div>)}</div>}
@@ -520,13 +568,42 @@ export function Settings({ accounts, page, onPage: setPage, onChanged, onAdded, 
           })}
           {nav(page.kind === "add", () => onPage({ kind: "add" }), <span className="icon-label"><Icon name="plus" size={14} /> Add account</span>)}
         </>)}
+        </div>}
       </nav>
-      <section className="settings-panel">
+      <Resizer cssVar="--settings-nav-w" storageKey="ncmail.w.settingsNav" min={200} max={440} label="Resize settings menu" />
+      <section className="settings-panel" ref={panelRef}>
         <header className="settings-head">{section && <div className="settings-crumb">{section}</div>}<h2>{title}</h2><p className="hint">{blurb}</p></header>
         {panel}
       </section>
     </div>
   );
+}
+
+interface Mark { card: string; otherwise?: string }
+
+/**
+ * Points at the card a search chose: once its page shows it (one that asks the server may take a moment), it is opened if
+ * it was folded away, scrolled to, and lit up for a moment. Found by its title, as the page writes it.
+ */
+function useFoundCard(panel: React.RefObject<HTMLElement | null>, mark: Mark | null) {
+  useEffect(() => {
+    if (!mark) return;
+    let tries = 0, lit: Element | undefined, off: ReturnType<typeof setTimeout> | undefined;
+    const point = (title: string | undefined) => {
+      const heads: HTMLElement[] = Array.from(panel.current?.querySelectorAll<HTMLElement>("h3, .fold-card-title") ?? []);
+      const card = panel.current?.querySelector(`[data-card="${title}"]`)
+        ?? heads.find((h) => h.textContent?.trim() === title || h.firstChild?.textContent?.trim() === title)?.closest(".card");
+      if (!card) return false;
+      if (card instanceof HTMLDetailsElement) card.open = true;
+      card.scrollIntoView({ block: "start", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+      card.classList.add("search-found"); lit = card;
+      off = setTimeout(() => card.classList.remove("search-found"), 2500);
+      return true;
+    };
+    // (first after the page is drawn)
+    const timer = setInterval(() => { if (point(mark.card) || (++tries > 20 && (point(mark.otherwise) || tries > 40))) clearInterval(timer); }, 100);
+    return () => { clearInterval(timer); clearTimeout(off); lit?.classList.remove("search-found"); };
+  }, [mark, panel]);
 }
 
 /** The colour themes (themes.ts), each drawn as a small picture of the window: header, folder sidebar, list and accent. */

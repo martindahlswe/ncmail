@@ -34,9 +34,9 @@ export async function requireNcLink(owner: string): Promise<NcLink> {
 }
 
 /** A WebDAV/CardDAV request as the connected user. */
-export async function davFetch(l: NcLink, url: string, init: { method: string; headers?: Record<string, string>; body?: string | Buffer } = { method: "GET" }) {
+export async function davFetch(l: NcLink, url: string, { timeoutMs = 60000, ...init }: { method: string; headers?: Record<string, string>; body?: string | Buffer; timeoutMs?: number } = { method: "GET" }) {
   const r = await fetch(url, {
-    ...init, body: init.body as any, redirect: "manual", signal: AbortSignal.timeout(60000),
+    ...init, body: init.body as any, redirect: "manual", signal: AbortSignal.timeout(timeoutMs),
     headers: { authorization: `Basic ${Buffer.from(`${l.username}:${l.password}`).toString("base64")}`, ...init.headers },
   }).catch((e) => { throw httpError(502, `Could not reach Nextcloud (${e.cause?.code ?? e.message})`); });
   if (r.status === 401) {

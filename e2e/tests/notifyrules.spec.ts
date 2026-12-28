@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 
 /**
- * Settings › Notifications and privacy: which accounts and folders notify in Nextcloud, and quiet hours. The cards show only
+ * Settings › Notifications: which accounts and folders notify in Nextcloud, and quiet hours. The cards show only
  * for someone signed in through Nextcloud, so the test's sign-in state says so; the rules themselves are the service's.
  */
 const DEFAULT_QUIET = { on: false, from: "18:00", to: "08:00", days: [0, 1, 2, 3, 4, 5, 6], allDay: [0, 6], vipsThrough: true, timeZone: "UTC" };
@@ -27,7 +27,7 @@ test("choose which accounts and folders notify, and quiet hours", async ({ page 
     const res = await route.fetch();
     await route.fulfill({ response: res, json: { ...(await res.json()), authRequired: true } });
   });
-  await settings.getByRole("navigation", { name: "Settings" }).getByRole("button", { name: "Notifications and privacy", exact: true }).click();
+  await settings.getByRole("navigation", { name: "Settings" }).getByRole("button", { name: "Notifications", exact: true }).click();
   await expect(settings.getByText("New mail from these accounts")).toBeVisible();
   await expect(settings.getByText("With the split inbox on, only Important mail in the Inbox notifies")).toBeVisible();
   await expect(settings.getByRole("heading", { name: "VIPs" })).toBeVisible();
@@ -70,7 +70,7 @@ test("choose which accounts and folders notify, and quiet hours", async ({ page 
 
   // the saved hours come back as saved, times as the Dates and times setting shows them
   await settings.getByRole("navigation", { name: "Settings" }).getByRole("button", { name: "Reading", exact: true }).click();
-  await settings.getByRole("navigation", { name: "Settings" }).getByRole("button", { name: "Notifications and privacy", exact: true }).click();
+  await settings.getByRole("navigation", { name: "Settings" }).getByRole("button", { name: "Notifications", exact: true }).click();
   await expect(settings.getByRole("combobox", { name: "From" })).toHaveValue("22:30");
   await expect(settings.getByRole("combobox", { name: "From" }).locator("option:checked")).toHaveText(/^(22:30|10:30\sPM)$/);
   await expect(settings.getByRole("combobox", { name: /^Which new mail of .* notifies$/ }).first()).toHaveValue("vips");

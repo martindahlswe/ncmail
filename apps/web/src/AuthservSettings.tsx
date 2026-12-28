@@ -1,7 +1,7 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import type { AccountSummary } from "@ncmail/shared";
 import { api } from "./api.ts";
-import { Field, SaveBar, useRun, useUnsaved } from "./settingsKit.tsx";
+import { Field, FoldCard, SaveBar, useLoad, useRun, useUnsaved } from "./settingsKit.tsx";
 
 interface Authserv { ids: string[]; host: string; environment: string[]; suggestion: string | null; trusted: string[] }
 
@@ -18,14 +18,14 @@ export function AuthservSettings({ account }: { account: AccountSummary }) {
   const [text, setText] = useState("");
   const { run, busy, note } = useRun();
   const show = (x: Authserv) => { setSt(x); setText(x.ids.join(", ")); };
-  useEffect(() => { void run(() => api<Authserv>(`/accounts/${account.id}/authserv`).then(show)); }, [account.id, run]);
+  const { view } = useLoad(() => api<Authserv>(`/accounts/${account.id}/authserv`).then(show), [account.id]);
   const save = (ids: string) => run(async () => show(await api<Authserv>(`/accounts/${account.id}/authserv`, { method: "PUT", body: JSON.stringify({ ids }) })), "Saved");
   const valid = validNames(text);
   const changed = !!st && text.trim() !== st.ids.join(", ");
   useUnsaved(changed, "the mail server name");
   return (
-    <section className="card">
-      <h3>Mail server name</h3>
+    <FoldCard title="Mail server name" about="Whose sender checks (SPF, DKIM, DMARC) are believed." open={!!st && (st.ids.length > 0 || !!st.suggestion)}>
+      {view("Loading the mail server name")}
       <p className="hint">
         The name your own mail server writes when it checks a sender (SPF, DKIM and DMARC). Only results with this name are believed when Mail
         decides whether a sender is who they say, for example before loading images by themselves, updating an invitation or offering one-click
@@ -38,10 +38,10 @@ export function AuthservSettings({ account }: { account: AccountSummary }) {
           checked, and only failed checks give a warning. If your mail provider gives another name, enter it here.
         </p>
       )}
-      <Field label="Mail server name" optional hint={st ? `Leave it empty to use the incoming mail server's name (${st.host}). Separate several names with commas.` : undefined}>
-        <input placeholder={st?.host || "mx.example.com"} value={text} disabled={busy || !st} spellCheck={false} autoComplete="off"
+      {st && <Field label="Mail server name" optional hint={`Leave it empty to use the incoming mail server's name (${st.host}). Separate several names with commas.`}>
+        <input placeholder={st.host || "mx.example.com"} value={text} disabled={busy} spellCheck={false} autoComplete="off"
           aria-invalid={!valid || undefined} onChange={(e) => setText(e.target.value)} />
-      </Field>
+      </Field>}
       {!valid && <div className="note error" role="alert">Enter a mail server name such as mx.example.com: letters, digits, dots and hyphens, no spaces.</div>}
       {st?.suggestion && !changed && (
         <div>
@@ -51,6 +51,6 @@ export function AuthservSettings({ account }: { account: AccountSummary }) {
       )}
       {changed && <SaveBar busy={busy} canSave={valid} onDiscard={() => setText(st!.ids.join(", "))} onSave={() => save(text)} />}
       {note}
-    </section>
+    </FoldCard>
   );
 }

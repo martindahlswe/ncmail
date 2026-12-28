@@ -4,14 +4,14 @@ import { api, folderPath, sortFolders, type Folder } from "./api.ts";
 import { load as cload } from "./cache.ts";
 import { useLabels } from "./labels.ts";
 import { Icon } from "./icons.tsx";
-import { EmptyState, IconButton, Skeleton, useDialog } from "./ui.tsx";
-import { Field, SECURITY_OPTIONS, SaveBar, useRun, useUnsaved } from "./settingsKit.tsx";
+import { EmptyState, IconButton, useDialog } from "./ui.tsx";
+import { Field, FoldCard, SECURITY_OPTIONS, SaveBar, useLoad, useRun, useUnsaved } from "./settingsKit.tsx";
 import type { FilterCond as Cond, FilterDraft } from "./filterDraft.ts";
 
 type Act = { type: string; value: string };
 interface Rule { id: string; name: string; enabled: boolean; match: "all" | "any"; conditions: Cond[]; actions: Act[] }
 interface Config { vacation: { enabled: boolean; subject: string; body: string; days: number; from?: string; to?: string }; rules: Rule[] }
-interface State { available: boolean; error?: string; connection: { host: string; port: number; security: string; separate: boolean; username: string }; config?: Config; oursActive?: boolean; hasOurs?: boolean; otherActive?: string; ownAddresses?: string[];
+interface State { available: boolean; error?: string; connection: { host: string; port: number; security: string; separate: boolean; username: string; /** not simply the mail server and login */ custom?: boolean }; config?: Config; oursActive?: boolean; hasOurs?: boolean; otherActive?: string; ownAddresses?: string[];
   /** whether the server's filters can look at the message text (Sieve's "body" extension) */ body?: boolean }
 
 const FIELDS: [string, string][] = [["from", "From"], ["to", "To"], ["cc", "Cc"], ["to-cc", "To or Cc"], ["subject", "Subject"], ["list-id", "Mailing list"], ["header", "Other header…"], ["body", "Message text"], ["size", "Size"]];
@@ -31,6 +31,8 @@ const withField = (c: Cond, field: string): Cond => {
 const HEADER_NAME = /^[\x21-\x39\x3b-\x7e]{1,100}$/;
 const ACTS: [string, string][] = [["move", "Move to folder"], ["read", "Mark as read"], ["star", "Star it"], ["label", "Add label"], ["forward", "Send a copy to"], ["discard", "Delete it"], ["stop", "Stop here"]];
 const newRule = (): Rule => ({ id: Math.random().toString(36).slice(2, 10), name: "", enabled: true, match: "all", conditions: [{ field: "from", op: "contains", value: "" }], actions: [{ type: "move", value: "" }] });
+/** A rule as its buttons name it. */
+const ruleName = (r: Rule) => (r.name.trim() ? `“${r.name.trim()}”` : "the rule without a name");
 const json = (x: unknown) => JSON.stringify(x);
 
 /** What is unsaved, for the question on leaving: the one rule changed (by name), or the filters as a whole. */
@@ -64,10 +66,8 @@ export function FilterSettings({ account, draft }: { account: AccountSummary; dr
     setConn({ host: s.connection.host, port: s.connection.port, security: s.connection.security, separate: s.connection.separate, username: s.connection.username, password: "" });
     if (s.config) { setCfg(s.config); setBase(s.config); }
   };
-  useEffect(() => {
-    load().catch((e) => setErr(e.message));
-    cload<Folder[]>(`/accounts/${account.id}/folders`).then(setFolders).catch(() => {}); // the folder list only fills the "Move to folder" choices
-  }, [account.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  const loaded = useLoad(load, [account.id]);
+  const foldersLoaded = useLoad(() => cload<Folder[]>(`/accounts/${account.id}/folders`).then(setFolders), [account.id]); // the "Move to folder" choices
 
   const save = async () => {
     if (cfg) {
@@ -94,7 +94,7 @@ export function FilterSettings({ account, draft }: { account: AccountSummary; dr
     setCfg({ ...cfg, rules: [...cfg.rules, { ...newRule(), name: draft.name.slice(0, 80), match: draft.match, conditions: draft.conditions }] });
     requestAnimationFrame(() => document.querySelector(".filter-rules .subcard:last-of-type")?.scrollIntoView({ block: "center", behavior: "smooth" }));
   }, [draft, cfg]);
-  if (!st) return note ?? <Skeleton label="Connecting to your mail server…" lines={4} />;
+  if (!st) return <div className="stack"><section className="card"><h3>Filter rules</h3>{loaded.view("Connecting to your mail server…")}</section></div>;
 
   const connForm = (
     <div className="form-grid g1">
@@ -153,15 +153,16 @@ export function FilterSettings({ account, draft }: { account: AccountSummary; dr
       <section className="card filter-rules">
         <h3>Filter rules</h3>
         <p className="hint">Rules run on your mail server as mail arrives, from top to bottom. A message that is moved to a folder does not go on to the rules below it.</p>
+        {foldersLoaded.error && foldersLoaded.view("")}
         {cfg.rules.length === 0 && <EmptyState small icon="filter" title="No rules yet" text="Rules sort incoming mail into folders, label it or mark it, on your mail server." />}
         {cfg.rules.map((r, i) => (
           <div className="subcard" key={r.id}>
             <div className="row">
               <input type="checkbox" aria-label="Rule is on" checked={r.enabled} onChange={(e) => setRule(i, { ...r, enabled: e.target.checked })} />
               <input className="grow" aria-label="Rule name" placeholder="Name this rule" value={r.name} onChange={(e) => setRule(i, { ...r, name: e.target.value })} />
-              <IconButton icon="arrowUp" label="Move up" size={14} disabled={i === 0} onClick={() => move(i, -1)} />
-              <IconButton icon="arrowDown" label="Move down" size={14} disabled={i === cfg.rules.length - 1} onClick={() => move(i, 1)} />
-              <IconButton icon="trash" label="Remove rule" size={14} danger onClick={() => setCfg({ ...cfg, rules: cfg.rules.filter((_, j) => j !== i) })} />
+              <IconButton icon="arrowUp" label={`Move ${ruleName(r)} up`} size={14} disabled={i === 0} onClick={() => move(i, -1)} />
+              <IconButton icon="arrowDown" label={`Move ${ruleName(r)} down`} size={14} disabled={i === cfg.rules.length - 1} onClick={() => move(i, 1)} />
+              <IconButton icon="trash" label={`Remove ${ruleName(r)}`} size={14} danger onClick={() => setCfg({ ...cfg, rules: cfg.rules.filter((_, j) => j !== i) })} />
             </div>
             <div className="row"><b>When</b>
               <select aria-label="Match" value={r.match} onChange={(e) => setRule(i, { ...r, match: e.target.value as "all" | "any" })}><option value="all">all of these</option><option value="any">any of these</option></select><span>match:</span></div>
@@ -208,14 +209,11 @@ export function FilterSettings({ account, draft }: { account: AccountSummary; dr
         </div>
       )}
       {script && <pre className="source card">{script}</pre>}
-      <details className="manual">
-        <summary><Icon name="chevronRight" size={14} />Connection to the Sieve service</summary>
-        <div className="stack">
-          {connForm}
-          <div><button className="btn sm" disabled={connRun.busy} onClick={saveConn}>Save connection</button></div>
-          {connRun.note}
-        </div>
-      </details>
+      <FoldCard title="Connection to the Sieve service" about="Where your mail server takes filters, and the login for it." open={!!st.connection.custom}>
+        {connForm}
+        <div><button className="btn" disabled={connRun.busy} onClick={saveConn}>Save connection</button></div>
+        {connRun.note}
+      </FoldCard>
       {unsaved.dirty && (
         <SaveBar busy={busy} onDiscard={() => { setCfg(base); setErr(""); }} onSave={save}
           saveLabel={st.oursActive ? "Save" : "Save and switch on"} />

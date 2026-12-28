@@ -37,7 +37,7 @@ const Cols = ({ groups }: { groups: Group[] }) => (
   </div>
 );
 
-/** The keyboard shortcuts, as they are set now (Settings › Appearance and keyboard can change them). */
+/** The keyboard shortcuts, as they are set now (Settings › Keyboard can change them). */
 export function Help({ onClose }: { onClose: () => void }) {
   const map = useKeyMap();
   useEffect(() => {
@@ -45,7 +45,7 @@ export function Help({ onClose }: { onClose: () => void }) {
     window.addEventListener("keydown", h, true);
     return () => window.removeEventListener("keydown", h, true);
   }, [onClose]);
-  const change = () => { onClose(); window.dispatchEvent(new CustomEvent("ncmail:open-settings", { detail: { kind: "look" } })); };
+  const change = () => { onClose(); window.dispatchEvent(new CustomEvent("ncmail:open-settings", { detail: { kind: "keyboard" } })); };
   return (
     <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className="modal lg" role="dialog" aria-label="Keyboard shortcuts">
