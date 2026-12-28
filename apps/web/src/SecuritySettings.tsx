@@ -12,7 +12,7 @@ const FOUND: Record<string, string> = { autocrypt: "Came with their mail (Autocr
 
 interface KeyView {
   id: string; kind: "pgp" | "smime"; hasPrivate: boolean; name: string; emails: string[]; fingerprint: string;
-  notBefore: string | null; notAfter: string | null; canSign: boolean; canEncrypt: boolean; status: "valid" | "expired" | "not-yet-valid"; info: any;
+  notBefore: string | null; notAfter: string | null; canSign: boolean; canEncrypt: boolean; status: "valid" | "expired" | "not-yet-valid" | "revoked"; info: any;
   /** where it came from: null (imported), "created" (made here), "wkd" (their provider's key directory), "autocrypt" (their mail) */
   origin?: "created" | "wkd" | "autocrypt" | null; unverified?: boolean; hasBackup?: boolean;
 }
@@ -30,7 +30,7 @@ function KeyRow({ k, busy, onDelete }: { k: KeyView; busy: boolean; onDelete: ()
       <div className="list-row-title">
         <Icon name={k.hasPrivate ? "key" : "shield"} size={16} />
         <b>{k.kind === "pgp" ? "PGP key" : "S/MIME certificate"}</b>
-        <span className={`chip ${k.status === "valid" ? "ok" : "bad"}`}>{k.status === "valid" ? "Valid" : k.status === "expired" ? "Expired" : "Not valid yet"}</span>
+        <span className={`chip ${k.status === "valid" ? "ok" : "bad"}`}>{k.status === "valid" ? "Valid" : k.status === "revoked" ? "Revoked" : k.status === "expired" ? "Expired" : "Not valid yet"}</span>
         {k.hasPrivate && k.canSign && <span className="chip on">Signs</span>}
         {k.canEncrypt && <span className="chip on">{k.hasPrivate ? "Decrypts" : "Encrypts"}</span>}
         {k.unverified && <span className="chip warn" title="Nobody has confirmed this key is theirs, so encrypting to them is never suggested. Add their key yourself to verify it.">Unverified</span>}
@@ -42,6 +42,7 @@ function KeyRow({ k, busy, onDelete }: { k: KeyView; busy: boolean; onDelete: ()
         {k.origin && FOUND[k.origin] && <><br />{FOUND[k.origin]}</>}
         {k.origin === "created" && <><br />Made here</>}
       </div>
+      {k.status === "revoked" && <div className="note warning">{k.hasPrivate ? "This key was revoked. It no longer signs, but it still opens mail that was encrypted to it." : "Its owner revoked this key. Nothing is encrypted to it any more, and its signatures no longer count."}</div>}
       {limits.map((l) => <div key={l} className="note warning">{l}</div>)}
       <div className="row list-row-actions">
         {k.hasBackup && <button type="button" className="btn sm ghost" onClick={() => saveKeyBackup(k.id)}><Icon name="download" size={14} /> Save backup file…</button>}

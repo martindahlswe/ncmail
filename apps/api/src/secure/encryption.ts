@@ -7,8 +7,8 @@ import { smtpTransport } from "../mail.ts";
 import { autocryptCurrent, autocryptUpdate, autocryptValue, pickAutocrypt, type PeerState } from "./autocrypt.ts";
 import { assemblePgpEncrypted, entityOf } from "./mime.ts";
 import { parsePgp, pgpEncrypt } from "./pgp.ts";
-import { encryptionKey, ownEncryptionKey, saveKey } from "./store.ts";
-import { addrOf, type KeyOrigin, type ParsedKey, type StoredKey } from "./types.ts";
+import { encryptionKey, isMarkedRevoked, markRevoked, ownEncryptionKey, saveKey } from "./store.ts";
+import { addrOf, mailOnly, type KeyOrigin, type ParsedKey, type StoredKey } from "./types.ts";
 import { confirmationResponse, fetchWkdKey, parseWks, skipsDomain, splitAddress, submissionAddress } from "./wkd.ts";
 
 /**
@@ -96,27 +96,38 @@ async function keyFor(publicArmored: string, addr: string) {
 // ------------------------------------------------------------------ keys found for people
 
 /**
- * Stores a key found for someone. A key already stored by other means (imported, or found another way) stays as it is; one
- * found the same way before gets these addresses added and its key data refreshed.
+ * Stores a key found for someone. An imported key (or one marked as revoked) stays as it is; one found the same way before
+ * gets these addresses added and its key data refreshed. A key can come both ways: what the provider's directory says counts
+ * for the address it was asked about, and addresses known only from mail are listed as such (info.fromMail).
  */
 async function saveFoundKey(accountId: string, k: ParsedKey, origin: KeyOrigin, peer: PeerState | null = null) {
-  const { rows: [had] } = await pool.query("select id, origin from crypto_keys where account_id = $1 and kind = $2 and fingerprint = $3", [accountId, k.kind, k.fingerprint]);
+  if (await isMarkedRevoked(accountId, k)) return;
+  const { rows: [had] } = await pool.query("select id, origin, emails, info from crypto_keys where account_id = $1 and kind = $2 and fingerprint = $3", [accountId, k.kind, k.fingerprint]);
   if (!had) {
     await pool.query(
       `insert into crypto_keys (account_id, kind, has_private, emails, name, fingerprint, key_ids, not_before, not_after, can_sign, can_encrypt, public_data, info, origin, peer)
        values ($1, $2, false, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) on conflict (account_id, kind, fingerprint) do nothing`,
       [accountId, k.kind, k.emails, k.name, k.fingerprint, k.keyIds, k.notBefore, k.notAfter, k.canSign, k.canEncrypt, k.publicData, JSON.stringify(k.info), origin, peer ? JSON.stringify(peer) : null]);
-  } else if (had.origin === origin) {
+  } else if (had.origin === "wkd" && origin === "autocrypt") {
+    // the directory's copy stays: mail only adds an address (as one known from mail), and says it was seen
+    const add = k.emails.filter((e) => !had.emails.includes(e));
+    await pool.query("update crypto_keys set emails = emails || $2::text[], info = $3, peer = coalesce($4::jsonb, peer) where id = $1",
+      [had.id, add, JSON.stringify({ ...had.info, fromMail: [...(had.info?.fromMail ?? []), ...add] }), peer ? JSON.stringify(peer) : null]);
+  } else if (had.origin === "wkd" || had.origin === "autocrypt") {
+    const mail = new Set<string>(had.origin === "autocrypt" ? had.emails : had.info?.fromMail ?? []);
+    for (const e of k.emails) mail.delete(e);
     await pool.query(
       `update crypto_keys set emails = array(select distinct e from unnest(emails || $2::text[]) e), name = $3, public_data = $4, can_sign = $5, can_encrypt = $6,
-         not_before = $7, not_after = $8, peer = coalesce($9::jsonb, peer) where id = $1`,
-      [had.id, k.emails, k.name, k.publicData, k.canSign, k.canEncrypt, k.notBefore, k.notAfter, peer ? JSON.stringify(peer) : null]);
+         not_before = $7, not_after = $8, peer = coalesce($9::jsonb, peer), key_ids = $10, origin = $11, info = $12 where id = $1`,
+      [had.id, k.emails, k.name, k.publicData, k.canSign, k.canEncrypt, k.notBefore, k.notAfter, peer ? JSON.stringify(peer) : null, k.keyIds, origin,
+       JSON.stringify({ ...k.info, ...(origin === "wkd" && mail.size ? { fromMail: [...mail] } : {}) })]);
   }
 }
 
-/** The public key in `data` that can encrypt and has a user ID for `addr`, with only that address kept; null when there is none. */
-async function publicKeyFor(data: Buffer, addr: string): Promise<ParsedKey | null> {
+/** The public key in `data` that can encrypt and has a user ID for `addr`, with only that address kept; null when there is none. Revoked ones go to `revoked`. */
+async function publicKeyFor(data: Buffer, addr: string, revoked?: (k: ParsedKey) => Promise<unknown>): Promise<ParsedKey | null> {
   const r = await parsePgp(data);
+  for (const k of r.revoked ?? []) await revoked?.(k);
   const k = r.keys.find((x) => !x.hasPrivate && x.canEncrypt && x.emails.includes(addr));
   return k ? { ...k, emails: [addr] } : null;
 }
@@ -139,14 +150,14 @@ export async function findKeys(accountId: string, owner: string, addrs: string[]
     const l = lookups.get(a);
     if (l && (l.pending || Date.now() - l.at < MISS_FOR_MS)) continue;
     const have = await encryptionKey(owner, a, "pgp");
-    if (have && have.origin !== "autocrypt") continue;
+    if (have && !mailOnly(have, a)) continue;
     lookups.set(a, { pending: true });
     (async () => {
       let saved = false;
       try {
         const data = await fetchWkdKey(a);
-        const k = data && await publicKeyFor(data, a);
-        if (k) { await saveFoundKey(accountId, k, "wkd"); saved = true; }
+        const k = data && await publicKeyFor(data, a, (r) => markRevoked(accountId, r));
+        if (k) { await saveFoundKey(accountId, k, "wkd"); const now = await encryptionKey(owner, a, "pgp"); saved = !!now && !mailOnly(now, a); }
       } catch { /* not found is not an error */ }
       if (saved) lookups.delete(a); else lookups.set(a, { pending: false, at: Date.now() });
     })();
@@ -157,8 +168,8 @@ export async function findKeys(accountId: string, owner: string, addrs: string[]
 export async function pgpReach(owner: string, addr: string): Promise<{ pgp: boolean; pgpFrom: KeyOrigin | null; pgpUnverified: boolean; pgpStale: boolean }> {
   const k = await encryptionKey(owner, addr, "pgp");
   if (!k) return { pgp: false, pgpFrom: null, pgpUnverified: false, pgpStale: false };
-  const unverified = k.origin === "autocrypt";
-  return { pgp: true, pgpFrom: k.origin ?? null, pgpUnverified: unverified, pgpStale: unverified && !!k.peer && !autocryptCurrent(k.peer) };
+  const unverified = mailOnly(k, addr);
+  return { pgp: true, pgpFrom: unverified ? "autocrypt" : k.origin ?? null, pgpUnverified: unverified, pgpStale: unverified && !!k.peer && !autocryptCurrent(k.peer) };
 }
 
 // ------------------------------------------------------------------ Autocrypt
@@ -176,17 +187,21 @@ export async function autocryptHeaderFor(accountId: string, owner: string, from:
 
 /**
  * The Autocrypt header of a message that was opened, and Autocrypt's rules for one without: the sender's key is kept,
- * replaced, or noted as not sent anymore. Never throws.
+ * replaced, or noted as not sent anymore. Only for a message with one sender, and not when the receiving server checks senders
+ * and did not confirm this one (`unverified`). A revocation counts either way: it proves itself, by the key's own signature.
+ * Never throws.
  */
-export async function noteAutocrypt(m: { accountId: string; owner: string; folderSpecial: string | null; from: string; date: Date | null; values: string[] }) {
+export async function noteAutocrypt(m: { accountId: string; owner: string; folderSpecial: string | null; from: string; fromCount: number; unverified: boolean; date: Date | null; values: string[] }) {
   try {
     // spam is not trusted with keys, and your own mail is about your keys, not someone else's
     if (m.folderSpecial && ["\\Junk", "\\Sent", "\\Drafts"].includes(m.folderSpecial)) return;
     const from = addrOf(m.from);
-    if (!from.includes("@")) return;
+    if (!from.includes("@") || m.fromCount > 1) return;
     const header = pickAutocrypt(m.values, from);
+    const found = header && await publicKeyFor(header.keydata, from, (r) => markRevoked(m.accountId, r));
+    if (m.unverified) return;
     const { rows: [peer] } = await pool.query(
-      "select id, fingerprint, peer from crypto_keys where account_id = $1 and kind = 'pgp' and origin = 'autocrypt' and $2 = any(emails) order by created_at desc limit 1", [m.accountId, from]);
+      "select id, fingerprint, peer from crypto_keys where account_id = $1 and kind = 'pgp' and (origin = 'autocrypt' or origin = 'wkd' and coalesce(info->'fromMail', '[]') ? $2) and $2 = any(emails) and info->>'revoked' is distinct from 'true' order by created_at desc limit 1", [m.accountId, from]);
     if (!header && !peer) return;
     if (!(await encryptionSettings(m.accountId)).keepAutocryptKeys) return;
     const { rows: [own] } = await pool.query(
@@ -200,11 +215,11 @@ export async function noteAutocrypt(m: { accountId: string; owner: string; folde
       await pool.query("update crypto_keys set peer = $2 where id = $1", [peer.id, JSON.stringify({ ...state, lastSeen: change.at })]);
     } else if (change.kind === "key" && header) {
       // only a key with a user ID for the sender's address: anyone can send someone else's key in a header
-      const k = await publicKeyFor(header.keydata, from);
-      if (!k) return;
+      const k = found;
+      if (!k || await isMarkedRevoked(m.accountId, k)) return;
       if (peer && peer.fingerprint !== k.fingerprint) {
         // a new key for them replaces the one kept from their earlier mail (for this address only)
-        await pool.query("update crypto_keys set emails = array_remove(emails, $2) where id = $1", [peer.id, from]);
+        await pool.query("update crypto_keys set emails = array_remove(emails, $2::text), info = case when info ? 'fromMail' then jsonb_set(info, '{fromMail}', (info->'fromMail') - $2::text) else info end where id = $1", [peer.id, from]);
         await pool.query("delete from crypto_keys where id = $1 and cardinality(emails) = 0", [peer.id]);
       }
       await saveFoundKey(m.accountId, k, "autocrypt", change.state);

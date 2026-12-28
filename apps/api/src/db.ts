@@ -572,4 +572,9 @@ const SCHEMA = `
       updated_at timestamptz not null default now(),
       primary key (account_id, email)
     );
+
+    -- the subject came from inside an encrypted message (outside it said something else, "..." say): answers and forwards
+    -- that are encrypted keep it inside too (secure/protect.ts)
+    alter table messages add column if not exists subject_inner boolean not null default false;
+    create index if not exists messages_subject_inner on messages (folder_id) where subject_inner;
   `;

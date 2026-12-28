@@ -1,6 +1,7 @@
 import forge from "node-forge";
 import { X509Certificate, createDecipheriv, createHash, createPrivateKey, createPublicKey, constants, verify as cryptoVerify, type CipherGCMTypes, type KeyObject } from "node:crypto";
 import { rootCertificates } from "node:tls";
+import { CLOCK_SKEW_MS, chainTo, forEmail, isNamed } from "./chain.ts";
 import { type ParsedKey, type ParseResult, type SignatureInfo, type StoredKey } from "./types.ts";
 
 /**
@@ -14,7 +15,6 @@ import { type ParsedKey, type ParseResult, type SignatureInfo, type StoredKey } 
 
 const OID = {
   signedData: "1.2.840.113549.1.7.2", messageDigest: "1.2.840.113549.1.9.4", signingTime: "1.2.840.113549.1.9.5",
-  emailProtection: "1.3.6.1.5.5.7.3.4", anyEku: "2.5.29.37.0",
   sha1: "1.3.14.3.2.26", sha224: "2.16.840.1.101.3.4.2.4", sha256: "2.16.840.1.101.3.4.2.1", sha384: "2.16.840.1.101.3.4.2.2", sha512: "2.16.840.1.101.3.4.2.3",
   rsaPss: "1.2.840.113549.1.1.10", authEnvelopedData: "1.2.840.113549.1.9.16.1.23", rsaEncryption: "1.2.840.113549.1.1.1",
 };
@@ -68,8 +68,7 @@ function usageOf(c: X509Certificate): { sign: boolean; encrypt: boolean } {
 function describe(c: X509Certificate, privatePem: string | undefined, chain: X509Certificate[]): ParsedKey | string {
   const emails = certEmails(c);
   if (!emails.length) return `The certificate for "${cn(c.subject) || c.subject.split("\n")[0]}" contains no email address, so it cannot be matched to a sender or a recipient.`;
-  const eku = c.keyUsage as string[] | undefined;
-  if (eku?.length && !eku.includes(OID.emailProtection) && !eku.includes(OID.anyEku)) return `The certificate for ${emails[0]} is not meant for email (it is for something else, such as a web server).`;
+  if (!forEmail(c)) return `The certificate for ${emails[0]} is not meant for email (it is for something else, such as a web server).`;
   const { sign, encrypt } = usageOf(c);
   const rsa = c.publicKey.asymmetricKeyType === "rsa" || c.publicKey.asymmetricKeyType === "rsa-pss";
   const details = c.publicKey.asymmetricKeyDetails as any;
@@ -286,50 +285,19 @@ const roots = () => (rootStore ??= rootCertificates.flatMap((p) => { try { retur
 
 type Trust = "trusted" | "pinned" | "none";
 
-/** Whether `c` may issue the certificate below it: a CA (basicConstraints cA), allowed to sign certificates, valid at `at`,
- *  and with no more intermediates below it than its pathLenConstraint allows. Read from the DER so any key type works. */
-function canIssue(c: X509Certificate, intermediatesBelow: number, at: Date): boolean {
-  if (!c.ca || +at < +new Date(c.validFrom) - CLOCK_SKEW_MS || +at > +new Date(c.validTo) + CLOCK_SKEW_MS) return false;
-  try {
-    const tbs: any = (asn1.fromDer(bin(c.raw), { decodeBitStrings: false } as any).value as any[])[0];
-    const exts: any[] = tbs.value.find((e: any) => e.tagClass === asn1.Class.CONTEXT_SPECIFIC && e.type === 3)?.value?.[0]?.value ?? [];
-    for (const e of exts) {
-      const oid = oidOf(e.value[0]);
-      const inner: any = asn1.fromDer(e.value[e.value.length - 1].value, { decodeBitStrings: false } as any);
-      if (oid === "2.5.29.15") { // keyUsage: keyCertSign is bit 5
-        const bits: string = inner.value;
-        if (!(bits.length > 1 && (bits.charCodeAt(1) & 0x04))) return false;
-      }
-      if (oid === "2.5.29.19") { // basicConstraints: optional pathLenConstraint
-        const len = (inner.value as any[]).find((x) => x.type === asn1.Type.INTEGER);
-        if (len && intermediatesBelow > parseInt(forge.util.bytesToHex(len.value) || "0", 16)) return false;
-      }
-    }
-    return true;
-  } catch { return false; }
-}
-
 /**
  * Who vouches for the signer. A certificate you keep as a contact vouches only for itself (exact match), never for
  * certificates it may have issued. Otherwise the chain must lead to a system root through real CA certificates.
  */
 function trustOf(signer: X509Certificate, pool: X509Certificate[], pinned: Set<string>, at: Date): { trust: Trust; issuer: string } {
   if (pinned.has(sha256(signer.raw))) return { trust: "pinned", issuer: cn(signer.issuer) };
-  const rs = roots();
-  const isRoot = (c: X509Certificate) => rs.some((r) => r.fingerprint256 === c.fingerprint256);
-  let cur = signer;
-  for (let depth = 0; depth < 6; depth++) {
-    if (isRoot(cur)) return { trust: "trusted", issuer: cn(signer.issuer) };
-    const candidates = [...pool, ...rs].filter((c) => c.fingerprint256 !== cur.fingerprint256 && cur.checkIssued(c) && canIssue(c, depth, at));
-    const up = candidates.find((c) => { try { return cur.verify(c.publicKey); } catch { return false; } });
-    if (!up) break;
-    if (isRoot(up)) return { trust: "trusted", issuer: cn(up.subject) };
-    cur = up;
-  }
-  return { trust: "none", issuer: cn(signer.issuer) };
+  const root = chainTo(signer, pool, roots(), at);
+  if (!root) return { trust: "none", issuer: cn(signer.issuer) };
+  return { trust: "trusted", issuer: cn(root.fingerprint256 === signer.fingerprint256 ? signer.issuer : root.subject) };
 }
 
-const CLOCK_SKEW_MS = 5 * 60_000;
+/** How many of the certificates inside one signature are looked at: real mail carries one to five, and each costs a check when the message is opened. */
+const MAX_EMBEDDED_CERTS = 32;
 
 export interface CmsSigned { content: Buffer | null; verify: (detached: Buffer | null, known: StoredKey[], from: string) => SignatureInfo }
 
@@ -345,11 +313,13 @@ export function readSigned(der: Buffer): CmsSigned {
   const embedded: Buffer | null = encap.value[1] ? octets(encap.value[1].value[0]) : null;
   let certDers: Buffer[] = [], signerInfos: any = null;
   for (const el of sd.value.slice(3)) {
-    if (el.tagClass === asn1.Class.CONTEXT_SPECIFIC && el.type === 0) certDers = el.value.map((c: any) => toBuf(asn1.toDer(c).getBytes()));
+    if (el.tagClass === asn1.Class.CONTEXT_SPECIFIC && el.type === 0) certDers = el.value.slice(0, MAX_EMBEDDED_CERTS).map((c: any) => toBuf(asn1.toDer(c).getBytes()));
     else if (el.tagClass === asn1.Class.UNIVERSAL && el.type === asn1.Type.SET) signerInfos = el;
   }
   const si = signerInfos?.value?.[0];
   if (!si) throw new Error("no signer");
+  // the certificate the signer names (by issuer and serial number) is tried first
+  const sid = si.value[1]?.tagClass === asn1.Class.UNIVERSAL && si.value[1].type === asn1.Type.SEQUENCE ? si.value[1].value : null;
   const digestOid = oidOf(si.value[2].value[0]);
   let k = 3, attrs: any = null;
   if (si.value[k].tagClass === asn1.Class.CONTEXT_SPECIFIC && si.value[k].type === 0) { attrs = si.value[k]; k++; }
@@ -362,6 +332,8 @@ export function readSigned(der: Buffer): CmsSigned {
       const content = embedded ?? detached;
       const fail = (status: SignatureInfo["status"], message: string, extra: Partial<SignatureInfo> = {}): SignatureInfo => ({ protocol: "smime", status, message, ...extra });
       if (!content) return fail("invalid", "The signed content is missing.");
+      // checking its own content would say nothing about the part that is shown
+      if (embedded && detached) return fail("invalid", "The signature carries content of its own, so it does not vouch for the part it was sent with.");
       const hash = HASH_BY_OID[digestOid];
       if (!hash) return fail("invalid", "The signature uses a digest algorithm that is not supported.");
       let data = content;
@@ -376,6 +348,7 @@ export function readSigned(der: Buffer): CmsSigned {
       }
       const certs: X509Certificate[] = [];
       for (const d of certDers) { try { certs.push(new X509Certificate(d)); } catch { /* an unsupported certificate in the bundle */ } }
+      if (sid) certs.sort((a, b) => Number(isNamed(b, sid[0], sid[1])) - Number(isNamed(a, sid[0], sid[1])));
       // the signer is whichever embedded (or already-known) certificate makes the signature check out
       const known509 = known.flatMap((s) => certPems(s.publicData).flatMap((p) => { try { return [new X509Certificate(p)]; } catch { return []; } }));
       const signer = [...certs, ...known509].find((c) => {
@@ -398,8 +371,7 @@ export function readSigned(der: Buffer): CmsSigned {
       // a signature always has to be tied to the sender: without a sender address there is nothing to tie it to
       if (!from) return fail("mismatch", "The signature is correct, but the message has no sender address to tie it to.", base);
       // a certificate meant for something else (a website's, say) does not vouch for mail, even when its chain is trusted
-      const eku = signer.keyUsage;
-      if (eku && eku.length && !eku.includes(OID.emailProtection) && !eku.includes(OID.anyEku)) return fail("untrusted", "The signature is correct, but the certificate is not meant for signing email.", base);
+      if (!forEmail(signer)) return fail("untrusted", "The signature is correct, but the certificate is not meant for signing email.", base);
       if (from && emails.length && !emails.includes(from.toLowerCase())) return fail("mismatch", `The signature is correct, but the certificate belongs to ${emails.join(", ")}, not the sender (${from}).`, base);
       if (from && !emails.length) return fail("mismatch", "The signature is correct, but the certificate contains no email address, so it cannot be tied to the sender.", base);
       // a kept certificate counts only for the addresses it was kept for
@@ -410,7 +382,7 @@ export function readSigned(der: Buffer): CmsSigned {
       if (hash === "sha1") return fail("untrusted", "The signature uses SHA-1, which is no longer safe: it cannot vouch for this message.", base);
       if (t.trust === "none") return fail("untrusted", `The signature is correct, but the certificate was issued by "${t.issuer}", which your system does not trust, and you have not added it to your contacts.`, base);
       return fail("valid", t.trust === "pinned" ? "The signature is correct and the certificate is in your contacts."
-        : `The signature is correct. The certificate was issued by ${t.issuer}.`, base);
+        : `The signature is correct. The certificate was issued by ${t.issuer}.`, { ...base, revocationUnchecked: true });
     },
   };
 }

@@ -336,7 +336,7 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
   const reply = (all: boolean) => c.onCompose(replyInit(m, c.accounts, folder.accountId, all));
   const forward = () => c.onCompose(forwardInit(m, c.accounts, folder.accountId));
   const replyList = () => m.listPost && c.onCompose(replyToListInit(m, c.accounts, folder.accountId));
-  const forwardAsAttachment = () => c.onCompose(forwardAsAttachmentInit([m], c.accounts, folder.accountId, m));
+  const forwardAsAttachment = () => c.onCompose(forwardAsAttachmentInit([m], c.accounts, folder.accountId, [m]));
   compose.current = { reply: () => !isDraft && reply(false), replyAll: () => !isDraft && reply(true), replyList: () => !isDraft && replyList(), forward: () => !isDraft && forward(),
     unread: () => maySeen && seen && patch({ seen: false }), makeFilter: () => !isDraft && setMakeFilter(true), read: () => maySeen && !seen && patch({ seen: true }), star: () => mayFlag && patch({ flagged: !m.flagged }) };
 

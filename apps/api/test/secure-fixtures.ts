@@ -19,6 +19,10 @@ export function makeCert(o: {
   keyUsage?: { digitalSignature?: boolean; keyEncipherment?: boolean } | null;
   /** More addresses in subjectAltName, after `email`. */
   extraEmails?: string[];
+  /** More extensions, as forge takes them. */
+  extra?: { id: string; critical: boolean; value: string }[];
+  /** What it is signed with (SHA-256 when left out). */
+  md?: "sha1" | "sha256";
 }): Cert {
   const kp = keypair(o.keyIndex ?? 0);
   const cert = forge.pki.createCertificate();
@@ -36,8 +40,9 @@ export function makeCert(o: {
   if ((o.eku ?? "email") === "email") ext.push({ name: "extKeyUsage", emailProtection: true });
   if (o.eku === "server") ext.push({ name: "extKeyUsage", serverAuth: true });
   if (o.email) ext.push({ name: "subjectAltName", altNames: [o.email, ...(o.extraEmails ?? [])].map((value) => ({ type: 1, value })) });
+  ext.push(...(o.extra ?? []));
   cert.setExtensions(ext);
-  cert.sign(o.issuer?.key ?? kp.privateKey, forge.md.sha256.create());
+  cert.sign(o.issuer?.key ?? kp.privateKey, forge.md[o.md ?? "sha256"].create());
   return {
     key: kp.privateKey, cert, keyPem: forge.pki.privateKeyToPem(kp.privateKey), certPem: forge.pki.certificateToPem(cert),
     certDer: Buffer.from(forge.asn1.toDer(forge.pki.certificateToAsn1(cert)).getBytes(), "binary"),

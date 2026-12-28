@@ -3,8 +3,8 @@ import { z } from "zod";
 import { pool } from "../db.ts";
 import { parsePgp } from "./pgp.ts";
 import { parseSmime } from "./smime.ts";
-import { deleteKey, encryptionKey, listKeys, ownEncryptionKey, saveKey, signingKey } from "./store.ts";
-import { addrOf, usable, type ParsedKey, type Protocol } from "./types.ts";
+import { deleteKey, encryptionKey, listKeys, markRevoked, ownEncryptionKey, saveKey, signingKey } from "./store.ts";
+import { addrOf, mailOnly, usable, type ParsedKey, type Protocol } from "./types.ts";
 import {
   accountAddresses, createKey, encryptionSettings, findKeys, hasOwnPgpKey, keyBackup, looking, pgpReach, publishKey, publishStatus, setEncryptionSettings,
 } from "./encryption.ts";
@@ -38,6 +38,7 @@ export async function secureRoutes(app: FastifyInstance) {
     for (const f of files.filter((f) => looksPgp(f.name, f.data))) {
       const r = await parsePgp(f.data, b.password);
       parsed.push(...r.keys); errors.push(...r.errors.map((e) => `${f.name}: ${e}`)); needsPassword ||= !!r.needsPassword;
+      for (const k of r.revoked ?? []) if (await markRevoked(accountId, k)) errors.push(`Your copy of the key for ${k.emails.join(", ") || k.name || k.fingerprint} is now marked as revoked and will not be used.`);
     }
     const smimeFiles = files.filter((f) => !looksPgp(f.name, f.data));
     if (smimeFiles.length) {
@@ -53,6 +54,7 @@ export async function secureRoutes(app: FastifyInstance) {
         continue;
       }
       const r = await saveKey(accountId, k);
+      if (r.revoked) { errors.push(`The key for ${k.emails.join(", ") || k.name} was revoked by its owner, so this older copy was not imported.`); continue; }
       imported.push({ id: r.id, kind: k.kind, name: k.name, emails: k.emails, fingerprint: k.fingerprint, hasPrivate: k.hasPrivate, created: r.created });
     }
     return { imported, errors, needsPassword };
@@ -67,8 +69,8 @@ export async function secureRoutes(app: FastifyInstance) {
       return {
         id: k.id, kind: k.kind, hasPrivate: k.hasPrivate, name: k.name, emails: k.emails, fingerprint: k.fingerprint,
         notBefore: k.notBefore, notAfter: k.notAfter, canSign: k.canSign, canEncrypt: k.canEncrypt,
-        status: !usable(k, now) ? (k.notAfter && k.notAfter < now ? "expired" : "not-yet-valid") : "valid",
-        info: k.info, origin: k.origin ?? null, unverified: k.origin === "autocrypt", hasBackup: k.hasBackup,
+        status: k.revoked ? "revoked" : !usable(k, now) ? (k.notAfter && k.notAfter < now ? "expired" : "not-yet-valid") : "valid",
+        info: k.info, origin: k.origin ?? null, unverified: k.emails.length > 0 && k.emails.every((e) => mailOnly(k, e)), hasBackup: k.hasBackup,
       };
     };
     const own = keys.filter((k) => k.hasPrivate);
