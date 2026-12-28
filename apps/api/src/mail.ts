@@ -30,7 +30,7 @@ export function imapClient(c: ImapConfig, lookup: LookupFunction | undefined, ex
     greetingTimeout: 10_000,
     socketTimeout: 30_000,
     // the ID command (RFC 2971): server logs name this program, not the IMAP library it is built on
-    clientInfo: { name: "NCMail", version: SERVICE_VERSION, vendor: false, "support-url": "https://github.com/martindahlswe/ncmail/issues" },
+    clientInfo: { name: "NCMail", version: SERVICE_VERSION, vendor: false, os: false, "support-url": "https://github.com/martindahlswe/ncmail/issues" },
     ...extra,
   });
   guardSignIn(client, c);
