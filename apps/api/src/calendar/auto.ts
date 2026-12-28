@@ -13,6 +13,7 @@ import { discoverCalendars, getObject, getObjectTagged, homeUrl, normalizeBase, 
 import { myAnswer, parseIcs, toCalendarObject, type IcsEvent } from "./ics.ts";
 import { authInputs, domainOf, senderAuthenticated } from "../phishing.ts";
 import { authOf } from "../authserv.ts";
+import { moments } from "./moments.ts";
 import { calendarPartsOf } from "./parts.ts";
 import { creds as davCreds } from "../dav/routes.ts";
 import { setAnswer } from "../dav/events.ts";
@@ -285,6 +286,19 @@ export async function processInvites(log: Log, accountId?: string) {
   }
 }
 
+/**
+ * Who an invitation names, for the banner: the organizer first, then everyone invited, each once (Exchange also lists the
+ * organizer as an attendee) and with their answer. At most 200.
+ */
+export function invitedOf(e: IcsEvent): { email: string; name: string; answer: string; organizer: boolean }[] {
+  const out = new Map(e.organizer ? [[e.organizer.email, { email: e.organizer.email, name: e.organizer.name, answer: "", organizer: true }]] : []);
+  for (const a of e.attendees) {
+    if (out.size >= 200) break;
+    if (!out.has(a.email)) out.set(a.email, { email: a.email, name: a.name, answer: a.partstat.toLowerCase(), organizer: false });
+  }
+  return [...out.values()];
+}
+
 // ---- routes ----
 const cfgBody = z.object({ baseUrl: z.string().default(""), username: z.string().default(""), password: z.string().optional(), useConnection: z.boolean().optional() });
 const saveBody = cfgBody.extend({ calendarUrl: z.string().min(1), calendarName: z.string().default(""), autoImport: z.boolean().default(true) });
@@ -381,16 +395,21 @@ export async function calendarRoutes(app: FastifyInstance) {
   app.get<{ Params: { id: string } }>("/api/messages/:id/invite", async (req) => {
     const m = await loadMessage(req.params.id, req.owner);
     const parts = await icsParts(await raw(m));
-    const parsed = parts.map(parseIcs).find((p) => p.events.length);
-    if (!parsed) return null;
+    const found = parts.map((text) => ({ text, parsed: parseIcs(text) })).find((p) => p.parsed.events.length);
+    if (!found) return null;
+    const { parsed } = found;
     const e = parsed.events[0]!;
+    const seq = Math.max(0, ...parsed.events.map((x) => x.sequence));
     const link = await getLink(m.account_id);
     let { rows: [imp] } = await pool.query("select uid, href, status, sequence, answer, message_id from calendar_imports where account_id = $1 and uid = $2 and recurrence_id = ''", [m.account_id, e.uid]);
     if (imp && link) { try { imp.answer = await syncAnswer(app, link, imp, await myEmails(m.account_id)); } catch { /* the calendar is unreachable: show what we last knew */ } }
     return {
       method: parsed.method || "PUBLISH", summary: e.summary, start: e.start, end: e.end, allDay: e.allDay, location: e.location,
       description: e.description.slice(0, 8000), // for a meeting link (Talk, Teams, Google Meet) in the text
-      organizer: e.organizer, attendees: e.attendees.length, status: e.status,
+      organizer: e.organizer, attendees: e.attendees.length, invited: invitedOf(e), ...moments(found.text), status: e.status,
+      // a newer version of an event in your calendar that was not put in by itself (see importIcs): the banner says so and
+      // offers to apply it
+      newer: !!imp && imp.status !== "cancelled" && imp.answer !== "removed" && seq > imp.sequence && !["CANCEL", "REPLY"].includes(parsed.method),
       linked: !!link, calendarName: link?.calendarName ?? "", imported: imp?.status ?? null, answer: imp?.answer ?? "",
       calendarAppUrl: calendarAppUrl(link),
     };

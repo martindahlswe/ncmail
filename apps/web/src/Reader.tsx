@@ -1,11 +1,12 @@
 import { Fragment, memo, useEffect, useMemo, useRef, useState } from "react";
 import type { AccountSummary } from "@ncmail/shared";
 import { load as cload, peek, patchCached } from "./cache.ts";
-import { replyInit, forwardInit, forwardAsAttachmentInit, replyToListInit } from "./replies.ts";
+import { replyInit, forwardInit, forwardAsAttachmentInit, replyToListInit, senderFor } from "./replies.ts";
 import { allowImagesFrom, imagesAllowedFor, useReaderPrefs } from "./readerPrefs.ts";
 import { useIntegrations, type ToKind } from "./integrations.ts";
 import { api, can, folderPath, sortFolders, escapeHtml, fmtAddr, fmtSize, shownAddr, stripSubject, textToHtml, type BulkAction, type Folder, type MessageFull, type MessageItem } from "./api.ts";
 import { Avatar } from "./ThreadBits.tsx";
+import { inThreadOrder, peopleInWords, threadPeople, threadTitle } from "./threadHeader.ts";
 import { Icon, type IconName } from "./icons.tsx";
 import { IconButton, Menu, Skeleton, useDialog, useMedia, useToast, type MenuItem } from "./ui.tsx";
 import { SecurityBanner } from "./SecurityBanner.tsx";
@@ -59,8 +60,16 @@ function AutoFrame({ doc, recolorWith, sheet, onCannotRecolor }: { doc: string; 
     // jumps up and down. The height counts what sticks out of the <html> box too (body.scrollHeight), plus room for a
     // horizontal scrollbar when the message is wider than the frame. (documentElement.scrollHeight would never go below the
     // frame's current height, so it cannot be used to shrink.)
+    // A message wider than the frame (a newsletter made 640 px wide, say) is shrunk to fit, as mail apps do, down to 60%;
+    // wider than that, it scrolls sideways. Measured at its own size, so the scale doesn't feed on itself.
+    const zoom = parseFloat(d.body.style.zoom || "1");
+    const natural = d.documentElement.scrollWidth / zoom, room = d.documentElement.clientWidth;
+    const z = natural > room + 1 ? Math.max(0.6, Math.floor((room / natural) * 100) / 100) : 1;
+    if (z !== zoom) d.body.style.zoom = z === 1 ? "" : String(z);
     const bs = w.getComputedStyle(d.body);
-    const content = Math.max(d.documentElement.getBoundingClientRect().height, d.body.scrollHeight + parseFloat(bs.marginTop) + parseFloat(bs.marginBottom));
+    const body = z === 1 ? d.body.scrollHeight + parseFloat(bs.marginTop) + parseFloat(bs.marginBottom)
+      : d.body.getBoundingClientRect().height + (parseFloat(bs.marginTop) + parseFloat(bs.marginBottom)) * z;
+    const content = Math.max(d.documentElement.getBoundingClientRect().height, body);
     const hScrollbar = Math.max(0, w.innerHeight - d.documentElement.clientHeight);
     let h = Math.max(40, Math.ceil(content + hScrollbar));
     // Should anything still flip between two heights, settle on the larger one instead of jumping.
@@ -170,7 +179,23 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
   // cannot be turned around well), on a white sheet
   const look = useLook();
   // phones: the toolbar keeps to one row; marking, starring, snoozing and reporting spam move into More
-  const narrow = useMedia("(max-width: 560px)");
+  const phone = useMedia("(max-width: 560px)");
+  // and so does a narrow reading pane in a wide window: by the toolbar's own width, Reply and Move to drop their words
+  // first (tight), then the rest moves into More as on a phone (narrow)
+  const [barWidth, setBarWidth] = useState(Infinity);
+  // the toolbar comes and goes with the message's state: watched whenever it is another element than before
+  const watcher = useRef<{ el: Element | null; ro: ResizeObserver | null }>({ el: null, ro: null });
+  useEffect(() => {
+    const w = watcher.current, el = toolbar.current;
+    if (el === w.el || typeof ResizeObserver === "undefined") return;
+    w.ro?.disconnect();
+    w.el = el;
+    w.ro = el ? new ResizeObserver(([e]) => setBarWidth(e!.contentRect.width)) : null;
+    if (el) w.ro!.observe(el);
+  });
+  useEffect(() => () => watcher.current.ro?.disconnect(), []);
+  const narrow = phone || barWidth < 480;
+  const tight = narrow || barWidth < 690;
   const [original, setOriginal] = useState(false);
   const [asWritten, setAsWritten] = useState(false);
   useEffect(() => { setOriginal(false); setAsWritten(false); }, [item.id]);
@@ -338,7 +363,7 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
           <IconButton icon="chevronLeft" label="Back to the list" className="back" onClick={c.onBack} />
           {isDraft ? <button className="btn sm primary" data-compose onClick={editDraft}><Icon name="edit" size={14} /> Edit draft</button> : (
             <>
-              {narrow ? <IconButton icon="reply" label="Reply" hint={hint("reply")} onClick={() => reply(false)} />
+              {tight ? <IconButton icon="reply" label="Reply" hint={hint("reply")} onClick={() => reply(false)} />
                 : <button className="btn sm ghost" title={withHint("Reply", hint("reply"))} onClick={() => reply(false)}><Icon name="reply" size={15} /> Reply</button>}
               <IconButton icon="replyAll" label="Reply all" hint={hint("replyAll")} onClick={() => reply(true)} />
               {m.listPost && <IconButton icon="thread" label={`Reply to list (${m.listPost})`} hint={hint("replyList")} onClick={replyList} />}
@@ -357,7 +382,7 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
             {mayRemove && <Menu icon="clock" iconOnly label="Snooze" title={withHint("Snooze", hint("snooze"))} items={snoozeItems} />}
           </>}
           <span className="sep" />
-          {mayRemove && <Menu icon="move" label="Move to" title={withHint("Move to", hint("move"))} iconOnly={narrow} filterable items={sameAcct.filter((f) => f.id !== folder.id && can(f, "i")).map((f) => ({ label: folderPath(f), onClick: () => run("move", f) }))} />}
+          {mayRemove && <Menu icon="move" label="Move to" title={withHint("Move to", hint("move"))} iconOnly={tight} filterable items={sameAcct.filter((f) => f.id !== folder.id && can(f, "i")).map((f) => ({ label: folderPath(f), onClick: () => run("move", f) }))} />}
           {!narrow && <Menu icon="copy" iconOnly label="Copy to" filterable items={sameAcct.filter((f) => can(f, "i")).map((f) => ({ label: folderPath(f), onClick: () => copyTo(f) }))} />}
           {mayFlag && <Menu icon="tag" iconOnly label="Labels" items={allLabels.length ? allLabels.map((l) => ({ label: l.name, checked: (m.labels ?? []).includes(l.slug), onClick: () => toggleLabel(l.slug) })) : [{ label: noLabelsYet(c.accounts.find((a) => a.id === folder.accountId)), disabled: true, onClick: () => {} }]} />}
           <span style={{ flex: 1 }} />
@@ -405,6 +430,7 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
                 {known === false && <>{" · "}<button className="btn link" onClick={(e) => { e.stopPropagation(); addContact(); }}>Add to contacts</button></>}
                 {m.unsubscribe && !unsubscribed && <>{" · "}<button className="btn link" onClick={(e) => { e.stopPropagation(); unsubscribe(); }}>Unsubscribe</button></>}
               </div>
+              {m.forwardedFrom && <ForwardedLine from={m.forwardedFrom} replyFrom={senderFor(m, c.accounts, folder.accountId).identity?.email} />}
               {(m.labels ?? []).length > 0 && <div className="reader-labels">{(m.labels ?? []).map((slug) => { const l = allLabels.find((x) => x.slug === slug); return <span key={slug} className="label-chip" style={labelChipStyle(l)}>{l?.name ?? slug}</span>; })}</div>}
               {details && (
                 <div className="sender-meta reader-details">
@@ -412,7 +438,7 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
                   <div>To: {people(m.to)}</div>
                   {m.cc.length > 0 && <div>Cc: {people(m.cc)}</div>}
                   {m.auth?.present && <div>Sender checks: SPF {m.auth.spf || "n/a"} · DKIM {m.auth.dkim || "n/a"} · DMARC {m.auth.dmarc || "n/a"}</div>}
-                  {m.replyTo.length > 0 && <div>Reply-To: {m.replyTo.map(shownAddr).join(", ")}</div>}
+                  {m.replyTo.length > 0 && <div>Reply-To: {people(m.replyTo)}</div>}
                 </div>
               )}
             </div>
@@ -475,15 +501,28 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
   );
 }
 
+/** A server passed this on to you from someone else's address (another mailbox's forwarding rule, say): from where, and
+ *  which of your addresses a reply goes out from, since it isn't the one the sender wrote to. */
+function ForwardedLine({ from, replyFrom }: { from: string; replyFrom?: string }) {
+  return (
+    <div className="sender-meta forwarded-line">
+      <Icon name="forward" size={12} /> Forwarded to you from {from}
+      {replyFrom && replyFrom.toLowerCase() !== from.toLowerCase() && <> · replies go from {replyFrom}</>}
+    </div>
+  );
+}
+
 interface ThreadItem extends MessageItem { folderId: string; folderName: string }
 
-/** A whole conversation, oldest first. Unread messages and the newest one start expanded. */
+/** A whole conversation, oldest first or newest first (Settings › Reading, or the menu above it). Unread messages and the newest
+ *  one start expanded. */
 function ThreadView({ threadId, folder, onEmpty, ...c }: Common & { threadId: string; folder: Folder; onEmpty: () => void }) {
   const [items, setItems] = useState<ThreadItem[] | null>(null);
   const [open, setOpen] = useState<Set<string>>(new Set());
   const [err, setErr] = useState("");
   const seenIds = useRef(new Set<string>());
   const dialog = useDialog();
+  const [order, setOrder] = usePref("threadOrder");
 
   // "initial": opening the conversation. "revalidate": the server's answer after it was shown from the cache, which may be
   // stale (moved mail comes back with new ids, e.g. after an Undo), so messages it did not know open as if just opened.
@@ -520,7 +559,9 @@ function ThreadView({ threadId, folder, onEmpty, ...c }: Common & { threadId: st
   if (err) return <div className="reader-empty"><div className="note error">{err}</div></div>;
   if (!items) return <div className="reader-loading"><Skeleton label="Loading the conversation" lines={4} /></div>;
   const last = items[items.length - 1]!;
-  const people = new Set(items.map((m) => (m.fromAddr || m.fromName).toLowerCase())).size;
+  const { title, external } = threadTitle(last.subject);
+  const people = threadPeople(items, c.accounts.flatMap((a) => [a.email, ...a.identities.map((i) => i.email)]));
+  const allOpen = items.every((m) => open.has(m.id));
   const primaryId = [...items].reverse().find((m) => open.has(m.id))?.id;
   // Deleting the conversation: every message in it you may remove goes to Trash (your replies in Sent too). Opened from
   // Trash, it deletes forever, and only what is in Trash: a conversation never takes mail from Trash along otherwise.
@@ -540,20 +581,33 @@ function ThreadView({ threadId, folder, onEmpty, ...c }: Common & { threadId: st
   return (
     <div className="reader">
       <div className="thread-banner">
-        <span className="thread-badge"><Icon name="thread" size={13} /> Conversation</span>
-        <h2>{stripSubject(last.subject) || "(no subject)"}</h2>
-        <div className="thread-meta">
-          <span className="hint">{items.length} messages · {people} {people === 1 ? "person" : "people"}</span>
-          <button className="btn link" onClick={() => setOpen(open.size === items.length ? new Set() : new Set(items.map((m) => m.id)))}>
-            {open.size === items.length ? "Collapse all" : "Expand all"}
-          </button>
-          {removable.length > 0 && (
-            <button className="btn ghost danger" onClick={deleteAll}><Icon name="trash" size={14} /> {fromTrash ? "Delete conversation forever…" : "Delete conversation"}</button>
-          )}
+        <div className="thread-head">
+          <div className="thread-about">
+            <div className="thread-title">
+              <h2 title={last.subject || undefined}>{title || "(no subject)"}</h2>
+              {external && <span className="chip warn" title="The subject is marked as mail from outside the organisation">External</span>}
+            </div>
+            <div className="thread-meta">
+              <span className="thread-faces">{people.slice(0, 4).map((p) => <Avatar key={p.address || p.name} name={p.name} address={p.address} small className="tiny" />)}</span>
+              <span className="thread-names" title={people.map((p) => p.name).join(", ")}>{peopleInWords(people)}</span>
+              <span className="thread-count">{items.length.toLocaleString()} {items.length === 1 ? "message" : "messages"}</span>
+              <span className="thread-people">{people.length.toLocaleString()} {people.length === 1 ? "person" : "people"}</span>
+            </div>
+          </div>
+          <div className="thread-tools">
+            <Menu align="right" icon="sort" label={order === "newest" ? "Newest first" : "Oldest first"}
+              title="Change the order of the messages in conversations (also in Settings › Reading)"
+              items={[{ label: "Newest first", checked: order === "newest", onClick: () => setOrder("newest") }, { label: "Oldest first", checked: order !== "newest", onClick: () => setOrder("oldest") }]} />
+            <IconButton icon={allOpen ? "collapseAll" : "expandAll"} label={allOpen ? "Collapse all" : "Expand all"} onClick={() => setOpen(allOpen ? new Set() : new Set(items.map((m) => m.id)))} />
+            {removable.length > 0 && <>
+              <span className="thread-sep" aria-hidden="true" />
+              <IconButton icon="trash" className="thread-delete" label={fromTrash ? "Delete conversation forever…" : "Delete conversation"} onClick={deleteAll} />
+            </>}
+          </div>
         </div>
       </div>
       <div className="thread-list">
-        {items.map((m) => (
+        {inThreadOrder(items, order).map((m) => (
           <MessageView key={m.id} item={m} inThread primary={m.id === primaryId} folder={c.folders.find((f) => f.id === m.folderId) ?? folder} {...c}
             expanded={open.has(m.id)}
             onToggle={() => setOpen((cur) => { const n = new Set(cur); n.has(m.id) ? n.delete(m.id) : n.add(m.id); return n; })}

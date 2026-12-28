@@ -52,12 +52,20 @@ export async function loadMessage(id: string, owner: string) {
 }
 
 /** The columns listItem reads (and thread_id, for conversations): list queries select only these, not the whole row. */
-export const LIST_COLS = "m.id, m.uid, m.subject, m.from_name, m.from_addr, m.date, m.flags, m.has_attachments, m.size, m.thread_id, m.unverified, m.can_unsubscribe";
+export const LIST_COLS = "m.id, m.uid, m.subject, m.from_name, m.from_addr, m.date, m.flags, m.has_attachments, m.size, m.thread_id, m.unverified, m.can_unsubscribe, m.to_addrs, m.cc_addrs";
+/** The most recipients a list row carries: enough for a row's width; the rest are counted. */
+const LIST_TO_MAX = 5;
+/** Who a message went to (To, then Cc): Sent and Drafts rows show it. */
+export function sentTo(r: { to_addrs?: any; cc_addrs?: any }): { toList?: { name: string; address: string }[]; toMore?: number } {
+  const all = [...(Array.isArray(r.to_addrs) ? r.to_addrs : []), ...(Array.isArray(r.cc_addrs) ? r.cc_addrs : [])]
+    .map((a: any) => ({ name: String(a?.name ?? ""), address: String(a?.address ?? "") })).filter((a) => a.name || a.address);
+  return { ...(all.length ? { toList: all.slice(0, LIST_TO_MAX) } : {}), ...(all.length > LIST_TO_MAX ? { toMore: all.length - LIST_TO_MAX } : {}) };
+}
 export const listItem = (r: any) => ({
   labels: labelsOf(r.flags),
   id: r.id, uid: r.uid, subject: r.subject, fromName: r.from_name, fromAddr: r.from_addr,
   date: r.date.toISOString(), seen: r.flags.includes("\\Seen"), flagged: r.flags.includes("\\Flagged"),
-  answered: r.flags.includes("\\Answered"), hasAttachments: r.has_attachments, size: r.size,
+  answered: r.flags.includes("\\Answered"), hasAttachments: r.has_attachments, size: r.size, ...sentTo(r),
   // the receiving server could not confirm the sender (sync.ts: judgeSenders); only sent when true
   ...(r.unverified ? { unverified: true } : {}),
   // its conversation is muted (mute.ts: markMuted); only sent when true
@@ -121,12 +129,14 @@ export async function mailRoutes(app: FastifyInstance) {
     syncError: r.sync_error, syncing: isSyncing(`f:${r.id}`) || isSyncing(`a:${r.account_id}`) || isSyncing(`o:${r.id}`) || isRetrying(String(r.id)),
     queued: isQueued(String(r.id)), olderOnServer: r.unsynced_older ?? 0,
     namespace: r.namespace ?? "personal", sharedOwner: r.shared_owner ?? null, rights: r.rights ?? null,
+    // your own folders kept under a prefix ("INBOX.Projects"): the list's top level is below it
+    ...(r.folder_prefix && (r.namespace ?? "personal") === "personal" && r.path.length > r.folder_prefix.length && r.path.startsWith(r.folder_prefix) ? { prefix: r.folder_prefix } : {}),
   });
 
   app.get<{ Params: { id: string } }>("/api/accounts/:id/folders", async (req) => {
     // someone else's folder the server lists but will not open, and that holds nothing mirrored, is left out (see sync.ts)
     const { rows } = await pool.query(
-      `select * from folders f where account_id = $1
+      `select f.*, a.folder_prefix from folders f join accounts a on a.id = f.account_id where f.account_id = $1
          and not ((f.unavailable_at is not null or f.open_refused_at is not null) and f.namespace <> 'personal' and not exists (select 1 from messages m where m.folder_id = f.id))`,
       [req.params.id]);
     const rank = (r: any) => { const i = ORDER.indexOf(r.special_use); return i < 0 ? 99 : i; };
@@ -134,7 +144,7 @@ export async function mailRoutes(app: FastifyInstance) {
   });
 
   app.get<{ Params: { id: string } }>("/api/folders/:id", async (req, reply) => {
-    const { rows } = await pool.query("select f.* from folders f join accounts a on a.id = f.account_id where f.id = $1 and a.owner = $2", [req.params.id, req.owner]);
+    const { rows } = await pool.query("select f.*, a.folder_prefix from folders f join accounts a on a.id = f.account_id where f.id = $1 and a.owner = $2", [req.params.id, req.owner]);
     if (!rows[0]) return reply.code(404).send({ error: "Folder not found" });
     return folderOut(rows[0]);
   });
@@ -268,6 +278,17 @@ export async function mailRoutes(app: FastifyInstance) {
     return { body: (cache.headers as any).secure ? cache : await storeBody(String(m.id), cache), raw };
   };
 
+  /**
+   * Whom a forwarded message was forwarded from: only someone else's address. One of your own (an alias that forwards to
+   * you, your own rule) or the sender's (mail passed on by whoever wrote it) says nothing new.
+   */
+  const forwardedFrom = async (m: any, h: any): Promise<{ forwardedFrom?: string }> => {
+    const a = String(h?.forwardedFor ?? "");
+    if (!a || a === String(m.from_addr ?? "").toLowerCase() || (h.deliveredTo ?? []).includes(a)) return {};
+    const { rowCount } = await pool.query("select 1 from identities where account_id = $1 and lower(email) = $2 union all select 1 from accounts where id = $1 and lower(email) = $2", [m.account_id, a]);
+    return rowCount ? {} : { forwardedFrom: a };
+  };
+
   app.get<{ Params: { id: string } }>("/api/messages/:id", async (req) => {
     const m = await loadMessage(req.params.id, req.owner);
     let { body, raw } = await bodyOf(m);
@@ -285,7 +306,7 @@ export async function mailRoutes(app: FastifyInstance) {
         // the outer message's headers say who it came through (Return-Path) and which list
         // ...and the list's posting address only comes from the inner part when the sender's signature vouches for it
         listPost: (r.security?.encryption?.status === "decrypted" && r.security.encryption.authenticated === false ? undefined : cache.headers.listPost) ?? body.headers.listPost,
-        receipt: body.headers.receipt } };
+        receipt: body.headers.receipt, forwardedFor: body.headers.forwardedFor } };
     }
     // the sender's key that came along (Autocrypt), kept by the account's choice; in the background, never in the way
     noteAutocrypt({ accountId: m.account_id, owner: req.owner, folderSpecial: m.folder_special, from: m.from_addr ?? "",
@@ -315,6 +336,7 @@ export async function mailRoutes(app: FastifyInstance) {
       folderId: m.folder_id, accountId: m.account_id,
       to: m.to_addrs, cc: m.cc_addrs,
       messageId: m.message_id, references: body.headers?.references ?? m.refs, replyTo: body.headers?.replyTo ?? [], deliveredTo: body.headers?.deliveredTo ?? [],
+      ...(await forwardedFrom(m, body.headers)),
       unsubscribe: unsubscribeOffer(outer?.unsubscribe, auth, m.folder_special, m.from_addr ?? ""),
       listPost: body.headers?.listPost ?? null,
       // a request for a read receipt that may be answered (the reader asks first, unless that is switched off)

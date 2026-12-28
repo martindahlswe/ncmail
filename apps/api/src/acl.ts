@@ -25,6 +25,12 @@ export function namespaceOf(client: ImapFlow, path: string): { kind: NamespaceKi
   return { kind: "personal", owner: null };
 }
 
+/** The prefix the server keeps your own folders under ("INBOX." on Courier, Cyrus and many hosting setups), or "". */
+export function ownPrefix(client: Pick<ImapFlow, "namespace">): string {
+  const p = (client.namespace as any)?.prefix;
+  return typeof p === "string" ? p : "";
+}
+
 /** NCMAIL_NO_ACL turns the ACL commands off (for a server that crashes on them): shared folders then work without rights or sharing. */
 export const supportsAcl = (client: ImapFlow) => !process.env.NCMAIL_NO_ACL && (client.capabilities?.has("ACL") ?? false);
 

@@ -3,6 +3,7 @@
  * newsletter or mailing list, or a notification sent by a machine.
  *  - a notification says so (Auto-Submitted other than "no", RFC 3834), or comes from an address nobody reads
  *    (noreply@, notifications@, mailer-daemon@ and the like)
+ *    (mail a mailbox rule in Exchange passed on is marked Auto-Submitted too, but is as its sender wrote it: see forwardedByRule)
  *  - a newsletter or mailing list carries a List-Unsubscribe or List-Id (RFC 2369, 2919), or Precedence bulk, list or junk
  *  - anything else is from a person
  * What the headers can't tell is decided where the mail is stored: your own mail, and replies in a conversation you took
@@ -11,10 +12,10 @@
 export type Category = "people" | "newsletter" | "notification";
 
 /** The header fields the kind is told from (fetched with each message, sync.ts). */
-export const CATEGORY_HEADERS = ["list-id", "list-unsubscribe", "precedence", "auto-submitted"];
+export const CATEGORY_HEADERS = ["list-id", "list-unsubscribe", "precedence", "auto-submitted", "resent-from", "x-ms-exchange-generated-message-source"];
 
 /** What the headers say: unfolded values, or null when the header isn't there. */
-export interface Signals { listId: string | null; listUnsubscribe: string | null; precedence: string | null; autoSubmitted: string | null }
+export interface Signals { listId: string | null; listUnsubscribe: string | null; precedence: string | null; autoSubmitted: string | null; forwardedByRule?: boolean }
 
 /** The first value of a header field in a header block, unfolded; null when it isn't there. */
 function first(block: string, name: string): string | null {
@@ -27,6 +28,8 @@ function first(block: string, name: string): string | null {
 export const signalsOf = (block: string): Signals => ({
   listId: first(block, "list-id"), listUnsubscribe: first(block, "list-unsubscribe"),
   precedence: first(block, "precedence"), autoSubmitted: first(block, "auto-submitted"),
+  // Exchange marks what an inbox rule forwards or redirects as sent by itself: the rule is a machine, the mail may not be
+  forwardedByRule: !!first(block, "resent-from") && first(block, "x-ms-exchange-generated-message-source")?.toLowerCase() === "mailbox rules agent",
 });
 
 /** The start of an address nobody reads (before the @, with any +tag left off). */
@@ -45,7 +48,7 @@ export function isNoReply(addr: string): boolean {
 /** The kind of a message from its sender's address and its headers. */
 export function classify(fromAddr: string, s: Signals): Category {
   const present = (v: string | null) => !!v && v.trim() !== "";
-  const auto = (s.autoSubmitted ?? "").trim().toLowerCase();
+  const auto = (s.forwardedByRule ? "" : s.autoSubmitted ?? "").trim().toLowerCase();
   // "no" (or a value that starts with it, as "no; comment") means sent by a person
   if ((auto && auto.split(/[; ]/)[0] !== "no") || isNoReply(fromAddr)) return "notification";
   const precedence = (s.precedence ?? "").trim().toLowerCase();

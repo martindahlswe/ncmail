@@ -17,7 +17,7 @@ import { domainOf, headerValues, isUnverified, newestSeen, seenOf, senderVerdict
 import { learnServerName, TRUST_COLS, trustFrom } from "./authserv.ts";
 import { shownName, shownSubject } from "./shown.ts";
 import { mayHoldInvite } from "./calendar/parts.ts";
-import { QUARANTINE_RIGHTS, QUARANTINE_SQL, droppedOn, isNoPerm, isQuarantined, lacksRead, myRights, namespaceOf, noteDrop, supportsAcl } from "./acl.ts";
+import { QUARANTINE_RIGHTS, QUARANTINE_SQL, droppedOn, isNoPerm, isQuarantined, lacksRead, myRights, namespaceOf, noteDrop, ownPrefix, supportsAcl } from "./acl.ts";
 
 /**
  * IMAP -> Postgres mirror.
@@ -624,6 +624,7 @@ export async function syncFolderListNow(client: ImapFlow, accountId: string): Pr
   const probe: { id: string; path: string }[] = []; // someone else's folders to check can be opened
   const acl = supportsAcl(client);
   await pool.query("update accounts set supports_acl = $2 where id = $1 and supports_acl is distinct from $2", [accountId, acl]);
+  const { rowCount: prefixChanged } = await pool.query("update accounts set folder_prefix = $2 where id = $1 and folder_prefix <> $2", [accountId, ownPrefix(client)]);
   const { rows: known } = await pool.query(
     "select path, rights, open_refused_at, unavailable_at, drops, dropped_at from folders where account_id = $1 and namespace <> 'personal'", [accountId]);
   const before = new Map(known.map((r) => [r.path as string, r]));
@@ -683,7 +684,7 @@ export async function syncFolderListNow(client: ImapFlow, accountId: string): Pr
     throw lost(err);
   }
   const idOf = new Map(saved.map((r) => [r.path as string, String(r.id)]));
-  let changed = Number(saved[0]?.touched ?? 0) > 0;
+  let changed = Number(saved[0]?.touched ?? 0) > 0 || !!prefixChanged;
   for (const e of entries) {
     const id = idOf.get(e.path);
     if (!id) continue;

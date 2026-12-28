@@ -21,6 +21,10 @@ const DEFAULTS = {
   smartStarred: true, smartUnread: true,
   /** The split inbox was on when last heard (the server keeps the switch, screener.ts): the Inbox waits for its tabs then. */
   splitInbox: false,
+  /** The strip that offers the split inbox was answered (turned on, or Not now): it is not shown again. */
+  splitHintDone: false,
+  /** The order of the messages in an opened conversation. */
+  threadOrder: "oldest" as "oldest" | "newest",
   /** New messages are written as rich text or plain text (each message can switch, from More in the composer). */
   composeFormat: "rich" as "rich" | "plain",
   /** A reply to a plain-text message starts as plain text, one to a rich message as rich text. */
@@ -36,7 +40,7 @@ const LEGACY: Partial<Record<keyof Prefs, string>> = { threads: "ncmail.threads"
 
 /** The values a choice may take; anything else stored reads as the default. */
 const CHOICES: Partial<Record<keyof Prefs, string[]>> = {
-  density: ["comfortable", "compact"], listLayout: ["comfortable", "compact", "preview", "table"], readingPane: ["right", "below", "off"], composeFormat: ["rich", "plain"],
+  density: ["comfortable", "compact"], listLayout: ["comfortable", "compact", "preview", "table"], readingPane: ["right", "below", "off"], composeFormat: ["rich", "plain"], threadOrder: ["oldest", "newest"],
 };
 
 export function getPref<K extends keyof Prefs>(k: K): Prefs[K] {

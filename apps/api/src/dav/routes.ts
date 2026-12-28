@@ -82,13 +82,13 @@ const BATCH = 25;
 type CardRow = { href: string; etag: string; sealed: string } & Summary;
 const toRow = (x: { url: string; etag: string; data: string }): CardRow => ({ href: x.url, etag: x.etag, sealed: seal("card", x.data, x.url).toString("base64"), ...summaryOf(x.data) });
 const insertCards = (db: { query: typeof pool.query }, bookId: string, rows: CardRow[]) => rows.length ? db.query(
-  `insert into dav_contacts (collection_id, href, name, emails, org, phones, etag, sealed, uid, categories, kind, members)
+  `insert into dav_contacts (collection_id, href, name, emails, org, phones, etag, sealed, uid, categories, kind, members, photo)
    select $1, t.href, t.name, array(select jsonb_array_elements_text(t.emails)), t.org, array(select jsonb_array_elements_text(t.phones)), t.etag, decode(t.sealed, 'base64'),
-     t.uid, array(select jsonb_array_elements_text(t.categories)), t.kind, array(select jsonb_array_elements_text(t.members))
-   from jsonb_to_recordset($2::jsonb) as t(href text, name text, emails jsonb, org text, phones jsonb, etag text, sealed text, uid text, categories jsonb, kind text, members jsonb)
+     t.uid, array(select jsonb_array_elements_text(t.categories)), t.kind, array(select jsonb_array_elements_text(t.members)), t.photo
+   from jsonb_to_recordset($2::jsonb) as t(href text, name text, emails jsonb, org text, phones jsonb, etag text, sealed text, uid text, categories jsonb, kind text, members jsonb, photo text)
    where exists (select 1 from dav_collections where id = $1 and enabled) -- not into a book switched off meanwhile
    on conflict (collection_id, href) do update set name = excluded.name, emails = excluded.emails, org = excluded.org, phones = excluded.phones,
-     etag = excluded.etag, sealed = excluded.sealed, uid = excluded.uid, categories = excluded.categories, kind = excluded.kind, members = excluded.members`, [bookId, JSON.stringify([...new Map(rows.map((r) => [r.href, r])).values()])]) : Promise.resolve(); // one row per card, even if an answer names it twice
+     etag = excluded.etag, sealed = excluded.sealed, uid = excluded.uid, categories = excluded.categories, kind = excluded.kind, members = excluded.members, photo = excluded.photo`, [bookId, JSON.stringify([...new Map(rows.map((r) => [r.href, r])).values()])]) : Promise.resolve(); // one row per card, even if an answer names it twice
 
 /**
  * Brings one address book's copy up to date: the server lists its cards with their ETags, cards that are gone are removed, and

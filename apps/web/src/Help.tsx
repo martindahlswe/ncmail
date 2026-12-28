@@ -7,10 +7,10 @@ import { useKeyMap } from "./commands.ts";
 const K = ({ children }: { children: React.ReactNode }) => <kbd>{children}</kbd>;
 type Group = { title: string; rows: [React.ReactNode, string][]; note?: string };
 
-/** A command's shortcuts as keys: alternatives side by side, a sequence as "g then i". */
+/** A command's shortcuts as keys: alternatives with "or" between them, a sequence as "g then i". */
 export function Keys({ list }: { list: string[] }) {
   return <>{list.map((k, n) => (
-    <Fragment key={k}>{n > 0 && " "}{shortcutKeys(k).map((step, i) => <Fragment key={i}>{i > 0 && " then "}{step.map((x, j) => <Fragment key={j}>{j > 0 && " "}<K>{x}</K></Fragment>)}</Fragment>)}</Fragment>
+    <Fragment key={k}>{n > 0 && <span className="keys-or">or</span>}{shortcutKeys(k).map((step, i) => <Fragment key={i}>{i > 0 && " then "}{step.map((x, j) => <Fragment key={j}>{j > 0 && " "}<K>{x}</K></Fragment>)}</Fragment>)}</Fragment>
   ))}</>;
 }
 // the groups, from the one list of commands (shortcuts.ts), with the keys as they are set now
@@ -50,7 +50,8 @@ export function Help({ onClose }: { onClose: () => void }) {
     <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className="modal lg" role="dialog" aria-label="Keyboard shortcuts">
         <div className="modal-head"><b>Keyboard shortcuts</b><span style={{ flex: 1 }} /><IconButton icon="x" label="Close" hint="Esc" onClick={onClose} /></div>
-        <p className="hint help-intro">
+        {/* the focus starts here (modalFocus.ts looks for [autofocus]), so the list opens at its top */}
+        <p className="hint help-intro" tabIndex={-1} ref={(e) => e?.setAttribute("autofocus", "")}>
           {(map.palette?.length ?? 0) > 0 && <><Keys list={map.palette!.slice(0, 1)} /> finds any command, folder, label or person. </>}
           Right-click, the menu key or <kbd>Shift</kbd> <kbd>F10</kbd> opens more actions for whatever has the focus.
           {" "}<button type="button" className="btn link" onClick={change}>Change shortcuts…</button>

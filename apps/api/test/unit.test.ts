@@ -1904,7 +1904,7 @@ describe("the split inbox's kinds of mail (category.ts)", async () => {
 
   it("reads the signals from the header block, and whether there is a way to unsubscribe", () => {
     const s = signalsOf("From: News <news@shop.test>\r\nList-Unsubscribe: <https://shop.test/u?x=1>,\r\n <mailto:u@shop.test>\r\nPrecedence: bulk\r\n\r\n");
-    expect(s).toEqual({ listId: null, listUnsubscribe: "<https://shop.test/u?x=1>, <mailto:u@shop.test>", precedence: "bulk", autoSubmitted: null });
+    expect(s).toEqual({ listId: null, listUnsubscribe: "<https://shop.test/u?x=1>, <mailto:u@shop.test>", precedence: "bulk", forwardedByRule: false, autoSubmitted: null });
     expect(offersUnsubscribe(s.listUnsubscribe)).toBe(true);
     expect(offersUnsubscribe("<mailto:u@shop.test>")).toBe(true);
     expect(offersUnsubscribe("<javascript:alert(1)>")).toBe(false);

@@ -1,5 +1,6 @@
 import { isolated, parseAnswer } from "./bidi.ts";
 import { fmtMediumDate, fmtShortDate, fmtTime } from "./format.ts";
+import { ownPath } from "./folderDrag.ts";
 export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   // Only declare JSON when there is a body: Fastify rejects an empty body with a JSON content-type.
   const headers = init?.body != null ? { "content-type": "application/json" } : undefined;
@@ -27,6 +28,9 @@ export interface Folder {
   namespace?: "personal" | "other" | "shared"; sharedOwner?: string | null;
   /** IMAP rights in a shared folder (RFC 4314), null when everything is allowed. */
   rights?: string | null;
+  /** The prefix the server keeps your own folders under ("INBOX." on Courier, Cyrus and many hosting setups), on the
+   *  folders under it: the top of the folder list, so "INBOX.Projects" is "Projects" at the top. */
+  prefix?: string;
 }
 /** Whether a folder allows these IMAP rights: w = flags, s = read state, i = add mail, t+e = delete/move away, k = subfolders. */
 export const can = (f: { rights?: string | null } | null | undefined, rights: string) => !f?.rights || [...rights].every((r) => f.rights!.includes(r));
@@ -49,6 +53,8 @@ export interface MessageItem {
   threadId?: string | null; count?: number; unseenCount?: number; names?: string[];
   /** Search results only */
   folderId?: string; folderName?: string;
+  /** Who it was sent to: its first To and then Cc addresses (at most 5; only sent when there are any), and how many more */
+  toList?: Addr[]; toMore?: number;
 }
 export type SignatureStatus = "valid" | "untrusted" | "mismatch" | "expired" | "invalid" | "unknown-key";
 export interface SecurityInfo {
@@ -64,6 +70,8 @@ export interface MessageFull extends MessageItem {
   folderId: string; to: Addr[]; cc: Addr[]; messageId: string | null; references: string[]; replyTo: Addr[];
   /** Your addresses the server delivered it to (Delivered-To, X-Original-To). */
   deliveredTo?: string[];
+  /** Whom a server forwarded it to you from (someone else's address; left out when nobody did). */
+  forwardedFrom?: string;
   /** How to leave the mailing list this came from: the service posts for you (one-click), mails the list, or you open its page. */
   unsubscribe?: { method: "one-click" | "mail" | "link"; target: string } | null;
   /** The mailing list's posting address (List-Post), for "Reply to list". */
@@ -86,13 +94,15 @@ export interface ListPage {
 }
 export interface SearchState { q: string; scope: "all" | "folder"; text: boolean; onScope: (s: "all" | "folder") => void; onText: (t: boolean) => void; onClear: () => void }
 
-/** "Clients/Acme": a folder's full path, shown the same way whatever separator the server uses. */
-export const folderPath = (f: { path: string; delimiter: string | null; specialUse: string | null }) =>
-  f.specialUse === "\\Inbox" ? "Inbox" : f.path.split(f.delimiter || "/").filter(Boolean).join("/");
+/** A folder's own name as shown: the Inbox always as "Inbox" (most servers call it INBOX), any other as the server names it. */
+export const folderName = (f: { name: string; specialUse: string | null }) => (f.specialUse === "\\Inbox" ? "Inbox" : f.name);
+/** "Clients/Acme": a folder's full path, shown the same way whatever separator (and prefix) the server uses. */
+export const folderPath = (f: { path: string; delimiter: string | null; specialUse: string | null; prefix?: string }) =>
+  f.specialUse === "\\Inbox" ? "Inbox" : ownPath(f).split(f.delimiter || "/").filter(Boolean).join("/");
 const SPECIAL = ["\\Inbox", "\\Drafts", "\\Sent", "\\Archive", "\\Junk", "\\Trash"];
 /** Folders in the order people expect: the standard ones first, then the rest by path, so subfolders sit under their parents. */
 const folderCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" }); // (one collator: localeCompare with options builds a new one per comparison)
-export const sortFolders = <T extends { path: string; delimiter: string | null; specialUse: string | null }>(list: T[]) =>
+export const sortFolders = <T extends { path: string; delimiter: string | null; specialUse: string | null; prefix?: string }>(list: T[]) =>
   list.map((f) => { const r = SPECIAL.indexOf(f.specialUse ?? ""); return { f, r: r < 0 ? 99 : r, p: folderPath(f) }; })
     .sort((a, b) => a.r - b.r || folderCollator.compare(a.p, b.p)).map((x) => x.f);
 

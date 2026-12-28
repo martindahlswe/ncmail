@@ -142,6 +142,24 @@ describe("contacts", () => {
     const r = await call("/contacts?q=zo");
     expect(r.data).toEqual(expect.arrayContaining([expect.objectContaining({ email: "zoe.lindqvist@example.org", name: "Zoë Lindqvist", source: "contacts" })]));
   });
+  it("show their photos on mail from any of their addresses", async () => {
+    const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    const card = (photo: string) => `BEGIN:VCARD\r\nVERSION:3.0\r\nUID:pia\r\nFN:Pia\r\nEMAIL:Pia@example.org\r\nEMAIL:p@home.example\r\n${photo}END:VCARD\r\n`;
+    await dav(`/${USER}/contacts/pia.vcf`, "PUT", card(`PHOTO;ENCODING=b;TYPE=PNG:${png}\r\n`), "text/vcard");
+    expect((await call(`/dav/accounts/${accountId}/refresh`, { method: "POST" })).status).toBeLessThan(300);
+    const photos = await waitFor(async () => { const r = (await call("/addressbook/photos")).data; return r["pia@example.org"] && r; }, { what: "the photo" });
+    expect(photos["p@home.example"]).toEqual(photos["pia@example.org"]);
+    expect(photos["zoe.lindqvist@example.org"]).toBeUndefined();
+    const { id, v } = photos["pia@example.org"];
+    const r = await fetch(`${API_URL}/api/addressbook/photo?id=${id}&v=${v}`);
+    expect(r.headers.get("content-type")).toBe("image/png");
+    expect(r.headers.get("cache-control")).toContain("private");
+    expect(Buffer.from(await r.arrayBuffer()).toString("base64")).toBe(png);
+    expect((await call(`/addressbook/photo?id=nobody`)).status).toBe(404);
+    await dav(`/${USER}/contacts/pia.vcf`, "PUT", card(""), "text/vcard");
+    await call(`/dav/accounts/${accountId}/refresh`, { method: "POST" });
+    await waitFor(async () => !(await call("/addressbook/photos")).data["pia@example.org"], { what: "the photo to go" });
+  });
   it("go when the connection is removed (and with it the calendar for invitations)", async () => {
     expect((await call(`/dav/accounts/${accountId}`, { method: "DELETE" })).status).toBe(204);
     expect((await call("/accounts")).data.filter((a: any) => a.email === user(45)).length).toBe(1);

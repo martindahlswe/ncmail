@@ -245,13 +245,26 @@ html:root .settings-panel input[type="checkbox"]:disabled { opacity: .5; cursor:
 .nav-footer { border-top: 1px solid var(--c-border); padding-top: 8px; display: grid; gap: 2px; }
 .nav-row { display: flex; align-items: center; border-radius: var(--r); }
 .nav-row.drop { background: var(--c-accent-soft); box-shadow: inset 0 0 0 1.5px var(--c-primary); }
+.nav-heading-row.drop { background: var(--c-accent-soft); box-shadow: inset 0 0 0 1.5px var(--c-primary); border-radius: var(--r-sm, 6px); }
+.nav-drop-hint { font-size: 11px; color: var(--c-primary); white-space: nowrap; margin-left: auto; padding-right: 4px; }
+.nav-item[draggable="true"] { -webkit-user-drag: element; }
 .nav-item { display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0; height: 34px; padding: 0 10px; border: 0; border-radius: var(--r); background: none; text-align: left; cursor: pointer; color: color-mix(in srgb, var(--c-text) 82%, var(--c-bg)); font-weight: 500; }
 .nav-item:hover { background: var(--c-hover); }
 .nav-item.active { background: var(--c-accent-soft); color: var(--c-primary); font-weight: 650; }
 .nav-item .icon { color: var(--c-muted); } .nav-item.active .icon { color: var(--c-primary); }
 .nav-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.nav-count { font-size: 12px; color: var(--c-muted); font-variant-numeric: tabular-nums; font-weight: 600; }
+.nav-count { font-size: 12px; color: var(--c-muted); font-variant-numeric: tabular-nums; font-weight: 400; }
 .nav-item.active .nav-count { color: var(--c-primary); }
+/* a folder with unread mail: its name in bold and its number on a quiet grey, whatever the accent colour is; a closed
+   folder with unread mail further in: an outlined number with a folder, which opens the way to it */
+.nav-item.unread .nav-name, .nav-item.active.unread .nav-name { color: var(--c-text); font-weight: 700; }
+.nav-item.unread-inside .nav-name { color: var(--c-text); font-weight: 600; }
+.nav-item.unread > .icon { color: var(--c-primary); }
+.nav-item.unread:is(.nav-item) .nav-count:not(.inside):is(.nav-count), .nav-item:is(.nav-item) .nav-count.inside:is(.nav-count) { display: inline-flex; align-items: center; justify-content: center; gap: 4px; min-width: 22px; height: 18px; padding: 0 6px; border-radius: 9px; font-size: 11.5px; font-weight: 650; }
+.nav-item.unread:is(.nav-item) .nav-count:not(.inside):is(.nav-count) { background: color-mix(in srgb, var(--c-text) 12%, transparent); color: var(--c-text); }
+.nav-item:is(.nav-item) .nav-count.inside:is(.nav-count) { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--c-text) 24%, transparent); color: var(--c-text); }
+.nav-item:is(.nav-item) .nav-count.inside:is(.nav-count) .icon { color: var(--c-muted); }
+.nav-item .nav-count.inside:hover { background: color-mix(in srgb, var(--c-text) 12%, transparent); }
 .twisty { width: 22px; height: 28px; flex: 0 0 22px; display: grid; place-items: center; border: 0; background: none; color: var(--c-muted); cursor: pointer; border-radius: 6px; padding: 0; }
 .twisty:hover { background: var(--c-press); color: var(--c-text); }
 .content { flex: 1; overflow-y: auto; padding: 28px 36px; }
@@ -262,6 +275,11 @@ html:root .settings-panel input[type="checkbox"]:disabled { opacity: .5; cursor:
 .list-pane { width: var(--list-w); flex-shrink: 0; display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--c-border); }
 .list-head { display: flex; align-items: center; gap: 8px; min-height: 50px; padding: 8px 12px 8px 14px; flex-wrap: wrap; row-gap: 4px; }
 .list-head h2 { font-size: 17px; margin-right: 2px; }
+/* the folder's header keeps to one line: its name and status give way ("…") before the buttons do */
+.list-head:not(.bulk-head) { flex-wrap: nowrap; }
+.list-head:not(.bulk-head) h2 { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 0 1 auto; }
+.list-head:not(.bulk-head) .hint { min-width: 0; overflow: hidden; text-overflow: ellipsis; flex: 0 1000 auto; }
+.list-head:not(.bulk-head) > :not(h2):not(.hint):not(.spacer) { flex: none; }
 .list-head .hint { font-size: 12.5px; white-space: nowrap; }
 .list-head .spacer { flex: 1; }
 .list-tools { display: flex; align-items: center; gap: 6px; padding: 0 12px 8px 14px; flex-wrap: wrap; }
@@ -274,7 +292,7 @@ html:root .settings-panel input[type="checkbox"]:disabled { opacity: .5; cursor:
 .sel-all { display: inline-flex; align-items: center; padding: 4px; cursor: pointer; }
 .list-scroll { flex: 1; overflow-y: auto; border-top: 1px solid var(--c-border); }
 .list-scroll.stale > div { opacity: .6; transition: opacity .15s .1s; } /* older results while a new search runs */
-.msg-row { border-bottom: 1px solid var(--c-border); }
+.msg-row { border-bottom: 1px solid var(--c-border); -webkit-user-select: none; user-select: none; } /* right-click must not select a word of the row */
 .msg-row .msg { position: relative; display: flex; flex-direction: column; justify-content: center; gap: 1px; width: 100%; height: 100%; padding: 6px 14px 6px 64px; border: 0; background: none; color: inherit; text-align: left; cursor: pointer; min-width: 0; }
 .msg-row:hover .msg { background: var(--c-hover); }
 .msg-row .msg.active, .msg-row.checked .msg { background: var(--c-accent-soft); }
@@ -283,7 +301,7 @@ html:root .settings-panel input[type="checkbox"]:disabled { opacity: .5; cursor:
 .msg-from { display: flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13.5px; }
 .msg-date { color: var(--c-muted); font-size: 12px; flex-shrink: 0; display: inline-flex; align-items: center; gap: 6px; font-variant-numeric: tabular-nums; }
 .msg-subject { display: flex; align-items: center; gap: 6px; color: var(--c-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
-.msg-subject > span:first-child { overflow: hidden; text-overflow: ellipsis; }
+.msg-subject > span:not([class]) { overflow: hidden; text-overflow: ellipsis; min-width: 0; } /* the subject, after a star if any */
 .msg.unseen .msg-from, .msg.unseen .msg-subject { color: var(--c-text); font-weight: 650; }
 .msg.unseen::after { content: ""; position: absolute; left: 6px; top: 50%; width: 7px; height: 7px; margin-top: -3.5px; border-radius: 50%; background: var(--c-primary); }
 .msg-av { position: absolute; left: 16px; top: 50%; margin-top: -17px; z-index: 1; pointer-events: none; }
@@ -304,7 +322,9 @@ html:root .settings-panel input[type="checkbox"]:disabled { opacity: .5; cursor:
 .list-pane.no-pics .msg-check, .list.compact .msg-check { left: 10px; width: 28px; height: 28px; margin-top: -14px; border-radius: 50%; }
 .list-pane.no-pics .msg-check input, .list.compact .msg-check input { position: static; width: 16px; height: 16px; opacity: 1; }
 .list-pane.no-pics .msg-check::after, .list.compact .msg-check::after { display: none; }
-.list-pane.no-pics .msg-check:has(input:checked), .list.compact .msg-check:has(input:checked) { background: var(--c-bg); }
+/* without pictures (Compact and Table too): the plain checkbox, no disc behind it, which stood out on the open row and hid the unread dot */
+.list-pane.no-pics .msg-check, .list-pane.no-pics .msg-check:has(input:checked) { background: none; box-shadow: none; }
+.list-pane.no-pics .msg-check:has(input:focus-visible) { box-shadow: var(--ring); }
 .msg.unseen.thread::after { display: block; }
 /* ---- list layouts (Settings › Appearance and keyboard › Message list; the list's View menu) ---- */
 /* the list's filter menu: quiet while it shows everything, in the accent colour while it filters */
@@ -422,6 +442,8 @@ html:root .settings-panel input[type="checkbox"]:disabled { opacity: .5; cursor:
 .sender-main { min-width: 0; flex: 1; }
 .sender-name { font-weight: 650; }
 .sender-meta { color: var(--c-muted); font-size: 12.5px; overflow-wrap: anywhere; }
+.forwarded-line { margin-top: 2px; }
+.forwarded-line svg { vertical-align: -2px; }
 .reader-frame { display: block; border: 0; width: 100%; background: transparent; min-height: 40px; }
 /* a message shown as written in a dark theme: a white sheet, not a strip from edge to edge */
 .reader-frame.sheet { background: #fff; width: calc(100% - 32px); margin: 0 16px 16px; border-radius: var(--r-lg); box-shadow: 0 0 0 1px var(--c-border); }
@@ -432,9 +454,33 @@ html:root .settings-panel input[type="checkbox"]:disabled { opacity: .5; cursor:
 .reader .note { margin: 0 24px 8px; }
 
 /* conversation */
-.thread-banner { position: sticky; top: 0; z-index: 2; padding: 14px 24px 10px; background: var(--c-surface); border-bottom: 1px solid var(--c-border); display: grid; gap: 3px; }
-.thread-badge { justify-self: start; display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--c-primary); }
-.thread-meta { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.thread-banner { position: sticky; top: 0; z-index: 2; padding: 12px 14px 12px 24px; background: var(--c-surface); border-bottom: 1px solid var(--c-border); container-type: inline-size; }
+.thread-head { display: flex; align-items: center; gap: 16px; }
+.thread-about { flex: 1; min-width: 0; display: grid; gap: 5px; }
+.thread-title { display: flex; align-items: center; gap: 9px; min-width: 0; }
+.thread-title h2 { min-width: 0; margin: 0; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.thread-title .chip { flex: none; }
+.thread-meta { display: flex; align-items: center; min-width: 0; font-size: 13px; color: var(--c-muted); white-space: nowrap; }
+.thread-faces { display: flex; gap: 3px; flex: none; margin-right: 8px; }
+.avatar.tiny { width: 20px; height: 20px; font-size: 8.5px; letter-spacing: 0; }
+.thread-names { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.thread-count { flex: none; }
+.thread-names + .thread-count::before, .thread-people::before { content: "·"; margin: 0 5px; }
+.thread-people { display: none; }
+.thread-tools { flex: none; display: flex; align-items: center; gap: 4px; }
+.thread-sep { width: 1px; height: 18px; margin: 0 4px; background: var(--c-border-strong); }
+.thread-tools .thread-delete:is(:hover, :focus-visible) { color: var(--c-danger); }
+/* a narrow pane: how many people instead of their names, and the order's button without its words (its tooltip names it) */
+@container (max-width: 520px) {
+  .thread-names, .thread-tools .menu > .btn > span { display: none; }
+  .thread-people { display: inline; }
+  .thread-names + .thread-count::before { content: none; }
+}
+/* a phone: the whole width beside the buttons for the subject, and External under it */
+@container (max-width: 420px) {
+  .thread-title { flex-wrap: wrap; gap: 4px 9px; }
+  .thread-title h2 { flex: 0 1 auto; max-width: 100%; }
+}
 .thread-list { position: relative; padding: 12px 0 20px; background: linear-gradient(var(--c-border-strong), var(--c-border-strong)) 36px 0 / 2px 100% no-repeat; }
 .thread-card.in-thread { display: grid; grid-template-columns: 74px minmax(0, 1fr); }
 .thread-card.in-thread .gutter { display: flex; justify-content: center; padding-top: 14px; }
@@ -494,6 +540,7 @@ html:root .settings-panel input[type="checkbox"]:disabled { opacity: .5; cursor:
 .empty-state { display: grid; justify-items: center; text-align: center; gap: 6px; max-width: 400px; margin: 0 auto; padding: 28px 26px 26px; border: 1px solid var(--c-border); border-radius: var(--r-lg); background: var(--c-bg); }
 .empty-icon { width: 44px; height: 44px; display: grid; place-items: center; border-radius: 50%; background: var(--c-accent-soft); color: var(--c-primary); margin-bottom: 4px; }
 .empty-title { font-size: 16px; font-weight: 650; }
+.no-account { padding-top: 72px; }
 .empty-text { color: var(--c-muted); font-size: 13px; line-height: 1.5; margin-bottom: 8px; }
 .empty-state.small { grid-template-columns: auto 1fr; justify-items: start; align-items: center; text-align: left; column-gap: 12px; row-gap: 1px; max-width: none; margin: 0; padding: 12px 14px; border-style: dashed; background: transparent; }
 .empty-state.small .empty-icon { width: 32px; height: 32px; grid-row: span 2; margin: 0; }
@@ -655,14 +702,16 @@ pre.source.card { overflow: auto; }
 .list-row-title { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .list-row-actions { margin-top: 8px; justify-content: flex-start; gap: 6px; } .list-row-actions > * { flex: 0 0 auto; }
 .danger-zone { border-color: color-mix(in srgb, var(--c-danger) 45%, var(--c-bg)); }
-.shortcuts { display: grid; grid-template-columns: max-content 1fr; gap: 8px 18px; margin: 0; align-items: center; }
-.shortcuts dt { display: flex; gap: 4px; flex-wrap: wrap; font-weight: 600; } .shortcuts dd { margin: 0; color: var(--c-muted); }
+.shortcuts { display: grid; grid-template-columns: minmax(0, max-content) minmax(150px, 1fr); gap: 8px 18px; margin: 0; align-items: center; }
+.keys-or { margin: 0 2px; color: var(--c-muted); font-size: 11.5px; font-weight: 400; } /* between a command's shortcuts */
+.shortcuts dt { display: flex; gap: 4px; flex-wrap: wrap; align-items: center; font-weight: 600; } .shortcuts dd { margin: 0; color: var(--c-muted); }
 .used-for { display: grid; grid-template-columns: max-content 1fr; gap: 10px 18px; margin: 0; }
 .used-for dt { display: flex; gap: 6px; align-items: center; font-weight: 600; } .used-for dd { margin: 0; color: var(--c-muted); }
 @media (max-width: 640px) { .used-for { grid-template-columns: 1fr; gap: 2px; } .used-for dd { margin-bottom: 8px; } }
-.help-cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 20px 32px; padding: 18px 22px 22px; }
+.help-cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(330px, 100%), 1fr)); gap: 20px 32px; padding: 18px 22px 22px; }
 .help-cols h4 { margin-bottom: 8px; color: var(--c-muted); font-size: 11.5px; letter-spacing: .05em; text-transform: uppercase; }
 .help-intro { margin: 14px 22px 0; }
+.help-intro:focus { outline: none; }
 .help-note { margin: 8px 0 0; font-size: 12.5px; }
 .person { border-radius: 3px; } .person:hover { text-decoration: underline dotted; }
 
@@ -687,13 +736,17 @@ pre.source.card { overflow: auto; }
   .reader-toolbar .back { display: inline-flex; }
   .reader-head { padding: 14px 16px 8px; } .reader-head h2 { font-size: 18px; }
   .attachments { padding: 10px 16px 16px; }
-  .thread-banner { padding: 12px 16px 8px; }
+  .thread-banner { padding: 10px 8px 10px 16px; }
+  .thread-card.in-thread .reader-toolbar { padding: 0 6px 6px; } .thread-card.in-thread .reader-toolbar .sep { margin: 0 2px; } /* one line */
   .thread-list { background-position: 24px 0; }
   .thread-card.in-thread { grid-template-columns: 50px minmax(0, 1fr); }
   .thread-card.in-thread .card-main { margin-right: 10px; }
   .reader .note, .sec { margin-left: 16px; margin-right: 16px; }
   .modal-backdrop { padding: 0; align-items: stretch; }
   .modal { width: 100%; max-height: none; height: 100%; border-radius: 0; }
+  /* a question keeps its own size: centred, as tall as its text (only the windows above it fill the screen) */
+  .modal-backdrop.dialog-layer { padding: 16px; align-items: center; }
+  .modal.dialog { height: auto; max-height: calc(100vh - 32px); border-radius: var(--r-lg); }
   .editor-body { max-height: none; min-height: 200px; }
   .from-row, .rcpt-row { grid-template-columns: 44px 1fr; }
   .settings { flex-direction: column; }
@@ -879,12 +932,14 @@ html.compose-solo-page, html.compose-solo-page body { height: 100%; overflow: hi
 
 
 /* the split inbox (screener.ts): the Inbox's tabs, the Screener's rows, and a newsletter row's Unsubscribe */
-.inbox-tabs { display: flex; gap: 2px; padding: 0 8px 0 7px; border-bottom: 1px solid var(--c-border); overflow-x: auto; scrollbar-width: none; }
-.inbox-tabs button { display: inline-flex; align-items: center; gap: 5px; height: 34px; padding: 0 7px; border: 0; border-bottom: 2px solid transparent; background: none; color: var(--c-muted); font: inherit; font-size: 13px; font-weight: 500; cursor: pointer; white-space: nowrap; }
+.inbox-tabs { display: flex; gap: 0; padding: 0 8px 0 7px; border-bottom: 1px solid var(--c-border); overflow-x: auto; scrollbar-width: none; }
+.inbox-tabs button { display: inline-flex; align-items: center; gap: 5px; height: 34px; padding: 0 6px; border: 0; border-bottom: 2px solid transparent; background: none; color: var(--c-muted); font: inherit; font-size: 13px; font-weight: 500; cursor: pointer; white-space: nowrap; }
 .inbox-tabs button:hover { color: var(--c-text); }
 .inbox-tabs button.on { color: var(--c-text); border-bottom-color: var(--c-primary); }
 .inbox-tabs .tab-count { min-width: 18px; padding: 0 5px; border-radius: 9px; background: var(--c-hover); color: var(--c-text); font-size: 11.5px; line-height: 18px; text-align: center; font-variant-numeric: tabular-nums; }
 .inbox-tabs button.on .tab-count { background: var(--c-accent-soft); }
+.split-hint { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 0 12px 8px; font-size: 13px; }
+.split-hint > span:first-child { flex: 1 1 260px; }
 .screener-list { list-style: none; margin: 0; padding: 0; }
 .screener-row { position: relative; padding: 10px 14px 12px 64px; border-bottom: 1px solid var(--c-border); }
 .list-pane.no-pics .screener-row { padding-left: 46px; }
@@ -942,3 +997,5 @@ html.message-solo-page, html.message-solo-page body { height: 100%; overflow: hi
 .key-setup form { display: grid; gap: 10px; max-width: 420px; }
 .key-setup .row { flex-wrap: wrap; }
 .encryption-options { display: grid; gap: 12px; }
+/* who is invited (InviteBanner.tsx) */
+.invite-people { margin: 4px 0 0; padding-left: 18px; }

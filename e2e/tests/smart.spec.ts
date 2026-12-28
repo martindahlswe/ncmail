@@ -140,7 +140,7 @@ test("mutes a conversation: archived with Undo, a crossed-out bell, m to unmute"
 
     // from the reader's More menu
     await convo.click();
-    await expect(page.getByText("Conversation", { exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Collapse all" }).or(page.getByRole("button", { name: "Expand all" }))).toBeVisible();
     await page.getByRole("button", { name: "More" }).last().click();
     await page.getByRole("menuitem", { name: /^Mute conversation/ }).click();
     await expect(toast(page, "Muted the conversation and archived it")).toBeVisible();

@@ -288,6 +288,8 @@ const SCHEMA = `
     alter table dav_contacts add column if not exists categories text[] not null default '{}';
     alter table dav_contacts add column if not exists kind text not null default '';
     alter table dav_contacts add column if not exists members text[] not null default '{}';
+    -- a fingerprint of the card's photo ('' without one): the mail list shows senders' photos (dav/addressbook.ts)
+    alter table dav_contacts add column if not exists photo text not null default '';
     -- labels (names and colours; the label itself is an IMAP keyword on each message), saved searches, snoozed messages
     create table if not exists labels (
       account_id uuid not null references accounts(id) on delete cascade,
@@ -332,7 +334,7 @@ const SCHEMA = `
     create table if not exists data_migrations (name text primary key, done_at timestamptz not null default now());
     alter table message_bodies add column if not exists sealed bytea;
     -- bodies cached by an older parser are fetched again (v3: protected mail, v4: List-Unsubscribe, v5: DKIM coverage of it,
-    -- v6: List-Post and read-receipt requests, v7: the sender checks as the headers say them); bodies are stored encrypted (bodies.ts), so readable copies from before are
+    -- v6: List-Post and read-receipt requests, v7: the sender checks as the headers say them, and who a rule forwarded it from); bodies are stored encrypted (bodies.ts), so readable copies from before are
     -- dropped too (they are fetched again when opened). Both read the whole table, so only once: storeBody writes neither.
     -- A new parser version (content.ts HEADERS_VERSION) needs a new name here.
     do $$ begin
@@ -532,6 +534,10 @@ const SCHEMA = `
     );
     -- the senders of starred and answered mail: they are known (screener.ts: knownByYouSql)
     create index if not exists messages_kept_from on messages (lower(from_addr)) where '\\Flagged' = any(flags) or '\\Answered' = any(flags);
+
+    -- the prefix the server keeps the person's own folders under ("INBOX." on Courier, Cyrus and many hosting setups; '' without
+    -- one): the top level of the folder list
+    alter table accounts add column if not exists folder_prefix text not null default '';
 
     -- which new mail notifies in Nextcloud (notifyRules.ts): per account all, only from VIPs or none; per folder on or off
     -- where it differs from the default (null: a personal Inbox notifies, other folders do not); quiet hours per person
