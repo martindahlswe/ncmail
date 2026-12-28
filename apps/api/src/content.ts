@@ -1,3 +1,4 @@
+import { addressNamedMailbox } from "./recipients.ts";
 import sanitizeHtml from "sanitize-html";
 import { simpleParser, type ParsedMail } from "mailparser";
 import { parseListPost, parseUnsubscribe } from "./listunsub.ts";
@@ -172,6 +173,8 @@ export async function parseSource(source: NodeJS.ReadableStream | Buffer) {
   const lineValues = (key: string) => (p.headerLines as { key: string; line: string }[] ?? []).filter((l) => l.key === key).map((l) => l.line.replace(/^[^:]*:/, ""));
   const forwardedFor = lineValues("list-id").some((v) => v.trim()) ? null
     : ["resent-from", "x-ms-exchange-inbox-rules-loop", "x-forwarded-for"].flatMap((k) => lineValues(k).flatMap(emailsIn))[0]?.toLowerCase() ?? null;
+  const replyLines = lineValues("reply-to").map((v) => v.replace(/\r?\n[ \t]*/g, " "));
+  const replyNamed = replyLines.length === 1 ? addressNamedMailbox(replyLines[0]!) : null;
   return {
     parsed: p,
     cache: {
@@ -181,7 +184,7 @@ export async function parseSource(source: NodeJS.ReadableStream | Buffer) {
       headers: {
         messageId: p.messageId ?? null,
         references: Array.isArray(p.references) ? p.references : p.references ? [p.references] : [],
-        replyTo: addr(p.replyTo),
+        replyTo: (replyNamed ? addr({ value: [replyNamed] }) : addr(p.replyTo)).filter((a: { address: string }) => a.address), // (an entry without one can't be replied to)
         deliveredTo,
         forwardedFor,
         unsubscribe: parseUnsubscribe(p.headerLines as any),

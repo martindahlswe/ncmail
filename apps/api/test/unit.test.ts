@@ -3074,7 +3074,7 @@ describe("rights on older mail servers (src/acl.ts)", async () => {
 });
 
 describe("what goes into an outgoing message", async () => {
-  const { parseRecipient, recipientText } = await import("../src/recipients.ts");
+  const { addressNamedMailbox, parseRecipient, quoteAddressName, recipientText } = await import("../src/recipients.ts");
   const { cleanMessageId, cleanReferences, checkSubject } = await import("../src/send.ts");
   const { emlName, fileType, messagePart, shortFilename } = await import("../src/uploads.ts");
   const { mailtoSubject } = await import("../src/listunsub.ts");
@@ -3087,6 +3087,18 @@ describe("what goes into an outgoing message", async () => {
     expect(parseRecipient('"other@example.org" <anna@example.org>')).toBeNull();
     expect(parseRecipient('"\\"Doe, Jane\\"" <jane@example.org>')).toEqual({ name: "Doe, Jane", address: "jane@example.org" });
     expect(parseRecipient('"Doe, Jane" <jane@example.org>')).toEqual({ name: "Doe, Jane", address: "jane@example.org" });
+  });
+  it("reads an address written as the name without quotes, and no other odd form", async () => {
+    expect(quoteAddressName("help@x.test <ticket+1@y.test>")).toBe('"help@x.test" <ticket+1@y.test>');
+    expect(addressNamedMailbox(" help@x.test  <ticket+1@y.test> ")).toEqual({ name: "help@x.test", address: "ticket+1@y.test" });
+    expect(parseRecipient("help@x.test <ticket+1@y.test>")).toBeNull(); // never sent without a look: the name says another address
+    for (const s of ["Anna <a@x.test>", "a@x.test", "a@x.test <b@y.test> <c@z.test>", "a@x.test, b@y.test <c@z.test>", "=?utf-8?q?a=40x.test?= <b@y.test>", "a@x.test (c <b@y.test>", "a@x.test <b@y.test", '"a@x.test <b@y.test>'])
+      expect(addressNamedMailbox(s), s).toBeNull();
+    const { parseSource } = await import("../src/content.ts");
+    const replyTo = async (v: string) => (await parseSource(Buffer.from(`From: a@x.test\r\nReply-To: ${v}\r\nSubject: s\r\n\r\nhi`))).cache.headers.replyTo;
+    expect(await replyTo("help@x.test\r\n <ticket+1@y.test>")).toEqual([{ name: "help@x.test", address: "ticket+1@y.test" }]);
+    expect(await replyTo("Help <help@x.test>, b@y.test")).toEqual([{ name: "Help", address: "help@x.test" }, { name: "", address: "b@y.test" }]);
+    expect(await replyTo("nobody")).toEqual([]); // the reply goes to the sender
   });
   it("reads a draft's recipients as ones that can be sent to", () => {
     expect(recipientText({ name: "jane@example.org", address: "jane@example.org" })).toBe("jane@example.org");
