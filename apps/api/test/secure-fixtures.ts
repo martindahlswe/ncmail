@@ -27,7 +27,8 @@ export function makeCert(o: {
   const kp = keypair(o.keyIndex ?? 0);
   const cert = forge.pki.createCertificate();
   cert.publicKey = kp.publicKey;
-  cert.serialNumber = forge.util.bytesToHex(forge.random.getBytesSync(8));
+  // never starting with zeros: forge writes 00 00 … as it is, which is not DER, and OpenSSL refuses the certificate
+  cert.serialNumber = `01${forge.util.bytesToHex(forge.random.getBytesSync(7))}`;
   cert.validity.notBefore = new Date(Date.now() - (o.startDaysAgo ?? 1) * 86400_000);
   cert.validity.notAfter = new Date(Date.now() + (o.days ?? 365) * 86400_000);
   const attrs: any[] = [{ name: "commonName", value: o.cn ?? "Test Person" }];
