@@ -31,7 +31,7 @@ services:
     tmpfs: ["/srv/vmail:uid=1000,gid=1000"]
 
   mailpit:                        # catches everything the app sends
-    image: axllent/mailpit:latest@sha256:23a2ef85bc50853ab3093645d1d64679afd8887e89da5e48a88940c172591a4e
+    image: axllent/mailpit:latest@sha256:1f1a10999bb1ff72519f4d2693b1e08d878dd90f3beeb6abb5ecf1889f960721
     ports: ["127.0.0.1:11025:1025", "127.0.0.1:18025:8025"]
 
   radicale:                       # a CalDAV and CardDAV server for the calendar and contacts tests
