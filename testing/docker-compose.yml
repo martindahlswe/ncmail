@@ -35,7 +35,7 @@ services:
     ports: ["127.0.0.1:11025:1025", "127.0.0.1:18025:8025"]
 
   radicale:                       # a CalDAV and CardDAV server for the calendar and contacts tests
-    image: tomsquest/docker-radicale:3.5.4.0@sha256:99a1145aafab55f211389a303a553109d06ff2c00f634847a52b8561bd01f172
+    image: tomsquest/docker-radicale:3.9.0.0@sha256:2f215d0e6a78ff68c280975af6ce580b05976f70c62b51640397e3eb5a7aa0e9
     ports: ["127.0.0.1:15232:5232"]
     volumes:
       - ./radicale/config:/config/config:ro
