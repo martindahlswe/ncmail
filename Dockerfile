@@ -3,7 +3,7 @@
 #   docker build -t ncmail .
 # Needs a PostgreSQL database (DATABASE_URL) and a SECRET_KEY; see deploy/docker-compose.yml and docs/deployment.md.
 
-FROM node:26-alpine@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5 AS build
+FROM node:26-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33 AS build
 WORKDIR /app
 RUN npm install -g corepack@0.36.0 && corepack enable   # Node 25+ no longer ships corepack
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
@@ -16,7 +16,7 @@ COPY packages packages
 COPY apps apps
 RUN pnpm --filter @ncmail/web build
 
-FROM node:26-alpine@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5 AS prod-deps
+FROM node:26-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33 AS prod-deps
 WORKDIR /app
 RUN npm install -g corepack@0.36.0 && corepack enable   # Node 25+ no longer ships corepack
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
@@ -28,7 +28,7 @@ COPY tsconfig.base.json ./
 COPY packages packages
 COPY apps/api apps/api
 
-FROM node:26-alpine@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5
+FROM node:26-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33
 ARG VERSION=0.0.0-dev
 # Listens on all interfaces, so the service needs NCMAIL_AUTH=nextcloud and NEXTCLOUD_URL (or NCMAIL_AUTH=off on a closed
 # network): single-user mode without sign-in is local only and refuses to start here.
